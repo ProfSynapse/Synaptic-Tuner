@@ -38,7 +38,7 @@ Usage:
 
 Environment variables:
     IMPROVEMENT_BACKEND=openrouter  # or openai_responses, lmstudio, ollama
-    IMPROVEMENT_MODEL=openai/gpt-5-mini
+    IMPROVEMENT_MODEL=anthropic/claude-haiku-5.5
     OPENROUTER_API_KEY=sk-or-v1-...
     OPENAI_API_KEY=sk-...
     LMSTUDIO_HOST=localhost
@@ -48,7 +48,7 @@ Environment variables:
 """
 
 from .base import BaseLLMClient
-from .config import LLMConfig
+from .config import DEFAULT_MODEL, LLMConfig
 from .usage import LLMCompletionV1, LLMStructuredV1
 from .factory import create_client, list_providers
 from .exceptions import (
@@ -63,8 +63,9 @@ __all__ = [
     "create_client",
     "list_providers",
 
-    # Base classes
+    # Base classes and defaults
     "BaseLLMClient",
+    "DEFAULT_MODEL",
     "LLMConfig",
 
     # Return types

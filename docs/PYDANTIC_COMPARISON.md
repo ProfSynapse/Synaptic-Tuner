@@ -123,7 +123,7 @@ class LLMConfig:
         _load_env_file()  # Custom .env loader
 
         provider = os.getenv(f"{env_prefix}_BACKEND", "openrouter")
-        model = os.getenv(f"{env_prefix}_MODEL", "openai/gpt-5-mini")
+        model = os.getenv(f"{env_prefix}_MODEL", "anthropic/claude-haiku-5.5")
 
         # ❌ Manual type conversion - easy to forget or get wrong
         port = int(os.getenv("LMSTUDIO_PORT", "1234"))
@@ -150,7 +150,7 @@ class LLMConfig(BaseSettings):
 
     # Field names automatically map to env vars
     provider: str = Field(default="openrouter", alias="IMPROVEMENT_BACKEND")
-    model: str = Field(default="openai/gpt-5-mini", alias="IMPROVEMENT_MODEL")
+    model: str = Field(default="anthropic/claude-haiku-5.5", alias="IMPROVEMENT_MODEL")
 
     # ✅ Automatic type conversion and validation
     lmstudio_port: int = Field(default=1234, ge=1, le=65535)
@@ -382,7 +382,7 @@ from pydantic_settings import BaseSettings
 
 class LLMConfig(BaseSettings):
     provider: str = Field(default="openrouter")
-    model: str = Field(default="openai/gpt-5-mini")
+    model: str = Field(default="anthropic/claude-haiku-5.5")
     lmstudio_port: int = Field(default=1234, ge=1, le=65535)
     # ... other fields with inline validation
 

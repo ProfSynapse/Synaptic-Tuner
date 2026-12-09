@@ -1042,7 +1042,7 @@ Interactions are logged to `Evaluator/interactions/judge_YYYYMMDD_HHMMSS.jsonl` 
     "passed": true,
     "judge_mode": "and",
     "eval_model": "claudesidian-mcp",
-    "judge_model": "openai/gpt-5-mini",
+    "judge_model": "anthropic/claude-haiku-5.5",
     "timestamp": "2026-03-02T18:45:00.000Z"
   }
 }

@@ -6,7 +6,7 @@ Unified interface to multiple LLM providers used throughout the codebase.
 
 | Provider | Type | Use Case |
 |----------|------|----------|
-| **OpenRouter** | Cloud | Access to GPT-5-mini, Claude, etc. via API |
+| **OpenRouter** | Cloud | Access to Claude, GPT, etc. via API |
 | **OpenAI Responses** | Cloud | Direct OpenAI Responses API for text and structured output |
 | **LM Studio** | Local | Run models locally on your machine |
 | **Ollama** | Local | Run models locally via Ollama |
@@ -66,7 +66,7 @@ Set environment variables in `.env`:
 ```bash
 # Default provider for improvement engine
 IMPROVEMENT_BACKEND=openrouter  # or openai_responses, lmstudio, ollama
-IMPROVEMENT_MODEL=openai/gpt-5-mini
+IMPROVEMENT_MODEL=anthropic/claude-haiku-5.5
 
 # OpenRouter (cloud)
 OPENROUTER_API_KEY=sk-or-v1-your-key-here
@@ -96,7 +96,7 @@ OLLAMA_PORT=11434
 ```bash
 # .env
 IMPROVEMENT_BACKEND=openrouter
-IMPROVEMENT_MODEL=openai/gpt-5-mini
+IMPROVEMENT_MODEL=anthropic/claude-haiku-5.5
 OPENROUTER_API_KEY=sk-or-v1-...
 ```
 
@@ -112,7 +112,7 @@ response = client.chat([{"role": "user", "content": "Hello!"}])
 ```bash
 # .env
 IMPROVEMENT_BACKEND=openai_responses
-IMPROVEMENT_MODEL=gpt-5-mini
+IMPROVEMENT_MODEL=gpt-5.4-mini
 OPENAI_API_KEY=sk-...
 ```
 

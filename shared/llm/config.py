@@ -5,6 +5,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Dict, Any
 
+# Default OpenRouter model ID used when no model is explicitly configured.
+# Update this single constant to swap the repo-wide default model.
+DEFAULT_MODEL = "anthropic/claude-haiku-5.5"
+
 
 @dataclass
 class LLMConfig:
@@ -72,12 +76,12 @@ class LLMConfig:
 
         Example .env:
             IMPROVEMENT_BACKEND=openrouter
-            IMPROVEMENT_MODEL=openai/gpt-5-mini
+            IMPROVEMENT_MODEL=anthropic/claude-haiku-5.5
             OPENROUTER_API_KEY=sk-or-v1-...
 
             # Or use OpenAI Responses:
             IMPROVEMENT_BACKEND=openai_responses
-            IMPROVEMENT_MODEL=gpt-5-mini
+            IMPROVEMENT_MODEL=gpt-5.4-mini
             OPENAI_API_KEY=sk-...
 
             # Or use LM Studio:
@@ -89,7 +93,7 @@ class LLMConfig:
 
         cfg = config_defaults or {}
         provider = cfg.get("provider", os.getenv(f"{env_prefix}_BACKEND", "openrouter"))
-        model = cfg.get("model", os.getenv(f"{env_prefix}_MODEL", "openai/gpt-5-mini"))
+        model = cfg.get("model", os.getenv(f"{env_prefix}_MODEL", DEFAULT_MODEL))
         temperature = float(cfg.get("temperature", 0.7))
         max_tokens = int(cfg.get("max_tokens", 2048))
         thinking_effort = _config_thinking_effort(cfg, provider)
