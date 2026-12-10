@@ -34,7 +34,7 @@ rubric_keys: []
 judge:
   backend: openrouter        # openrouter | lmstudio | ollama | unsloth
   # Keep in sync with DEFAULT_MODEL in shared/llm/config.py
-  model: anthropic/claude-haiku-5.5
+  model: ~anthropic/claude-haiku-latest
   temperature: 0.3
   max_tokens: 2048
   # Provider-specific overrides (only used by the matching backend):

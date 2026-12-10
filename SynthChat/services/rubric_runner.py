@@ -17,7 +17,7 @@ from typing import List, Optional, Tuple
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from shared.llm import create_client
-from shared.llm.config import DEFAULT_MODEL, LLMConfig
+from shared.llm.config import DEFAULT_MODEL, DEFAULT_OPENAI_MODEL, LLMConfig
 from SynthChat.engine import ImprovementEngine, ImprovementResult
 from SynthChat.utils.logger import ImproveLogger
 
@@ -75,14 +75,7 @@ class RubricRunner:
         elif backend == "ollama":
             model = llm_config_data.get("generation", {}).get("model", "qwen2.5:latest")
         elif backend == "openai_responses":
-            # OpenAI Responses requires an explicit OpenAI model ID; do not
-            # fall back to the Anthropic OpenRouter DEFAULT_MODEL.
-            model = (improvement_config.get("model") or "").strip()
-            if not model:
-                raise ValueError(
-                    "No model configured for openai_responses backend. "
-                    "Set llm.improvement.model in SynthChat/config/settings.yaml."
-                )
+            model = (improvement_config.get("model") or "").strip() or DEFAULT_OPENAI_MODEL
             self.logger.info(f"Using OpenAI Responses model: {model}")
         else:  # openrouter
             # Read from llm.improvement.model in settings.yaml

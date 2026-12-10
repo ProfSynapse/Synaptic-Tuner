@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from SynthChat.services.rubric_runner import RubricRunner
-from shared.llm.config import DEFAULT_MODEL
+from shared.llm.config import DEFAULT_MODEL, DEFAULT_OPENAI_MODEL
 
 
 def _patch_runner_deps(monkeypatch, settings_data, captured):
@@ -26,9 +26,10 @@ def _patch_runner_deps(monkeypatch, settings_data, captured):
     monkeypatch.setattr("SynthChat.services.rubric_runner.ImprovementEngine", FakeEngine)
 
 
-def test_rubric_runner_openrouter_defaults_to_shared_default_model(monkeypatch, tmp_path: Path):
+@pytest.mark.parametrize("improvement", [{}, {"model": None}, {"model": ""}, {"model": "   "}])
+def test_rubric_runner_openrouter_defaults_to_shared_default_model(monkeypatch, tmp_path: Path, improvement):
     captured = {}
-    _patch_runner_deps(monkeypatch, {"llm": {"improvement": {}}}, captured)
+    _patch_runner_deps(monkeypatch, {"llm": {"improvement": improvement}}, captured)
 
     RubricRunner(rubrics_dir=tmp_path, backend="openrouter")
 
@@ -36,25 +37,26 @@ def test_rubric_runner_openrouter_defaults_to_shared_default_model(monkeypatch, 
     assert captured["config"].model == DEFAULT_MODEL
 
 
-def test_rubric_runner_openai_responses_requires_explicit_model(monkeypatch, tmp_path: Path):
+@pytest.mark.parametrize("improvement", [{}, {"model": None}, {"model": ""}, {"model": "   "}])
+def test_rubric_runner_openai_responses_defaults_to_shared_openai_model(monkeypatch, tmp_path: Path, improvement):
     captured = {}
-    _patch_runner_deps(monkeypatch, {"llm": {"improvement": {}}}, captured)
+    _patch_runner_deps(monkeypatch, {"llm": {"improvement": improvement}}, captured)
 
-    with pytest.raises(ValueError, match=r"llm\.improvement\.model"):
-        RubricRunner(rubrics_dir=tmp_path, backend="openai_responses")
+    RubricRunner(rubrics_dir=tmp_path, backend="openai_responses")
 
-    assert "config" not in captured
+    assert captured["config"].provider == "openai_responses"
+    assert captured["config"].model == DEFAULT_OPENAI_MODEL
 
 
 def test_rubric_runner_openai_responses_uses_configured_model(monkeypatch, tmp_path: Path):
     captured = {}
     _patch_runner_deps(
         monkeypatch,
-        {"llm": {"improvement": {"model": "gpt-5.4-mini"}}},
+        {"llm": {"improvement": {"model": " gpt-6-sol "}}},
         captured,
     )
 
     RubricRunner(rubrics_dir=tmp_path, backend="openai_responses")
 
     assert captured["config"].provider == "openai_responses"
-    assert captured["config"].model == "gpt-5.4-mini"
+    assert captured["config"].model == "gpt-6-sol"
