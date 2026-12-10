@@ -6,7 +6,7 @@ Unified interface to multiple LLM providers used throughout the codebase.
 
 | Provider | Type | Use Case |
 |----------|------|----------|
-| **OpenRouter** | Cloud | Access to GPT-5-mini, Claude, etc. via API |
+| **OpenRouter** | Cloud | Access to Claude, GPT, etc. via API |
 | **OpenAI Responses** | Cloud | Direct OpenAI Responses API for text and structured output |
 | **LM Studio** | Local | Run models locally on your machine |
 | **Ollama** | Local | Run models locally via Ollama |
@@ -66,7 +66,7 @@ Set environment variables in `.env`:
 ```bash
 # Default provider for improvement engine
 IMPROVEMENT_BACKEND=openrouter  # or openai_responses, lmstudio, ollama
-IMPROVEMENT_MODEL=openai/gpt-5-mini
+IMPROVEMENT_MODEL=~anthropic/claude-haiku-latest
 
 # OpenRouter (cloud)
 OPENROUTER_API_KEY=sk-or-v1-your-key-here
@@ -93,10 +93,14 @@ OLLAMA_PORT=11434
 
 #### **1. OpenRouter (Cloud)**
 
+The default is the rolling alias `~anthropic/claude-haiku-latest`. To use
+OpenAI through OpenRouter, set `IMPROVEMENT_MODEL=~openai/gpt-luna-latest`.
+Rolling aliases follow new releases, so results can change when they move.
+
 ```bash
 # .env
 IMPROVEMENT_BACKEND=openrouter
-IMPROVEMENT_MODEL=openai/gpt-5-mini
+IMPROVEMENT_MODEL=~anthropic/claude-haiku-latest
 OPENROUTER_API_KEY=sk-or-v1-...
 ```
 
@@ -109,10 +113,14 @@ response = client.chat([{"role": "user", "content": "Hello!"}])
 
 #### **2. OpenAI Responses (Cloud)**
 
+The direct API defaults to `DEFAULT_OPENAI_MODEL` (`gpt-6-luna`) when no model
+is configured. OpenAI's [model docs](https://developers.openai.com/api/docs/models/gpt-6-luna)
+document this ID but no rolling Luna alias; OpenRouter aliases apply only to OpenRouter.
+
 ```bash
 # .env
 IMPROVEMENT_BACKEND=openai_responses
-IMPROVEMENT_MODEL=gpt-5-mini
+IMPROVEMENT_MODEL=gpt-6-luna
 OPENAI_API_KEY=sk-...
 ```
 

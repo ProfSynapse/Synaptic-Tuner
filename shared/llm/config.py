@@ -5,6 +5,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Dict, Any
 
+# Rolling OpenRouter alias used when no model is explicitly configured.
+DEFAULT_MODEL = "~anthropic/claude-haiku-latest"
+# Direct OpenAI ID: no rolling Luna alias is documented by OpenAI.
+DEFAULT_OPENAI_MODEL = "gpt-6-luna"
+
 
 @dataclass
 class LLMConfig:
@@ -72,12 +77,12 @@ class LLMConfig:
 
         Example .env:
             IMPROVEMENT_BACKEND=openrouter
-            IMPROVEMENT_MODEL=openai/gpt-5-mini
+            IMPROVEMENT_MODEL=~anthropic/claude-haiku-latest
             OPENROUTER_API_KEY=sk-or-v1-...
 
             # Or use OpenAI Responses:
             IMPROVEMENT_BACKEND=openai_responses
-            IMPROVEMENT_MODEL=gpt-5-mini
+            IMPROVEMENT_MODEL=gpt-6-luna
             OPENAI_API_KEY=sk-...
 
             # Or use LM Studio:
@@ -89,7 +94,8 @@ class LLMConfig:
 
         cfg = config_defaults or {}
         provider = cfg.get("provider", os.getenv(f"{env_prefix}_BACKEND", "openrouter"))
-        model = cfg.get("model", os.getenv(f"{env_prefix}_MODEL", "openai/gpt-5-mini"))
+        default_model = DEFAULT_OPENAI_MODEL if provider.lower() == "openai_responses" else DEFAULT_MODEL
+        model = cfg.get("model", os.getenv(f"{env_prefix}_MODEL", default_model))
         temperature = float(cfg.get("temperature", 0.7))
         max_tokens = int(cfg.get("max_tokens", 2048))
         thinking_effort = _config_thinking_effort(cfg, provider)

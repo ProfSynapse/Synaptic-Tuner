@@ -79,7 +79,7 @@ python Tools/selfplay_generator_v2.py \
 # Or use Claude to generate prompts (higher quality)
 python Tools/selfplay_generator_v2.py \
   --model claudesidian-mcp \
-  --prompt-generator-model claude-3-5-sonnet-20241022 \
+  --prompt-generator-model claude-haiku-5-5 \
   --output Datasets/syngen_selfplay.jsonl \
   --num-examples 1000
 ```
@@ -182,7 +182,7 @@ Use Claude/GPT API to generate high-quality prompts:
 ```python
 # Claude generates diverse, creative prompts
 response = anthropic.messages.create(
-    model="claude-3-5-sonnet-20241022",
+    model="claude-haiku-5-5",
     messages=[{"role": "user", "content": PROMPT_GENERATION_USER}]
 )
 ```

@@ -45,7 +45,7 @@ class OpenRouterClient(BaseLLMClient):
 
         Args:
             api_key: OpenRouter API key
-            model: Model name (e.g., 'openai/gpt-5-mini')
+            model: Model name (e.g., '~anthropic/claude-haiku-latest')
             provider: Optional provider routing config:
                 - order: List of provider names to prioritize (e.g., ["Groq", "Together"])
                 - allow_fallbacks: Whether to fall back to other providers (default: True)

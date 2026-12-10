@@ -342,7 +342,7 @@ class OpenRouterSettings:
     - OPENROUTER_API_KEY: Your OpenRouter API key (required)
 
     Attributes:
-        model: Model ID (e.g., "qwen/qwen-2.5-72b-instruct", "anthropic/claude-3.5-sonnet")
+        model: Model ID (e.g., "qwen/qwen-2.5-72b-instruct", "~anthropic/claude-haiku-latest")
         temperature: Sampling temperature
         top_p: Top-p sampling
         max_tokens: Maximum tokens to generate

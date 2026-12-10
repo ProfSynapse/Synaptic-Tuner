@@ -17,7 +17,7 @@ from typing import List, Optional, Tuple
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from shared.llm import create_client
-from shared.llm.config import LLMConfig
+from shared.llm.config import DEFAULT_MODEL, DEFAULT_OPENAI_MODEL, LLMConfig
 from SynthChat.engine import ImprovementEngine, ImprovementResult
 from SynthChat.utils.logger import ImproveLogger
 
@@ -74,12 +74,13 @@ class RubricRunner:
             model = "local-model"  # LM Studio uses whatever model is loaded in UI
         elif backend == "ollama":
             model = llm_config_data.get("generation", {}).get("model", "qwen2.5:latest")
-        else:  # openrouter or openai_responses
+        elif backend == "openai_responses":
+            model = (improvement_config.get("model") or "").strip() or DEFAULT_OPENAI_MODEL
+            self.logger.info(f"Using OpenAI Responses model: {model}")
+        else:  # openrouter
             # Read from llm.improvement.model in settings.yaml
-            default_model = "gpt-5-mini" if backend == "openai_responses" else "anthropic/claude-3.5-sonnet"
-            model = improvement_config.get("model", default_model)
-            label = "OpenAI Responses" if backend == "openai_responses" else "OpenRouter"
-            self.logger.info(f"Using {label} model: {model}")
+            model = (improvement_config.get("model") or "").strip() or DEFAULT_MODEL
+            self.logger.info(f"Using OpenRouter model: {model}")
 
         # Get host/port from CLI args or environment variables
         lmstudio_host = host if host and backend == "lmstudio" else os.getenv("LMSTUDIO_HOST", "localhost")
