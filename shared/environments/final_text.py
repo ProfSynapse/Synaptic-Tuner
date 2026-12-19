@@ -5,8 +5,10 @@ dates, times, quoted text, file names, URLs) that do not appear anywhere in the
 episode's own messages and tool results, nor in the scenario's declared
 worked-out values. Formats are normalised before comparing (``1,200`` and
 ``1200``, ``7:00`` and ``07:00``, ``May 3`` and ``2026-05-03`` share a form), and
-each failure names the value. Names in prose are not checked here; leave them
-to a judge.
+each failure names the value. Quoted text is compared with typographic
+dashes and apostrophes folded to plain ones, and the model's own tool-call
+arguments ground a quote (the words it searched for) but no other kind of
+value. Names in prose are not checked here; leave them to a judge.
 """
 
 from __future__ import annotations
@@ -81,10 +83,26 @@ def _number(text: str) -> str:
     return str(int(value)) if value == int(value) else repr(value).rstrip("0").rstrip(".")
 
 
+# Typographic dashes and apostrophes a writer may use for plain ones.
+_TYPOGRAPHIC = str.maketrans({
+    "\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-", "\u2014": "-", "\u2015": "-", "\u2212": "-",
+    "\u2018": "'", "\u2019": "'", "\u02bc": "'",
+})
+_DASH_SPACING = re.compile(r"\s*-\s*")
+
+
+def _fold_text(text: str) -> str:
+    """Text as quotes are compared: case- and space-insensitive, typographic dashes
+    and apostrophes made plain, and spacing around a dash ignored ("only — the"
+    matches "only - the" and "only-the")."""
+    folded = " ".join((text or "").translate(_TYPOGRAPHIC).split()).lower()
+    return _DASH_SPACING.sub("-", folded)
+
+
 def _quote_normal(text: str) -> str:
-    """Quoted text compared case- and space-insensitively, without the sentence punctuation
-    a writer puts inside the quotation marks ("Garden plans." quotes "Garden plans")."""
-    return " ".join(text.split()).lower().strip(" .,;:!?")
+    """Quoted text as compared, without the sentence punctuation a writer puts inside
+    the quotation marks ("Garden plans." quotes "Garden plans")."""
+    return _fold_text(text).strip(" .,;:!?")
 
 
 def _time(hour: str, minute: str, meridiem: Optional[str]) -> str:
@@ -200,17 +218,28 @@ def ungrounded_values(
     *,
     kinds: Iterable[str] = VALUE_KINDS,
     allowed: Iterable[str] = (),
+    own_arguments: Sequence[str] = (),
 ) -> List[Value]:
-    """Values in ``reply`` that ``sources`` and ``allowed`` do not ground."""
+    """Values in ``reply`` that ``sources`` and ``allowed`` do not ground.
+
+    ``own_arguments`` are the text values of the model's own tool calls. They
+    ground quoted text only: a model may quote what it searched for, but a
+    number or date it passed to a tool is still its own claim.
+    """
     kinds = list(kinds)
     unknown = sorted(set(kinds) - set(VALUE_KINDS))
     if unknown:
         raise ValueError(f"unknown value kinds: {', '.join(unknown)} (allowed: {', '.join(VALUE_KINDS)})")
     grounded = _grounding_set(list(sources) + [str(item) for item in allowed])
-    haystack = " ".join(" ".join((text or "").split()).lower() for text in list(sources) + [str(a) for a in allowed])
+    texts = list(sources) + [str(item) for item in allowed]
+    haystack = " ".join(" ".join((text or "").split()).lower() for text in texts)
+    quote_haystack = " ".join(_fold_text(text) for text in texts + [str(item) for item in own_arguments])
     missing: List[Value] = []
     for value in extract_values(reply or "", kinds):
-        if value.kind in {"quote", "filename", "url"}:
+        if value.kind == "quote":
+            if value.normal in quote_haystack:
+                continue
+        elif value.kind in {"filename", "url"}:
             if value.normal in haystack:
                 continue
         elif value.kind == "date":

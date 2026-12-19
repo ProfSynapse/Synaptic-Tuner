@@ -162,7 +162,14 @@ environment:
     when both sides give one. Numbered-list markers are ignored, and negative
     numbers and numbers before a comma are checked.
     Declare worked-out values (a total, a date difference, a count) in
-    `allowed`. Names in prose are left to a judge.
+    `allowed`. Quoted text is compared with typographic dashes and
+    apostrophes folded to plain ones and spacing around a dash ignored, and
+    the model's own tool-call arguments ground a quote (the words it
+    searched for), never another kind of value. Quoted text found nowhere
+    does not fail the check: it is a `final_text_unmatched_quote` warning in
+    the result for a judge to rule on, since a model may rightly quote a
+    label it proposes. Names in prose and claims the model was not shown are
+    left to a judge too (`final_judge`, which sees the environment result).
   - `tool_not_called`: a tool that must not be used.
 - A correct "I can't" passes like any other episode, and its rows are kept.
   Make the twin's checks satisfiable by looking alone (`must_try`), or the
