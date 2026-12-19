@@ -146,6 +146,12 @@ teacher scaffolding (judge and validation feedback) dropped. The default stays
 target of one row, which matches GRPO's mask (only sampled assistant tokens are
 trained).
 
+Loading mistakes are never SFT targets. They can sit in an episode that still
+passes (warnings and recovered errors), so the loop records each turn's
+tool-loading events on its assistant trace entry. `per_turn` skips mistaken
+turns as targets but keeps them as context; `full` drops such episodes. An
+opt-out flag keeps them, and the summary reports the counts.
+
 GRPO also now falls back to the scenario's `loop.tool_result_format` when
 `env_training.tool_result_format` is unset, so both sides render tool results
 the same way.

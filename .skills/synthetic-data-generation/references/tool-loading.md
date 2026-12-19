@@ -146,6 +146,21 @@ python SynthChat/scripts/project_rollout_datasets.py --input RUN.jsonl \
   --sft-output sft.jsonl --sft-projection per_turn --sft-transcript rollout
 ```
 
+Loading mistakes are not trained as targets. An episode can pass the
+environment even when the model loaded the wrong group, loaded needlessly,
+called a tool before loading it or used wrong arguments (those outcomes are
+warnings or recoverable errors). Each assistant trace entry records its
+turn's `tool_loading_events`, and the projection uses them:
+
+- `--sft-projection per_turn` skips every turn with an event other than
+  `load` as a target, keeping it as context in later rows so the model learns
+  to recover. Use this for tool-loading data.
+- `--sft-projection full` drops episodes that contain such a turn, because a
+  full row may supervise every assistant turn depending on the trainer's mask.
+- The summary reports `sft_tool_loading_mistake_turns_skipped` and
+  `sft_tool_loading_episodes_dropped`. `--sft-keep-tool-loading-mistakes`
+  turns this off. Episodes without tool loading are projected as before.
+
 Set the loop's `final_text_prompt`, `tool_result_format`,
 `stop_on_environment_pass` and `require_final_text_after_pass` explicitly in
 the scenario; env-GRPO falls back to these loop values when `env_training`

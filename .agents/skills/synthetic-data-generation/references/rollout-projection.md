@@ -143,6 +143,11 @@ GRPO rollout conditions on for that turn (for chat templates that render
 history prefix-stably), and only the assistant reply is trained. Rows carry
 `metadata.transcript: rollout`. See [tool-loading.md](tool-loading.md).
 
+For tool-loading episodes, turns that made a loading mistake are never SFT
+targets: `per_turn` skips them as targets (keeping them as context), `full`
+drops the episode. `--sft-keep-tool-loading-mistakes` disables this; the
+summary reports the counts. Other episodes are unaffected.
+
 ### DPO pairs from harness review (`--dpo-output`)
 
 For rollouts collected with `harness_review`, each REPLACE decision becomes a

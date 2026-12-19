@@ -202,6 +202,37 @@ SFT_TRANSCRIPT_TOOL_ROLE = "tool_role"
 SFT_TRANSCRIPT_ROLLOUT = "rollout"
 SFT_TRANSCRIPTS = (SFT_TRANSCRIPT_TOOL_ROLE, SFT_TRANSCRIPT_ROLLOUT)
 _ROLLOUT_DROP_KINDS = {"judge_feedback", "validation_feedback"}
+
+# Tool-loading episodes: an assistant turn whose recorded tool-loading events
+# include anything other than a clean ``load`` (wrong_group, needless_load,
+# call_before_load, wrong_arguments, unknown_group, unknown_tool) is a mistake.
+# Such episodes can still pass the environment, because those outcomes are
+# warnings or recoverable errors. Mistaken turns are never supervised targets;
+# per-turn rows keep them as context so the model learns to recover.
+_CLEAN_TOOL_LOADING_KINDS = {"load"}
+
+
+def _tool_loading_mistake_turns(trace: List[Any]) -> set:
+    """Assistant turn indexes whose tool-loading events include a mistake."""
+    mistakes = set()
+    for turn in trace:
+        if not isinstance(turn, dict) or turn.get("kind") != "assistant_response":
+            continue
+        events = turn.get("tool_loading_events") or []
+        if any(isinstance(event, dict) and event.get("kind") not in _CLEAN_TOOL_LOADING_KINDS for event in events):
+            mistakes.add(turn.get("turn_index"))
+    return mistakes
+
+
+def _init_tool_loading_stats(stats: Optional[Dict[str, int]]) -> None:
+    if stats is not None:
+        stats.setdefault("skipped_turns", 0)
+        stats.setdefault("dropped_episodes", 0)
+
+
+def _count(stats: Optional[Dict[str, int]], key: str, amount: int = 1) -> None:
+    if stats is not None:
+        stats[key] = stats.get(key, 0) + amount
 _ROLLOUT_USER_KINDS = {"tool_feedback", "tool_context", "final_text_request"}
 
 
@@ -429,6 +460,8 @@ def _build_sft_row(
     filter_set: Optional[RolloutFilterSet] = None,
     stats: Optional[FilterStats] = None,
     transcript: str = SFT_TRANSCRIPT_TOOL_ROLE,
+    tool_loading_stats: Optional[Dict[str, int]] = None,
+    keep_tool_loading_mistakes: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """Project a successful rollout into a full multi-turn SFT row.
 
@@ -436,7 +469,31 @@ def _build_sft_row(
     preserving OpenAI-style assistant ``tool_calls`` and emitting tool-result
     turns as ``tool``-role messages. Only quality positives are projected, and
     the generic filter engine is applied at the ``sft`` target seam.
+
+    A tool-loading episode with any mistaken turn is dropped here (counted as
+    ``dropped_episodes``) unless ``keep_tool_loading_mistakes``: depending on
+    the trainer's mask a full row may supervise every assistant turn. Use the
+    per-turn projection for such episodes.
     """
+    _init_tool_loading_stats(tool_loading_stats)
+    full_row = _build_full_sft_row(path, line_index, row, filter_set, stats, transcript)
+    if full_row is None:
+        return None
+    trace = row.get("conversation_trace") or []
+    if not keep_tool_loading_mistakes and _tool_loading_mistake_turns(trace):
+        _count(tool_loading_stats, "dropped_episodes")
+        return None
+    return full_row
+
+
+def _build_full_sft_row(
+    path: Path,
+    line_index: int,
+    row: Dict[str, Any],
+    filter_set: Optional[RolloutFilterSet],
+    stats: Optional[FilterStats],
+    transcript: str,
+) -> Optional[Dict[str, Any]]:
     metadata = row.get("metadata") or {}
     if not _is_quality_positive(metadata):
         return None
@@ -482,23 +539,32 @@ def _build_sft_turn_rows(
     filter_set: Optional[RolloutFilterSet] = None,
     stats: Optional[FilterStats] = None,
     transcript: str = SFT_TRANSCRIPT_TOOL_ROLE,
+    tool_loading_stats: Optional[Dict[str, int]] = None,
+    keep_tool_loading_mistakes: bool = False,
 ) -> List[Dict[str, Any]]:
     """Project a successful rollout into one SFT row per assistant turn.
 
     Each row is the transcript up to and including one assistant turn, so a
     final-turn loss mask supervises every accepted response in the episode.
-    Turns flagged in ``harness_review.reviewer_voice_turns`` are skipped.
+    Turns flagged in ``harness_review.reviewer_voice_turns`` are skipped, and
+    so are tool-loading mistakes (counted as ``skipped_turns``) unless
+    ``keep_tool_loading_mistakes``. Skipped turns stay as context in later rows.
     """
-    full = _build_sft_row(path, line_index, row, filter_set, stats, transcript)
+    _init_tool_loading_stats(tool_loading_stats)
+    full = _build_full_sft_row(path, line_index, row, filter_set, stats, transcript)
     if full is None:
         return []
     trace = row.get("conversation_trace") or []
     conversations, assistant_positions, _, _ = _trace_conversation(trace, transcript)
     review = (((row.get("metadata") or {}).get("environment") or {}).get("harness_review")) or {}
     skip_turns = set(review.get("reviewer_voice_turns") or [])
+    mistake_turns = set() if keep_tool_loading_mistakes else _tool_loading_mistake_turns(trace)
     rows: List[Dict[str, Any]] = []
     for turn_index, position in sorted(assistant_positions.items()):
         if turn_index in skip_turns:
+            continue
+        if turn_index in mistake_turns:
+            _count(tool_loading_stats, "skipped_turns")
             continue
         turn_row = dict(full)
         turn_row["conversations"] = conversations[: position + 1]
@@ -741,6 +807,15 @@ def main() -> int:
         ),
     )
     parser.add_argument(
+        "--sft-keep-tool-loading-mistakes",
+        action="store_true",
+        help=(
+            "Keep assistant turns that made a tool-loading mistake (wrong group, needless load, call "
+            "before load, wrong arguments, unknown name) as SFT targets. By default per_turn rows skip "
+            "them as targets (they stay as context) and full rows drop episodes that contain them."
+        ),
+    )
+    parser.add_argument(
         "--dpo-output",
         default=None,
         help=(
@@ -782,6 +857,7 @@ def main() -> int:
     grpo_rows: List[Dict[str, Any]] = []
     sft_rows: List[Dict[str, Any]] = []
     dpo_rows: List[Dict[str, Any]] = []
+    tool_loading_stats: Dict[str, int] = {"skipped_turns": 0, "dropped_episodes": 0}
 
     for path, line_index, row in _iter_records(input_paths):
         canonical_rows.append(_build_canonical_row(path, row))
@@ -790,10 +866,18 @@ def main() -> int:
             kto_rows.append(kto_row)
         if args.sft_output and args.sft_projection == "per_turn":
             sft_rows.extend(
-                _build_sft_turn_rows(path, line_index, row, filter_set, filter_stats, args.sft_transcript)
+                _build_sft_turn_rows(
+                    path, line_index, row, filter_set, filter_stats, args.sft_transcript,
+                    tool_loading_stats=tool_loading_stats,
+                    keep_tool_loading_mistakes=args.sft_keep_tool_loading_mistakes,
+                )
             )
         elif args.sft_output:
-            sft_row = _build_sft_row(path, line_index, row, filter_set, filter_stats, args.sft_transcript)
+            sft_row = _build_sft_row(
+                path, line_index, row, filter_set, filter_stats, args.sft_transcript,
+                tool_loading_stats=tool_loading_stats,
+                keep_tool_loading_mistakes=args.sft_keep_tool_loading_mistakes,
+            )
             if sft_row is not None:
                 sft_rows.append(sft_row)
         if args.dpo_output:
@@ -829,6 +913,8 @@ def main() -> int:
         summary["sft_count"] = sft_count
         summary["sft_projection"] = args.sft_projection
         summary["sft_transcript"] = args.sft_transcript
+        summary["sft_tool_loading_mistake_turns_skipped"] = tool_loading_stats["skipped_turns"]
+        summary["sft_tool_loading_episodes_dropped"] = tool_loading_stats["dropped_episodes"]
     if args.dpo_output:
         summary["dpo_output"] = str(Path(args.dpo_output))
         summary["dpo_count"] = _write_jsonl(Path(args.dpo_output), dpo_rows)
