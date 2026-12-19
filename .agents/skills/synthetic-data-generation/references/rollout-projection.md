@@ -161,6 +161,12 @@ traced as `history_*`) keep the history as context and never train it:
 summary counts `sft_history_episodes_dropped`, `kto_history_episodes_dropped`
 and `grpo_history_episodes_dropped`.
 
+Episodes whose teacher's reasoning was captured (native teacher, tool_list):
+`per_turn` rows keep only the target step's `reasoning_content` and apply
+`--sft-reasoning-required`, `--sft-reasoning-max-tokens` and
+`--sft-reasoning-leak-pattern`; `--sft-include-earlier-reasoning` keeps
+earlier steps' reasoning. See [tool-loading.md](tool-loading.md).
+
 ### DPO pairs from harness review (`--dpo-output`)
 
 For rollouts collected with `harness_review`, each REPLACE decision becomes a

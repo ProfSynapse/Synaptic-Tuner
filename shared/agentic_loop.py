@@ -83,6 +83,8 @@ def run_environment_episode(
     max_validation_retries: int = 2,
     validation_feedback_prompt: Optional[str] = None,
     history: Sequence[Mapping[str, Any]] = (),
+    native_inputs_only: bool = False,
+    resend_reasoning: bool = False,
 ) -> AgenticEpisodeResult:
     """Run a multi-turn environment episode with shared loop semantics.
 
@@ -97,6 +99,13 @@ def run_environment_episode(
     replayed through ``session`` first and placed after the leading system
     messages, so the episode starts part-way through a conversation. Its
     trace entries use the ``history_*`` kinds and are never training targets.
+
+    ``native_inputs_only`` (tool_list delivery with a natively-called model):
+    the model is shown exactly what a deployed model would be shown, so no
+    final-text request is added after the environment passes; the episode
+    waits for the model's own text reply. ``resend_reasoning`` puts each
+    earlier step's ``reasoning_content`` back on its assistant message;
+    by default it is dropped, as a deployed harness drops it.
     """
     messages = [dict(message) for message in initial_messages]
     validation_retries = 0
@@ -130,6 +139,7 @@ def run_environment_episode(
 
     for turn_index in range(1, max_turns + 1):
         view = messages if teacher_only_message is None else [*messages, teacher_only_message]
+        follows = str(view[-1].get("role")) if view else None
         response = respond(view, turn_index)
         total_latency_s += float(response.latency_s or 0.0)
         final_response = response.message
@@ -147,6 +157,12 @@ def run_environment_episode(
         )
         if tool_list_mode:
             conversation_trace[assistant_trace_entry_index]["tools"] = tool_loading.tool_list()
+            # What this step answered: a user message, or a tool result; and
+            # for a tool result, which kind (a load, a normal result, an error).
+            conversation_trace[assistant_trace_entry_index]["follows"] = follows
+            conversation_trace[assistant_trace_entry_index]["follows_detail"] = _follows_detail(
+                follows, session, tool_loading.config.loader.name
+            )
 
         validation = validate(response.message)
         turns.append(AgenticEpisodeTurn(turn_index=turn_index, response=response, validation=validation))
@@ -169,7 +185,7 @@ def run_environment_episode(
             break
 
         if tool_list_mode:
-            messages.append(_native_assistant_message(response.message))
+            messages.append(_native_assistant_message(response.message, resend_reasoning=resend_reasoning))
         else:
             messages.append({"role": "assistant", "content": stringify(response.message)})
 
@@ -290,6 +306,8 @@ def run_environment_episode(
                     "The task is complete. Reply to the user with a brief final text-only response. "
                     "Do not call any more tools."
                 )
+                if tool_list_mode and native_inputs_only:
+                    continue
                 if tool_list_mode:
                     teacher_only_message = {"role": "user", "content": completion_prompt}
                     continue
@@ -382,11 +400,40 @@ def format_validation_feedback_message(validation: Any, prompt: Optional[str] = 
     return "\n".join(lines)
 
 
-def _native_assistant_message(message: Any) -> Dict[str, Any]:
-    """The assistant turn as a native chat message (tool_list delivery)."""
+FOLLOWS_USER = "user"
+FOLLOWS_LOAD = "load"
+FOLLOWS_RESULT = "result"
+FOLLOWS_ERROR = "error"
+
+
+def _follows_detail(follows: Optional[str], session: Any, loader_name: str) -> Optional[str]:
+    """What kind of message a step answered: ``user``, ``load``, ``result`` or ``error``.
+
+    For a step after tool results, it looks at the previous live step's calls:
+    any call that did not complete makes it ``error``, only loader calls
+    ``load``, anything else ``result``.
+    """
+    if follows != "tool":
+        return FOLLOWS_USER if follows == "user" else follows
+    steps = getattr(session, "steps", None) or []
+    executed = list(getattr(steps[-1], "executed_tools", None) or []) if steps else []
+    if any(getattr(call, "status", "ok") != "ok" for call in executed):
+        return FOLLOWS_ERROR
+    if executed and all(getattr(call, "name", None) == loader_name for call in executed):
+        return FOLLOWS_LOAD
+    return FOLLOWS_RESULT
+
+
+def _native_assistant_message(message: Any, *, resend_reasoning: bool = False) -> Dict[str, Any]:
+    """The assistant turn as a native chat message (tool_list delivery).
+
+    ``reasoning_content`` is kept only with ``resend_reasoning``.
+    """
     if not isinstance(message, Mapping):
         return {"role": "assistant", "content": str(message)}
     native: Dict[str, Any] = {"role": "assistant", "content": message.get("content")}
+    if resend_reasoning and isinstance(message.get("reasoning_content"), str):
+        native["reasoning_content"] = message["reasoning_content"]
     tool_calls = [call for call in (message.get("tool_calls") or []) if isinstance(call, Mapping)]
     if tool_calls:
         native["tool_calls"] = [
