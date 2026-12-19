@@ -36,6 +36,14 @@ environment:
         parameters: {type: object, properties: {...}, required: [...], additionalProperties: false}
         simulated_output: Schedule saved.   # optional canned result (default "simulated")
         action: write                        # optional: run as a runtime file action instead
+      guide_open:
+        description: Open a guide by name.
+        parameters: {...}
+        simulated_output: '{"outcome":"unavailable"}'   # answer when no `answers` entry matches
+        answers:                     # optional, checked in order; not with `action`
+          - arguments: {name: watering}              # matches when the call has these values
+            output: {outcome: completed, result: {name: watering}}
+            loads: [watering]                        # optional: groups this answer also loads
     expected_groups: [watering]      # optional; [] means the task needs no load
     best_path: {tool_calls: 2}       # optional; fewest tool calls (loads included) from the start state
     presentation: {...}              # optional; see below
@@ -66,9 +74,19 @@ an external tool executor can only be enabled by the person running the job.
   does not run it and returns a recoverable error that says what to do. Use
   `loop.mode: agentic` (or `continue_on_execution_error: true`) so the episode
   continues after such an error.
-- Tools without `action` are simulated and return `simulated_output`. With
-  `action` they go through the runtime file actions (`read`, `write`, `search`,
-  ...), and the scenario schema replaces the global tool schema checks. An
+- Tools without `action` are simulated. The first `answers` entry whose
+  `arguments` all equal the call's (other arguments are ignored; `{}` matches
+  any call) gives the result, else `simulated_output`. So a file reader can
+  answer per path and refuse unknown paths through `simulated_output`.
+- An answer's `loads` loads those groups as a loader call would (callable from
+  the next turn), for tools whose result brings tools with it, such as a skill
+  activation that loads the tools the skill needs. Each new group is a `load`
+  event for that tool; a group already loaded is left alone and is not a
+  needless load. The model sees the answer's own `output` (in `tool_result`
+  delivery followed by the group's schemas, in `message` delivery plus the
+  usual context message; in `tool_list` delivery the tool list grows).
+- Tools with `action` go through the runtime file actions (`read`, `write`,
+  `search`, ...), and the scenario schema replaces the global tool schema checks. An
   operator-enabled external command (below) takes precedence over both.
 
 ## Recorded outcomes
