@@ -1116,6 +1116,7 @@ class SynthChatGenerator:
                 quality_rubric=derived_task_spec.quality_rubric,
                 thinking_content=thinking_content,
                 stage_failures=stage_failures,
+                rollout_metadata=rollout_metadata,
             )
         else:
             assistant_context = self._build_assistant_context(example, scenario)
@@ -1486,6 +1487,7 @@ class SynthChatGenerator:
         quality_rubric: List[str],
         thinking_content: Optional[str],
         stage_failures: List[str],
+        rollout_metadata: Optional[Dict[str, Any]] = None,
     ) -> Tuple[Dict[str, Any], Dict[str, Any], Optional[Dict[str, Any]]]:
         """Generate a multi-turn agentic rollout using the shared episode runner."""
         return generate_agentic_episode(
@@ -1512,6 +1514,7 @@ class SynthChatGenerator:
             resolve_tool_response_contract=self._resolve_tool_response_contract,
             call_llm_structured=self._call_llm_structured,
             logger=self.logger,
+            rollout_metadata=rollout_metadata,
         )
 
     def _build_turn_judge(

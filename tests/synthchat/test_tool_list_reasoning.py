@@ -133,7 +133,7 @@ def test_native_teacher_sees_exactly_the_model_inputs_and_reasoning_is_kept():
     assert steps[1]["raw"]["reasoning_content"] == ""
     assert not any(turn["kind"] == "final_text_request" for turn in trace)
     assert result.example["metadata"]["environment"]["native_teacher"] == {
-        "steps": 3, "invalid_calls": 0, "truncated_replies": 0, "resend_reasoning": False,
+        "steps": 3, "requests": 3, "invalid_calls": 0, "truncated_replies": 0, "resend_reasoning": False,
     }
 
 

@@ -264,6 +264,56 @@ assistant_generation:
   example (`native_call_invalid`). Nothing is repaired.
 - `harness_review` is not supported with native mode yet.
 
+### Started thinking
+
+A teacher often answers a step with no thinking at all, even where a deployed
+model should stop and think. `started_thinking` (off unless set) starts the
+thinking at chosen points with a short neutral opening that the model
+continues:
+
+```yaml
+assistant_generation:
+  mode: native
+  started_thinking:
+    at: [new_request, after_error, first_change, final_answer]
+    openings:                   # short, neutral; nothing about what to look for
+      - "Let me go over this before I act."
+      - "First, a quick look at where things stand."
+    change_tools: [doc_patch, sheet_edit]   # the calls that change something
+    failed_results:             # completed calls that still failed (optional)
+      - {path: result.code, ok: [null]}
+    final_after_tool_steps: 2   # a final answer counts after this many tool steps
+    seed: 0                     # opening choice; vary it between runs if wanted
+    think_open: "<think>\n"     # the template's thinking tags (these are the defaults)
+    think_close: "</think>"
+```
+
+- Points: `new_request` (the step answering the request that opens the
+  episode), `after_error` (after a call that did not complete, or completed
+  but matches `failed_results`), `first_change` (the first call to one of
+  `change_tools`) and `final_answer` (a text reply after
+  `final_after_tool_steps` tool steps). A result that merely surprises the
+  model can't be told apart by code, so it is not a point.
+- `new_request` and `after_error` are known before the model answers, so the
+  step is started at once. `first_change` and `final_answer` are known only
+  once the model has chosen: when such an answer comes back with empty
+  thinking, it is discarded before any tool runs and the step is asked once
+  more with the thinking started. An answer that already thinks is kept.
+- The request gains a final assistant message, `think_open` + opening, which
+  the server continues. The continued thinking is read from the reply's
+  `content` up to `think_close` (a server that did not start the thinking
+  itself returns it there, not in `reasoning_content`; LM Studio does). If it
+  never closes, the step fails (`started_thinking_failed`) and nothing of it
+  is saved as reply text. Calls that do not parse fail as usual.
+- The opening is never saved: each step's `reasoning_content` holds only what
+  the model wrote after it, so projected rows never contain an opening.
+  Openings should be whole sentences, and there should be several, so the
+  rest reads on its own. `metadata.environment.native_teacher.started_thinking`
+  records each started step (turn, point, opening, whether it was asked again
+  and what was discarded, the thinking's length, and `reads_alone`: whether it
+  starts like a sentence of its own). Leave out rows where it doesn't, or check
+  them. `requests` counts the teacher's requests, including discarded answers.
+
 Projection (`--sft-projection per_turn`) for these episodes:
 
 - Each row carries only its target step's `reasoning_content`. Earlier steps

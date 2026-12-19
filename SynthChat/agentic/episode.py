@@ -16,10 +16,11 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Mapping, Tuple
 from ..schemas.tool_response_schema import build_tool_generation_prompt
 from ..template_utils import _make_json_safe
 from .harness_review import HarnessReviewConfig, build_harnessed_respond, build_review_schema
+from .started_thinking import StartedThinking, StartedThinkingConfig
 
 try:
     from shared.agentic_judge import AgenticTurnJudge
-    from shared.agentic_loop import AgenticModelResponse, run_environment_episode
+    from shared.agentic_loop import FOLLOWS_ERROR, AgenticModelResponse, _follows_detail, run_environment_episode
     from shared.environments.history import parse_history
     from Evaluator.schema_validator import validate_assistant_response
 except ImportError:
@@ -161,10 +162,11 @@ class NativeTeacher:
     Malformed native calls (arguments that are not a JSON object) are
     rejected and counted, never repaired. So are replies cut off at the
     token limit (``finish_reason: length``): half a thought or half an
-    answer must never become a training target.
+    answer must never become a training target. ``started_thinking`` starts
+    the thinking at chosen points (see :mod:`SynthChat.agentic.started_thinking`).
     """
 
-    def __init__(self, client: Any, config: Mapping[str, Any]):
+    def __init__(self, client: Any, config: Mapping[str, Any], episode_key: str = ""):
         self.client = client
         self.temperature = float(config.get("temperature", 0.7))
         self.max_tokens = int(config.get("max_tokens", 4096))
@@ -176,7 +178,13 @@ class NativeTeacher:
         self.invalid_calls = 0
         self.truncated_replies = 0
         self.steps = 0
+        self.requests = 0
         self._last_finish_reason: Optional[str] = None
+        self._last_started_failure: Optional[str] = None
+        started = config.get("started_thinking")
+        self.started: Optional[StartedThinking] = (
+            None if started is None else StartedThinking(StartedThinkingConfig.from_mapping(started), episode_key)
+        )
 
     @classmethod
     def from_scenario(
@@ -184,6 +192,7 @@ class NativeTeacher:
         scenario: Mapping[str, Any],
         environment_config: Mapping[str, Any],
         get_stage_llm_clients: Callable,
+        episode_key: str = "",
     ) -> Optional["NativeTeacher"]:
         config = scenario.get("assistant_generation") if isinstance(scenario.get("assistant_generation"), dict) else {}
         if config.get("mode") != NATIVE_MODE:
@@ -199,20 +208,57 @@ class NativeTeacher:
                 "assistant_generation.mode 'native' needs a provider with native tool calling "
                 "(native_tool_chat); the configured provider has none"
             )
-        return cls(client, config)
+        return cls(client, config, episode_key)
+
+    def _ask(self, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]]) -> Dict[str, Any]:
+        self.requests += 1
+        return self.client.native_tool_chat(
+            messages=messages,
+            tools=tools,
+            temperature=self.temperature,
+            max_tokens=self.max_tokens,
+            tool_choice="auto",
+        )
+
+    def _started_reply(self, view, tools, messages, turn_index, point, discarded) -> Dict[str, Any]:
+        """Ask the step again with its thinking started; the saved thinking is only what follows the opening."""
+        assert self.started is not None
+        opening = self.started.opening(turn_index, point)
+        raw = self._ask([*view, self.started.prefix(opening)], tools)
+        thinking, text, failure = self.started.read(raw)
+        self.started.record(
+            turn_index=turn_index, point=point, opening=opening, asked_again=discarded is not None,
+            thinking=thinking, failure=failure, discarded=discarded,
+        )
+        if failure is not None:
+            # Never save the unclosed thinking as reply text: the step fails in validate().
+            self._last_started_failure = failure
+            return {"content": None, "reasoning_content": "", "tool_calls": [], "finish_reason": raw.get("finish_reason")}
+        return {**raw, "content": text, "reasoning_content": thinking, "reasoning_tokens": None}
 
     def respond_with(self, session_ref: Callable[[], Any]) -> Callable:
         def respond(messages, turn_index):
             session = session_ref()
             tools = session.tool_loading.tool_list()
             started = time.time()
-            reply = self.client.native_tool_chat(
-                messages=self._teacher_view(messages),
-                tools=tools,
-                temperature=self.temperature,
-                max_tokens=self.max_tokens,
-                tool_choice="auto",
-            )
+            view = self._teacher_view(messages)
+            self._last_started_failure = None
+            point = None
+            if self.started is not None and messages:
+                follows_error = messages[-1].get("role") == "tool" and _follows_detail(
+                    "tool", session, session.tool_loading.config.loader.name
+                ) == FOLLOWS_ERROR
+                point = self.started.point_before(messages, turn_index, follows_error)
+            if point is not None:
+                reply = self._started_reply(view, tools, messages, turn_index, point, discarded=None)
+            else:
+                reply = self._ask(view, tools)
+                point = None if self.started is None or reply.get("finish_reason") == "length" else self.started.point_after(messages, reply)
+                if point is not None:
+                    # Known only now: discard this answer before any tool runs, and ask with the thinking started.
+                    reply = self._started_reply(view, tools, messages, turn_index, point, discarded=reply)
+            if self.started is not None:
+                self.started.note(reply)
             self.steps += 1
             self._last_finish_reason = reply.get("finish_reason")
             message: Dict[str, Any] = {
@@ -240,6 +286,8 @@ class NativeTeacher:
         return [{"role": "system", "content": self.teacher_guidance}, *sent]
 
     def validate(self, message: Any) -> Dict[str, Any]:
+        if self._last_started_failure is not None:
+            return {"passed": False, "issues": [{"level": "error", "message": self._last_started_failure}], "tool_calls": []}
         if self._last_finish_reason == "length":
             self.truncated_replies += 1
             return {
@@ -266,12 +314,15 @@ class NativeTeacher:
     def summary(self) -> Dict[str, Any]:
         summary: Dict[str, Any] = {
             "steps": self.steps,
+            "requests": self.requests,
             "invalid_calls": self.invalid_calls,
             "truncated_replies": self.truncated_replies,
             "resend_reasoning": self.resend_reasoning,
         }
         if self.teacher_guidance is not None:
             summary["teacher_guidance_sha256"] = hashlib.sha256(self.teacher_guidance.encode("utf-8")).hexdigest()
+        if self.started is not None:
+            summary["started_thinking"] = self.started.summary()
         return summary
 
 
@@ -348,6 +399,7 @@ def generate_agentic_episode(
     resolve_tool_response_contract: Optional[Callable] = None,
     call_llm_structured: Optional[Callable] = None,
     logger: Any = None,
+    rollout_metadata: Optional[Mapping[str, Any]] = None,
 ) -> Tuple[Dict[str, Any], Dict[str, Any], Optional[Dict[str, Any]]]:
     """Generate a multi-turn agentic rollout using the shared episode runner.
 
@@ -427,7 +479,13 @@ def generate_agentic_episode(
 
     respond = teacher_respond
     validate = validate_agentic_synthchat_response
-    native = NativeTeacher.from_scenario(scenario, resolved_environment_config, get_stage_llm_clients)
+    seed = rollout_metadata or {}
+    native = NativeTeacher.from_scenario(
+        scenario,
+        resolved_environment_config,
+        get_stage_llm_clients,
+        episode_key=f"{scenario_key}|{seed.get('seed_id', '')}|{seed.get('rollout_index', 0)}",
+    )
     if native is not None:
         respond = native.respond_with(lambda: session)
         validate = native.validate
@@ -524,6 +582,8 @@ def generate_agentic_episode(
             stage_failures.append("native_call_invalid")
         if native.truncated_replies:
             stage_failures.append("native_reply_truncated")
+        if native.started is not None and native.started.failures:
+            stage_failures.append("started_thinking_failed")
     if review_state is not None:
         environment_trace["harness_review"] = review_state.summary(review_config.replace_budget)
     return final_response, example, {
