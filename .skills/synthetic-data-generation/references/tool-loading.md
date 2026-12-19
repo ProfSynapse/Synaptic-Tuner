@@ -98,6 +98,62 @@ Where they show up:
   and `rewards.tool_loading_penalty_cap` limits the total deduction per
   episode so small penalties never outweigh the outcome reward.
 
+## Matched worlds: proof and final-reply checks
+
+Teach a model to look before it answers, and to say plainly when the answer is
+missing, with **matched twins**: one situation in two worlds. In the `can`
+world the answer is findable. In the `cannot` world it is missing, the tool
+is gone, or access is refused. Keep `cannot` worlds a small share (around 10%):
+training on refusals tends to spread to tasks the model could do.
+
+```yaml
+environment:
+  must_try:                       # lookups required before stopping (each a tool_called check)
+    - {tool: watering_get_schedule, arguments: {bed: bed-2}}
+  assertions:
+    - {id: blocker, type: final_text_contains_any, texts: ["no schedule", "not set"]}
+    - {id: grounded, type: final_text_grounded}   # kinds: [...], allowed: [...] optional
+    - {type: tool_not_called, tool: watering_set_schedule}
+  proof:
+    world: cannot                 # or: can
+    user: When is bed-2 watered?  # optional request text for the proof run
+    solution:                     # same items as history; the can world's own solution
+      - tool_calls: [{name: load_tool_group, arguments: {group: watering}}]
+      - tool_calls: [{name: watering_get_schedule, arguments: {bed: bed-2}}]
+      - assistant: Bed-2 is watered every day at 07:15 for 12 minutes.
+    fails_at: {assertions: [blocker, grounded]}   # and/or step: N (cannot only)
+    absent_values: ["07:15"]                       # must appear nowhere in this world
+```
+
+- **Proof.** Before any model call, the scripted solution is played through a
+  real episode, after any history. A `can` world must pass every check with
+  every step clean. A `cannot` world must fail exactly where `fails_at` says:
+  - the named assertions fail (by `id`, or `<index>:<type>` without one);
+  - the named step is the only one with a refused or failed call;
+  - nothing else goes wrong;
+  - no `absent_values` appear anywhere in the world (fixture, tools and their
+    outputs, history), compared in normalised form.
+
+  A world that does not hold raises `ProofError`. The proof's system prompt
+  is empty; put the fixture in the environment config.
+- **Final-reply checks** read the episode's final reply and are skipped while
+  there is none (previews during the loop):
+  - `final_text_contains_any` / `final_text_not_contains_any` with `texts`.
+    Wording is necessary, never enough: pair it with `final_text_grounded`
+    and tool checks.
+  - `final_text_grounded`: every specific value in the reply (numbers,
+    percents, dates, times, quoted text, file names, URLs; choose with
+    `kinds`) must appear in the system, user or tool messages the model was
+    shown, or in `allowed`. Formats are normalised (`1,200`/`1200`,
+    `7:00`/`07:00`, `May 3`/`2026-05-03`), and a failure names the value.
+    Declare worked-out values (a total, a date difference, a count) in
+    `allowed`. Names in prose are left to a judge.
+  - `tool_not_called`: a tool that must not be used.
+- A correct "I can't" passes like any other episode, and its rows are kept.
+  Make the twin's checks satisfiable by looking alone (`must_try`), or the
+  loop stops before the reply. Rows carry `world: can|cannot` in metadata,
+  so the share can be checked at export.
+
 ## Native teacher and captured reasoning
 
 With `delivery: tool_list`, set `assistant_generation.mode: native` so the

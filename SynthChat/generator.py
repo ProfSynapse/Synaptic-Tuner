@@ -37,6 +37,7 @@ from .targets import (
 )
 from .workspace.renderer import render_workspace_prompt
 from shared.environments.history import parse_history
+from shared.environments.proof import check_proof
 from shared.environments.tool_loading import ToolLoadingConfig
 from .schemas.environment_schema import (
     _build_canonical_environment_schema,
@@ -746,6 +747,11 @@ class SynthChatGenerator:
         # Mid-conversation starts: check the scripted earlier turns before any
         # model call; the episode runner replays them (EnvironmentHistoryError).
         parse_history(resolved_environment_config)
+        # A proof block must hold before any model call: the scripted
+        # solution passes a "can" world and fails a "cannot" world exactly
+        # where declared (ProofError otherwise).
+        if self.environment_validator is not None:
+            check_proof(self.environment_validator, resolved_environment_config)
 
         # Stage 1: Assistant's system prompt
         # Priority: assistant_system > system (legacy) > system: true (generate)

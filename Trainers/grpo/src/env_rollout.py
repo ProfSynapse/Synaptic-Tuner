@@ -562,10 +562,19 @@ def _run_single_episode(
                     stop_reason = "text_response"
                     break
 
+        # The final reply (when the episode ended on text) and every message
+        # shown to the model, for final_text_* assertions; same as SynthChat.
+        last_text = parsed.text_content.strip() if completion_text_parts and not parsed.has_tool_calls else ""
         environment_result = session.finalize(
             expected_tools=expected_tools if require_expected_tools else None,
             total_turns=len(session.steps),
             stop_reason=stop_reason,
+            final_text=last_text or None,
+            transcript=[
+                str(message.get("content"))
+                for message in messages
+                if message.get("role") in {"system", "user", "tool"} and isinstance(message.get("content"), str)
+            ],
         )
     finally:
         session.close()

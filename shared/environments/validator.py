@@ -6,13 +6,14 @@ import re
 import json
 from pathlib import Path
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 from .base import EnvironmentRuntime
 from .e2b_runtime import E2BEnvironmentRuntime
 from .fixture_parser import merge_environment_fixture, parse_environment_fixture
 from .local_runtime import LocalEnvironmentRuntime
 from .external_executor import ExternalToolExecutor, ExternalToolExecutorError, reject_executor_keys
+from .final_text import VALUE_KINDS, contains_any, ungrounded_values
 from .history import EnvironmentHistoryError
 from .tool_executor import execute_response_tool_calls
 from .tool_loading import ToolLoadingSession
@@ -138,6 +139,19 @@ class EnvironmentSession:
     def __post_init__(self) -> None:
         config = self.environment_config or {}
         self.assertions = config.get("assertions", []) if isinstance(config.get("assertions"), list) else []
+        # ``must_try``: lookups the model must make before it may stop. Each
+        # one is a ``tool_called`` check, so giving up early fails.
+        must_try = config.get("must_try") or []
+        if not isinstance(must_try, list):
+            raise ValueError("environment.must_try must be a list of {tool, arguments} lookups")
+        for item in must_try:
+            if not isinstance(item, dict) or not isinstance(item.get("tool"), str):
+                raise ValueError("environment.must_try entries need a 'tool' name (and optional 'arguments')")
+            self.assertions = [
+                *self.assertions,
+                {"type": "tool_called", "tool": item["tool"], "arguments": dict(item.get("arguments") or {}),
+                 "id": item.get("id") or f"must_try:{item['tool']}"},
+            ]
         self.allowed_tools = config.get("allowed_tools")
         self.max_steps = int(config.get("max_steps", 0) or 0)
         execution_overrides = config.get("execution") if isinstance(config.get("execution"), dict) else {}
@@ -315,8 +329,18 @@ class EnvironmentSession:
         expected_tools: Optional[Iterable[str]] = None,
         total_turns: Optional[int] = None,
         stop_reason: Optional[str] = None,
+        final_text: Optional[str] = None,
+        transcript: Optional[Sequence[str]] = None,
     ) -> EnvironmentValidationResult:
-        """Run final checks and return the aggregate environment result."""
+        """Run final checks and return the aggregate environment result.
+
+        ``final_text`` is the model's final reply and ``transcript`` every
+        message text the episode showed before it (system, user, tool
+        results, history). ``final_text_*`` assertions need both; without a
+        final reply (a preview during the loop) they are skipped, not failed.
+        """
+        self._final_text = final_text
+        self._transcript = list(transcript or [])
         assertions_run = 0
         snapshot: Dict[str, Any] = {}
         final_issues = [_normalize_final_issue(issue) for issue in self.issues]
@@ -666,7 +690,8 @@ def _run_assertions(runtime: EnvironmentRuntime, assertions: List[Dict[str, Any]
     return issues
 
 
-SESSION_ASSERTION_TYPES = frozenset({"tool_called", "group_loaded"})
+FINAL_TEXT_ASSERTION_TYPES = frozenset({"final_text_contains_any", "final_text_not_contains_any", "final_text_grounded"})
+SESSION_ASSERTION_TYPES = frozenset({"tool_called", "tool_not_called", "group_loaded"}) | FINAL_TEXT_ASSERTION_TYPES
 
 
 def _is_session_assertion(assertion: Any) -> bool:
@@ -683,6 +708,21 @@ def _run_session_assertions(session: "EnvironmentSession", assertions: List[Dict
     issues: List[EnvironmentIssue] = []
     for assertion in assertions:
         atype = str(assertion.get("type", "")).strip()
+        if atype in FINAL_TEXT_ASSERTION_TYPES:
+            issues.extend(_final_text_assertion(session, assertion, atype))
+            continue
+        if atype == "tool_not_called":
+            tool = str(assertion.get("tool", "")).strip()
+            if any(call.name == tool for call in session.executed_tools):
+                issues.append(
+                    EnvironmentIssue(
+                        "error",
+                        f"Assertion failed: '{tool}' was called but must not be",
+                        code="assertion_tool_not_called",
+                        recoverable=False,
+                    )
+                )
+            continue
         if atype == "tool_called":
             tool = str(assertion.get("tool", "")).strip()
             if not tool:
@@ -728,6 +768,45 @@ def _run_session_assertions(session: "EnvironmentSession", assertions: List[Dict
                     )
                 )
     return issues
+
+
+def _final_text_assertion(session: "EnvironmentSession", assertion: Dict[str, Any], atype: str) -> List[EnvironmentIssue]:
+    """``final_text_*`` checks on the final reply; skipped while there is none.
+
+    ``final_text_contains_any`` / ``final_text_not_contains_any``: ``texts``
+    (case- and space-insensitive). A wording check is never enough on its
+    own; pair it with ``final_text_grounded`` and tool checks.
+    ``final_text_grounded``: every specific value of ``kinds`` (default all)
+    in the reply appears in this episode's transcript or in ``allowed``
+    (worked-out values the scenario declares, such as a total).
+    """
+    final_text = getattr(session, "_final_text", None)
+    if final_text is None:
+        return []
+    code = f"assertion_{atype}"
+    if atype == "final_text_grounded":
+        try:
+            missing = ungrounded_values(
+                final_text,
+                getattr(session, "_transcript", []),
+                kinds=assertion.get("kinds") or VALUE_KINDS,
+                allowed=assertion.get("allowed") or [],
+            )
+        except ValueError as exc:
+            return [EnvironmentIssue("error", f"Assertion final_text_grounded is malformed: {exc}", code=code, recoverable=False)]
+        if missing:
+            listed = ", ".join(f"{value.kind} '{value.text}'" for value in missing)
+            return [EnvironmentIssue("error", f"Assertion failed: the final reply has values not found in the episode: {listed}", code=code, recoverable=False)]
+        return []
+    texts = assertion.get("texts")
+    if not isinstance(texts, list) or not texts:
+        return [EnvironmentIssue("warning", f"Assertion {atype} missing 'texts'")]
+    found = contains_any(final_text, texts)
+    if atype == "final_text_contains_any" and not found:
+        return [EnvironmentIssue("error", "Assertion failed: the final reply contains none of the expected texts", code=code, recoverable=False)]
+    if atype == "final_text_not_contains_any" and found:
+        return [EnvironmentIssue("error", "Assertion failed: the final reply contains a forbidden text", code=code, recoverable=False)]
+    return []
 
 
 def _snapshot_signature(runtime: EnvironmentRuntime) -> str:
