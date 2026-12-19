@@ -972,14 +972,22 @@ class SynthChatGenerator:
         user_context = "\n\n".join(user_context_parts)
         user_stage_cfg = scenario.get("user_generation") if isinstance(scenario.get("user_generation"), dict) else {}
         self._log_stage(scenario_key, "user", "start")
-        user_content = self._call_llm(
-            f"{user_context}\n\n{user_prompt}",
-            randomize_params,
-            trace_label=f"{scenario_key}:user",
-            llm_clients=self._get_stage_llm_clients(user_stage_cfg),
-            max_retries=int(user_stage_cfg.get("max_retries", 3) or 3),
-        )
-        self._log_stage(scenario_key, "user", "done", extra=f"chars={len(user_content)}")
+        literal_user = prompts.get("user_text")
+        if literal_user is not None:
+            # A scripted person message, sent word for word: no model writes or rewrites it.
+            if not isinstance(literal_user, str) or not literal_user.strip():
+                raise ValueError(f"{scenario_key}: prompts.user_text must be a non-empty string")
+            user_content = literal_user
+            self._log_stage(scenario_key, "user", "done", extra=f"chars={len(user_content)} literal")
+        else:
+            user_content = self._call_llm(
+                f"{user_context}\n\n{user_prompt}",
+                randomize_params,
+                trace_label=f"{scenario_key}:user",
+                llm_clients=self._get_stage_llm_clients(user_stage_cfg),
+                max_retries=int(user_stage_cfg.get("max_retries", 3) or 3),
+            )
+            self._log_stage(scenario_key, "user", "done", extra=f"chars={len(user_content)}")
 
         example["conversations"].append({
             "role": "user",
