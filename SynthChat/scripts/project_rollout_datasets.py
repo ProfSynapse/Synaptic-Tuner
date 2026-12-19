@@ -739,6 +739,8 @@ def _captured_reasoning(trace: List[Any]) -> Dict[int, Dict[str, Any]]:
         captured[turn.get("turn_index")] = {
             "reasoning": reasoning,
             "follows": turn.get("follows"),
+            "follows_detail": turn.get("follows_detail"),
+            "final_answer": not raw.get("tool_calls"),
             # The server's count when it reported one; otherwise about 4 characters a token.
             "tokens": (len(reasoning) + 3) // 4 if estimated else tokens,
             "tokens_estimated": estimated,
@@ -758,7 +760,8 @@ def _strip_earlier_reasoning(conversations: List[Dict[str, Any]], position: int)
 def _record_reasoning_stat(stats: Optional[Dict[str, Any]], facts: Dict[str, Any], outcome: str) -> None:
     if stats is None:
         return
-    bucket = stats.setdefault(f"follows_{facts['follows'] or 'unknown'}", {"targets": 0, "empty": 0, "tokens": []})
+    kind = "final_answer" if facts["final_answer"] else (facts["follows_detail"] or facts["follows"] or "unknown")
+    bucket = stats.setdefault(f"step_{kind}", {"targets": 0, "empty": 0, "tokens": []})
     bucket["targets"] += 1
     bucket["empty"] += 0 if facts["reasoning"].strip() else 1
     bucket["tokens"].append(facts["tokens"])
@@ -766,7 +769,11 @@ def _record_reasoning_stat(stats: Optional[Dict[str, Any]], facts: Dict[str, Any
 
 
 def reasoning_summary(stats: Dict[str, Any]) -> Dict[str, Any]:
-    """Counts and token spread (min/median/max) per what the step followed."""
+    """Counts and token spread (min/median/max) per step kind.
+
+    Kinds: ``final_answer`` (a text reply with no tool call), else what the
+    step answered: ``user``, ``load``, ``result`` or ``error``.
+    """
     summary: Dict[str, Any] = {}
     for key, value in stats.items():
         if isinstance(value, dict):
@@ -847,6 +854,8 @@ def _build_sft_turn_rows(
             turn_row["metadata"].update(
                 reasoning_empty=not facts["reasoning"].strip(),
                 step_follows=facts["follows"],
+                step_follows_detail=facts["follows_detail"],
+                final_answer=facts["final_answer"],
                 reasoning_tokens=facts["tokens"],
                 reasoning_tokens_estimated=facts["tokens_estimated"],
             )

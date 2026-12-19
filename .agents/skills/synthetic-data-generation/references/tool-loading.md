@@ -137,9 +137,14 @@ Projection (`--sft-projection per_turn`) for these episodes:
   `--sft-reasoning-leak-pattern REGEX` (repeatable) rejects reasoning that
   mentions, for example, the generator's instructions or scoring. Rejected
   targets stay as context.
-- Rows record `reasoning_empty`, `step_follows`, `reasoning_tokens` and
-  `reasoning_tokens_estimated` in metadata. The summary's `sft_reasoning`
-  block gives counts and the token spread per `follows`. Full rows drop these
+- Rows record `reasoning_empty`, `step_follows` (`user` or `tool`),
+  `step_follows_detail` (`user`, `load`, `result` or `error`: what the
+  previous step's calls were), `final_answer`, `reasoning_tokens` and
+  `reasoning_tokens_estimated` in metadata, so a mix can be filtered or
+  rebalanced by kind later. The summary's `sft_reasoning` block gives counts,
+  empty counts and the token spread per kind (`step_user`, `step_load`,
+  `step_result`, `step_error`, `step_final_answer`). Empty reasoning is
+  never filled in. Full rows drop these
   episodes (`sft_reasoning_episodes_dropped`).
 
 ## Best path and efficiency

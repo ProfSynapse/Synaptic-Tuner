@@ -166,10 +166,28 @@ def test_per_turn_rows_carry_only_the_target_reasoning_and_record_it():
         assert "reasoning_content" in assistants[-1]
     assert [row["metadata"]["step_follows"] for row in rows] == ["user", "tool", "tool"]
     assert [row["metadata"]["reasoning_empty"] for row in rows] == [False, True, True]
+    assert [row["metadata"]["step_follows_detail"] for row in rows] == ["user", "load", "result"]
+    assert [row["metadata"]["final_answer"] for row in rows] == [False, False, True]
     assert rows[0]["metadata"]["reasoning_tokens_estimated"] is True
     summary = proj.reasoning_summary(stats)
     assert summary["accepted"] == 3
-    assert summary["follows_user"]["targets"] == 1 and summary["follows_tool"]["empty"] == 2
+    assert summary["step_user"]["targets"] == 1 and summary["step_user"]["empty"] == 0
+    assert summary["step_load"] == {"targets": 1, "empty": 1, "tokens_min_median_max": [0, 0, 0]}
+    assert summary["step_final_answer"]["targets"] == 1
+
+
+def test_a_step_after_a_refused_call_is_recorded_as_following_an_error():
+    replies = [
+        NATIVE_REPLIES[0],
+        {"content": "", "reasoning_content": "",
+         "tool_calls": [_native_call("watering_set_schedule", {"bed": "bed-2", "time": "7am", "minutes": 10}, "call_x")]},
+        {"content": "", "reasoning_content": "The time must be HH:MM.",
+         "tool_calls": [_native_call("watering_set_schedule", {"bed": "bed-2", "time": "07:00", "minutes": 10}, "call_y")]},
+        NATIVE_REPLIES[2],
+    ]
+    result, _, _ = _generate(replies)
+    steps = [turn for turn in result.example["conversation_trace"] if turn["kind"] == "assistant_response"]
+    assert [turn["follows_detail"] for turn in steps] == ["user", "load", "error", "result"]
 
 
 @pytest.mark.parametrize(

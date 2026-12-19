@@ -157,8 +157,12 @@ def run_environment_episode(
         )
         if tool_list_mode:
             conversation_trace[assistant_trace_entry_index]["tools"] = tool_loading.tool_list()
-            # What this step answered: a user message, or a tool result.
+            # What this step answered: a user message, or a tool result; and
+            # for a tool result, which kind (a load, a normal result, an error).
             conversation_trace[assistant_trace_entry_index]["follows"] = follows
+            conversation_trace[assistant_trace_entry_index]["follows_detail"] = _follows_detail(
+                follows, session, tool_loading.config.loader.name
+            )
 
         validation = validate(response.message)
         turns.append(AgenticEpisodeTurn(turn_index=turn_index, response=response, validation=validation))
@@ -394,6 +398,30 @@ def format_validation_feedback_message(validation: Any, prompt: Optional[str] = 
     if not rendered:
         lines.append("- ERROR: response did not pass validation")
     return "\n".join(lines)
+
+
+FOLLOWS_USER = "user"
+FOLLOWS_LOAD = "load"
+FOLLOWS_RESULT = "result"
+FOLLOWS_ERROR = "error"
+
+
+def _follows_detail(follows: Optional[str], session: Any, loader_name: str) -> Optional[str]:
+    """What kind of message a step answered: ``user``, ``load``, ``result`` or ``error``.
+
+    For a step after tool results, it looks at the previous live step's calls:
+    any call that did not complete makes it ``error``, only loader calls
+    ``load``, anything else ``result``.
+    """
+    if follows != "tool":
+        return FOLLOWS_USER if follows == "user" else follows
+    steps = getattr(session, "steps", None) or []
+    executed = list(getattr(steps[-1], "executed_tools", None) or []) if steps else []
+    if any(getattr(call, "status", "ok") != "ok" for call in executed):
+        return FOLLOWS_ERROR
+    if executed and all(getattr(call, "name", None) == loader_name for call in executed):
+        return FOLLOWS_LOAD
+    return FOLLOWS_RESULT
 
 
 def _native_assistant_message(message: Any, *, resend_reasoning: bool = False) -> Dict[str, Any]:
