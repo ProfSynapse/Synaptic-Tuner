@@ -25,7 +25,10 @@ SCENARIOS = ROOT / "SynthChat" / "scenarios"
 
 @contextmanager
 def fake_openai_server(replies):
-    """Serve ``replies`` (strings) in order from /v1/chat/completions; record requests."""
+    """Serve ``replies`` in order from /v1/chat/completions; record requests.
+
+    Each reply is the message content (a string) or a whole assistant message (a dict).
+    """
     requests_seen = []
     pending = list(replies)
 
@@ -40,8 +43,12 @@ def fake_openai_server(replies):
                 self.send_response(500)
                 self.end_headers()
                 return
+            reply = pending.pop(0)
+            # A string is the reply's content; a dict is the whole assistant
+            # message (for example native tool_calls and reasoning_content).
+            message = {"role": "assistant", **reply} if isinstance(reply, dict) else {"role": "assistant", "content": reply}
             payload = {
-                "choices": [{"message": {"role": "assistant", "content": pending.pop(0)}}],
+                "choices": [{"message": message, "finish_reason": "tool_calls" if message.get("tool_calls") else "stop"}],
                 "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
             }
             data = json.dumps(payload).encode("utf-8")

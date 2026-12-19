@@ -41,3 +41,6 @@ tests/fixtures/ingestion/markdown_v1/nested/beta.md -text
 *.gguf binary
 *.safetensors binary
 *.bin binary
+
+# Chat-template fixtures are hashed byte for byte.
+tests/fixtures/chat_templates/*.jinja text eol=lf

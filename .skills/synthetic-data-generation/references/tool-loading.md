@@ -98,6 +98,50 @@ Where they show up:
   and `rewards.tool_loading_penalty_cap` limits the total deduction per
   episode so small penalties never outweigh the outcome reward.
 
+## Native teacher and captured reasoning
+
+With `delivery: tool_list`, set `assistant_generation.mode: native` so the
+teacher answers natively and sees exactly what the trained model will see:
+
+```yaml
+assistant_generation:
+  mode: native          # needs a provider with native tool calling (lmstudio)
+  temperature: 0.7
+  max_tokens: 4096
+  resend_reasoning: false   # default: earlier steps' reasoning is not sent back
+```
+
+- Each request is the episode's messages plus the tool list in force, with
+  `tool_choice: auto`. Nothing else is added: no response schema, no teacher
+  instructions, no final-text request (after the environment passes, the
+  model replies on its own). The scenario's `prompts.assistant` is not used.
+- The server's separated reasoning is kept on each assistant step as
+  `reasoning_content` (with `reasoning_tokens` when reported). Each step also
+  records `follows`: `user` or `tool`.
+- Malformed native calls (arguments that are not a JSON object) are rejected,
+  counted in `metadata.environment.native_teacher.invalid_calls`, and fail the
+  example (`native_call_invalid`). Nothing is repaired.
+- `harness_review` is not supported with native mode yet.
+
+Projection (`--sft-projection per_turn`) for these episodes:
+
+- Each row carries only its target step's `reasoning_content`. Earlier steps
+  lose theirs unless `--sft-include-earlier-reasoning`, so a Qwen3-style
+  template renders them as empty think blocks, and the loss covers only the
+  target step's reasoning, the think close, the call or text and the end
+  token.
+- `--sft-reasoning-required after_user|always|never` (default `after_user`,
+  provisional): `after_user` rejects an empty target that answers a user
+  message and keeps empty reasoning after a tool result.
+  `--sft-reasoning-max-tokens N` rejects longer reasoning (never truncated).
+  `--sft-reasoning-leak-pattern REGEX` (repeatable) rejects reasoning that
+  mentions, for example, the generator's instructions or scoring. Rejected
+  targets stay as context.
+- Rows record `reasoning_empty`, `step_follows`, `reasoning_tokens` and
+  `reasoning_tokens_estimated` in metadata. The summary's `sft_reasoning`
+  block gives counts and the token spread per `follows`. Full rows drop these
+  episodes (`sft_reasoning_episodes_dropped`).
+
 ## Best path and efficiency
 
 `best_path.tool_calls` is the fewest tool calls, loads included, that finish

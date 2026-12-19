@@ -179,6 +179,44 @@ scenarios:
         Continue the task. Call only tools in this request's tool list; load a
         tool group first when the task needs one of its tools.
 
+  # Same task, teacher answering natively (assistant_generation.mode: native).
+  # Each request is exactly what the trained model will be sent: the messages
+  # and the tool list in force, tool_choice auto, nothing else (no response
+  # schema, no teacher instructions, no final-text request). The server's
+  # separated reasoning is kept per step for training. Needs a provider with
+  # native tool calling (lmstudio).
+  tool_loading_garden_watering_native:
+    type: tool
+    environment_mode: provided
+    tool_call_format: openai_native
+    assistant_generation:
+      mode: native
+      temperature: 0.7
+      max_tokens: 4096
+    environment:
+      loop: *garden_loop
+      tool_loading:
+        <<: *garden_tool_loading
+        expected_groups: [watering]
+        best_path: {tool_calls: 2}
+        presentation:
+          delivery: tool_list
+      assertions:
+        - {type: group_loaded, group: watering}
+        - type: tool_called
+          tool: watering_set_schedule
+          arguments: {bed: bed-2, time: "07:00", minutes: 10}
+    prompts:
+      assistant_system: |
+        You help a home gardener look after their garden. Use tools when you
+        need information or need to change something, and answer in plain
+        text otherwise.
+      user: |
+        OUTPUT ONLY the user request text.
+
+        Write a short, natural request from a gardener asking for bed-2 to be
+        watered every morning at 07:00 for 10 minutes.
+
   # Mid-conversation start. The history is replayed through the environment
   # before the first live turn, so planting is already loaded and its real
   # schemas are in the earlier tool results. The new request needs planting

@@ -9,6 +9,7 @@ Usage: Called by SynthChatGenerator._generate_agentic_episode in generator.py
 """
 
 import json
+import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Mapping, Tuple
 
 from ..schemas.tool_response_schema import build_tool_generation_prompt
@@ -137,6 +138,100 @@ def build_turn_judge(
         return result
 
     return run_judge
+
+
+NATIVE_MODE = "native"
+
+
+class NativeTeacher:
+    """The teacher answers natively, seeing exactly what a deployed model sees.
+
+    Used with ``assistant_generation.mode: native`` and tool-loading
+    ``delivery: tool_list``. Each request carries the episode's messages and
+    the tool list in force, ``tool_choice: auto``, and nothing else: no
+    response schema, no teacher instructions, no final-text request. The
+    server's separated reasoning is kept on the assistant message as
+    ``reasoning_content`` (with ``reasoning_tokens`` when reported).
+    Malformed native calls (arguments that are not a JSON object) are
+    rejected and counted, never repaired.
+    """
+
+    def __init__(self, client: Any, config: Mapping[str, Any]):
+        self.client = client
+        self.temperature = float(config.get("temperature", 0.7))
+        self.max_tokens = int(config.get("max_tokens", 4096))
+        self.resend_reasoning = bool(config.get("resend_reasoning", False))
+        self.invalid_calls = 0
+        self.steps = 0
+
+    @classmethod
+    def from_scenario(
+        cls,
+        scenario: Mapping[str, Any],
+        environment_config: Mapping[str, Any],
+        get_stage_llm_clients: Callable,
+    ) -> Optional["NativeTeacher"]:
+        config = scenario.get("assistant_generation") if isinstance(scenario.get("assistant_generation"), dict) else {}
+        if config.get("mode") != NATIVE_MODE:
+            return None
+        tool_loading = environment_config.get("tool_loading") if isinstance(environment_config, Mapping) else None
+        presentation = (tool_loading or {}).get("presentation") or {}
+        if not isinstance(tool_loading, Mapping) or presentation.get("delivery") != "tool_list":
+            raise ValueError("assistant_generation.mode 'native' needs tool_loading.presentation.delivery 'tool_list'")
+        clients = get_stage_llm_clients(config)
+        client = clients[0] if clients else None
+        if client is None or not hasattr(client, "native_tool_chat"):
+            raise ValueError(
+                "assistant_generation.mode 'native' needs a provider with native tool calling "
+                "(native_tool_chat); the configured provider has none"
+            )
+        return cls(client, config)
+
+    def respond_with(self, session_ref: Callable[[], Any]) -> Callable:
+        def respond(messages, turn_index):
+            session = session_ref()
+            tools = session.tool_loading.tool_list()
+            started = time.time()
+            reply = self.client.native_tool_chat(
+                messages=[dict(message) for message in messages],
+                tools=tools,
+                temperature=self.temperature,
+                max_tokens=self.max_tokens,
+                tool_choice="auto",
+            )
+            self.steps += 1
+            message: Dict[str, Any] = {
+                "role": "assistant",
+                "content": reply.get("content") if isinstance(reply.get("content"), str) and reply.get("content") else None,
+                "reasoning_content": reply.get("reasoning_content") or "",
+            }
+            if reply.get("reasoning_tokens") is not None:
+                message["reasoning_tokens"] = reply["reasoning_tokens"]
+            if reply.get("tool_calls"):
+                message["tool_calls"] = reply["tool_calls"]
+            return AgenticModelResponse(message=message, raw={"message": message}, latency_s=time.time() - started)
+
+        return respond
+
+    def validate(self, message: Any) -> Dict[str, Any]:
+        problems = []
+        for call in (message or {}).get("tool_calls") or []:
+            function = call.get("function") if isinstance(call, Mapping) else None
+            name = (function or {}).get("name")
+            arguments = (function or {}).get("arguments")
+            try:
+                parsed = json.loads(arguments) if isinstance(arguments, str) else arguments
+            except json.JSONDecodeError:
+                parsed = None
+            if not isinstance(name, str) or not name or not isinstance(parsed, dict):
+                problems.append(f"malformed native tool call: {name!r}")
+        if problems:
+            self.invalid_calls += len(problems)
+            return {"passed": False, "issues": [{"level": "error", "message": problem} for problem in problems], "tool_calls": []}
+        return {"passed": True, "issues": [], "tool_calls": list((message or {}).get("tool_calls") or [])}
+
+    def summary(self) -> Dict[str, Any]:
+        return {"steps": self.steps, "invalid_calls": self.invalid_calls, "resend_reasoning": self.resend_reasoning}
 
 
 def synthchat_loop_response(
@@ -290,9 +385,16 @@ def generate_agentic_episode(
         )
 
     respond = teacher_respond
+    validate = validate_agentic_synthchat_response
+    native = NativeTeacher.from_scenario(scenario, resolved_environment_config, get_stage_llm_clients)
+    if native is not None:
+        respond = native.respond_with(lambda: session)
+        validate = native.validate
     review_state = None
     review_config = None
     harness_cfg = scenario.get("harness_review")
+    if native is not None and isinstance(harness_cfg, dict) and harness_cfg.get("enabled"):
+        raise ValueError("assistant_generation.mode 'native' does not support harness_review yet")
     if isinstance(harness_cfg, dict) and harness_cfg.get("enabled"):
         respond, review_state, review_config = _build_review_respond(
             harness_cfg=harness_cfg,
@@ -321,7 +423,7 @@ def generate_agentic_episode(
             initial_messages=example["conversations"],
             session=session,
             respond=respond,
-            validate=validate_agentic_synthchat_response,
+            validate=validate,
             max_turns=max_turns,
             max_tool_steps=max_tool_steps,
             stop_on_text_response=stop_on_text_response,
@@ -342,6 +444,8 @@ def generate_agentic_episode(
             max_validation_retries=max_validation_retries,
             validation_feedback_prompt=validation_feedback_prompt,
             history=parse_history(resolved_environment_config),
+            native_inputs_only=native is not None,
+            resend_reasoning=bool(native is not None and native.resend_reasoning),
         )
     finally:
         session.close()
@@ -373,6 +477,10 @@ def generate_agentic_episode(
     environment_trace["final_text_required"] = episode.final_text_required
     environment_trace["final_text_satisfied"] = episode.final_text_satisfied
     environment_trace["validation_retries"] = episode.validation_retries
+    if native is not None:
+        environment_trace["native_teacher"] = native.summary()
+        if native.invalid_calls:
+            stage_failures.append("native_call_invalid")
     if review_state is not None:
         environment_trace["harness_review"] = review_state.summary(review_config.replace_budget)
     return final_response, example, {

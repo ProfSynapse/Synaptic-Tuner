@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
+import statistics
 import sys
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -480,6 +483,8 @@ def _native_trace_conversation(trace: List[Any]) -> Tuple[List[Dict[str, Any]], 
             if not (isinstance(content, str) and content) and not tool_calls:
                 continue
             message: Dict[str, Any] = {"role": "assistant", "content": content if isinstance(content, str) else None}
+            if isinstance(raw, dict) and isinstance(raw.get("reasoning_content"), str):
+                message["reasoning_content"] = raw["reasoning_content"]
             if tool_calls:
                 message["tool_calls"] = [
                     {
@@ -611,6 +616,11 @@ def _build_sft_row(
         _count(history_stats, "sft_dropped_episodes")
         return None
     trace = row.get("conversation_trace") or []
+    if _captured_reasoning(trace):
+        # A full row would show and may supervise every step's reasoning;
+        # per_turn rows keep only the target step's.
+        _count(tool_loading_stats, "dropped_reasoning_episodes")
+        return None
     if not keep_tool_loading_mistakes and _tool_loading_mistake_turns(trace):
         _count(tool_loading_stats, "dropped_episodes")
         return None
@@ -672,6 +682,105 @@ def _build_full_sft_row(
     }, row)
 
 
+# Reasoning in native (tool_list) episodes whose teacher's reasoning was
+# captured (assistant trace entries carry ``raw.reasoning_content``).
+REASONING_REQUIRED_CHOICES = ("after_user", "always", "never")
+
+
+@dataclass
+class ReasoningOptions:
+    """How per-turn rows treat captured reasoning.
+
+    ``required``: ``after_user`` (default) rejects a target step with empty
+    reasoning when it answers a user message, and keeps empty reasoning on a
+    step that follows a tool result; ``always`` rejects every empty target;
+    ``never`` rejects none. ``include_earlier``: keep the reasoning of earlier
+    steps in the row (off: they render as empty think blocks, as a harness
+    that never sends reasoning back shows them). ``max_tokens``: reject a
+    target whose reasoning is longer (never truncated). ``leak_patterns``:
+    reject a target whose reasoning matches any of these (case-insensitive)
+    regular expressions, for example mentions of the generator's
+    instructions or scoring.
+    """
+
+    required: str = "after_user"
+    include_earlier: bool = False
+    max_tokens: Optional[int] = None
+    leak_patterns: List[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if self.required not in REASONING_REQUIRED_CHOICES:
+            raise ValueError(f"reasoning required must be one of {REASONING_REQUIRED_CHOICES}")
+        self._compiled = [re.compile(pattern, re.IGNORECASE) for pattern in self.leak_patterns]
+
+    def rejection(self, reasoning: str, follows: Optional[str], tokens: int) -> Optional[str]:
+        empty = not reasoning.strip()
+        if empty and (self.required == "always" or (self.required == "after_user" and follows != "tool")):
+            return "reasoning_missing"
+        if self.max_tokens is not None and tokens > self.max_tokens:
+            return "reasoning_too_long"
+        if any(pattern.search(reasoning) for pattern in self._compiled):
+            return "reasoning_leak"
+        return None
+
+
+def _captured_reasoning(trace: List[Any]) -> Dict[int, Dict[str, Any]]:
+    """turn_index -> captured reasoning facts, for assistant steps that recorded reasoning."""
+    captured: Dict[int, Dict[str, Any]] = {}
+    for turn in trace:
+        if not isinstance(turn, dict) or turn.get("kind") != "assistant_response":
+            continue
+        raw = turn.get("raw") or {}
+        if not isinstance(raw, dict) or not isinstance(raw.get("reasoning_content"), str):
+            continue
+        reasoning = raw["reasoning_content"]
+        tokens = raw.get("reasoning_tokens")
+        estimated = not isinstance(tokens, int)
+        captured[turn.get("turn_index")] = {
+            "reasoning": reasoning,
+            "follows": turn.get("follows"),
+            # The server's count when it reported one; otherwise about 4 characters a token.
+            "tokens": (len(reasoning) + 3) // 4 if estimated else tokens,
+            "tokens_estimated": estimated,
+        }
+    return captured
+
+
+def _strip_earlier_reasoning(conversations: List[Dict[str, Any]], position: int) -> List[Dict[str, Any]]:
+    rows = []
+    for index, message in enumerate(conversations[: position + 1]):
+        if index < position and message.get("role") == "assistant" and "reasoning_content" in message:
+            message = {key: value for key, value in message.items() if key != "reasoning_content"}
+        rows.append(message)
+    return rows
+
+
+def _record_reasoning_stat(stats: Optional[Dict[str, Any]], facts: Dict[str, Any], outcome: str) -> None:
+    if stats is None:
+        return
+    bucket = stats.setdefault(f"follows_{facts['follows'] or 'unknown'}", {"targets": 0, "empty": 0, "tokens": []})
+    bucket["targets"] += 1
+    bucket["empty"] += 0 if facts["reasoning"].strip() else 1
+    bucket["tokens"].append(facts["tokens"])
+    stats[outcome] = stats.get(outcome, 0) + 1
+
+
+def reasoning_summary(stats: Dict[str, Any]) -> Dict[str, Any]:
+    """Counts and token spread (min/median/max) per what the step followed."""
+    summary: Dict[str, Any] = {}
+    for key, value in stats.items():
+        if isinstance(value, dict):
+            tokens = value["tokens"]
+            summary[key] = {
+                "targets": value["targets"],
+                "empty": value["empty"],
+                "tokens_min_median_max": [min(tokens), statistics.median(tokens), max(tokens)] if tokens else None,
+            }
+        else:
+            summary[key] = value
+    return summary
+
+
 def _build_sft_turn_rows(
     path: Path,
     line_index: int,
@@ -681,6 +790,8 @@ def _build_sft_turn_rows(
     transcript: str = SFT_TRANSCRIPT_TOOL_ROLE,
     tool_loading_stats: Optional[Dict[str, int]] = None,
     keep_tool_loading_mistakes: bool = False,
+    reasoning: Optional[ReasoningOptions] = None,
+    reasoning_stats: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     """Project a successful rollout into one SFT row per assistant turn.
 
@@ -689,8 +800,16 @@ def _build_sft_turn_rows(
     Turns flagged in ``harness_review.reviewer_voice_turns`` are skipped, and
     so are tool-loading mistakes (counted as ``skipped_turns``) unless
     ``keep_tool_loading_mistakes``. Skipped turns stay as context in later rows.
+
+    When the teacher's reasoning was captured (native tool_list episodes),
+    each row carries only its target step's ``reasoning_content`` (earlier
+    steps lose theirs unless ``reasoning.include_earlier``), targets are
+    accepted or rejected by ``reasoning`` (see :class:`ReasoningOptions`),
+    and row metadata records ``reasoning_empty``, ``step_follows`` and
+    ``reasoning_tokens``. Rejected targets stay as context.
     """
     _init_tool_loading_stats(tool_loading_stats)
+    reasoning = reasoning or ReasoningOptions()
     full = _build_full_sft_row(path, line_index, row, filter_set, stats, transcript)
     if full is None:
         return []
@@ -700,6 +819,7 @@ def _build_sft_turn_rows(
     skip_turns = set(review.get("reviewer_voice_turns") or [])
     mistake_turns = set() if keep_tool_loading_mistakes else _tool_loading_mistake_turns(trace)
     tool_lists = _tool_lists_by_turn(trace)
+    captured = _captured_reasoning(trace)
     rows: List[Dict[str, Any]] = []
     for turn_index, position in sorted(assistant_positions.items()):
         if turn_index in skip_turns:
@@ -707,13 +827,29 @@ def _build_sft_turn_rows(
         if turn_index in mistake_turns:
             _count(tool_loading_stats, "skipped_turns")
             continue
+        facts = captured.get(turn_index)
+        if facts is not None:
+            rejected = reasoning.rejection(facts["reasoning"], facts["follows"], facts["tokens"])
+            _record_reasoning_stat(reasoning_stats, facts, rejected or "accepted")
+            if rejected:
+                continue
         turn_row = dict(full)
-        turn_row["conversations"] = conversations[: position + 1]
+        if captured and not reasoning.include_earlier:
+            turn_row["conversations"] = _strip_earlier_reasoning(conversations, position)
+        else:
+            turn_row["conversations"] = conversations[: position + 1]
         if turn_index in tool_lists:
             # Exactly the list in force at this turn, never the episode's final list.
             turn_row["tools"] = _tools_column(tool_lists[turn_index])
         turn_row["source_example_id"] = f"{full['source_example_id']}:turn{turn_index}"
         turn_row["metadata"] = {**full["metadata"], "turn_index": turn_index}
+        if facts is not None:
+            turn_row["metadata"].update(
+                reasoning_empty=not facts["reasoning"].strip(),
+                step_follows=facts["follows"],
+                reasoning_tokens=facts["tokens"],
+                reasoning_tokens_estimated=facts["tokens_estimated"],
+            )
         rows.append(turn_row)
     return rows
 
@@ -972,6 +1108,33 @@ def main() -> int:
         ),
     )
     parser.add_argument(
+        "--sft-reasoning-required",
+        choices=REASONING_REQUIRED_CHOICES,
+        default="after_user",
+        help=(
+            "Episodes with captured reasoning (native teacher): which per_turn targets must have "
+            "non-empty reasoning. after_user (default, provisional): steps answering a user message; "
+            "empty reasoning is kept after a tool result. always / never."
+        ),
+    )
+    parser.add_argument(
+        "--sft-include-earlier-reasoning",
+        action="store_true",
+        help="Keep earlier steps' reasoning in each per_turn row (default: only the target step's).",
+    )
+    parser.add_argument(
+        "--sft-reasoning-max-tokens",
+        type=int,
+        default=None,
+        help="Reject per_turn targets whose reasoning is longer than this many tokens (never truncated).",
+    )
+    parser.add_argument(
+        "--sft-reasoning-leak-pattern",
+        action="append",
+        default=[],
+        help="Reject per_turn targets whose reasoning matches this case-insensitive regex. Repeatable.",
+    )
+    parser.add_argument(
         "--dpo-output",
         default=None,
         help=(
@@ -1016,6 +1179,14 @@ def main() -> int:
     tool_loading_stats: Dict[str, int] = {"skipped_turns": 0, "dropped_episodes": 0, "dropped_tool_list_episodes": 0}
     history_stats: Dict[str, int] = {"sft_dropped_episodes": 0, "kto_dropped_episodes": 0, "grpo_dropped_episodes": 0}
 
+    reasoning_options = ReasoningOptions(
+        required=args.sft_reasoning_required,
+        include_earlier=args.sft_include_earlier_reasoning,
+        max_tokens=args.sft_reasoning_max_tokens,
+        leak_patterns=list(args.sft_reasoning_leak_pattern),
+    )
+    reasoning_stats: Dict[str, Any] = {}
+
     for path, line_index, row in _iter_records(input_paths):
         canonical_rows.append(_build_canonical_row(path, row))
         kto_row = _build_kto_row(path, line_index, row, filter_set, filter_stats, history_stats)
@@ -1027,6 +1198,8 @@ def main() -> int:
                     path, line_index, row, filter_set, filter_stats, args.sft_transcript,
                     tool_loading_stats=tool_loading_stats,
                     keep_tool_loading_mistakes=args.sft_keep_tool_loading_mistakes,
+                    reasoning=reasoning_options,
+                    reasoning_stats=reasoning_stats,
                 )
             )
         elif args.sft_output:
@@ -1079,6 +1252,10 @@ def main() -> int:
         if tool_loading_stats["dropped_tool_list_episodes"]:
             summary["sft_tool_list_episodes_dropped"] = tool_loading_stats["dropped_tool_list_episodes"]
         summary["sft_history_episodes_dropped"] = history_stats["sft_dropped_episodes"]
+        if tool_loading_stats.get("dropped_reasoning_episodes"):
+            summary["sft_reasoning_episodes_dropped"] = tool_loading_stats["dropped_reasoning_episodes"]
+        if reasoning_stats:
+            summary["sft_reasoning"] = reasoning_summary(reasoning_stats)
     if args.dpo_output:
         summary["dpo_output"] = str(Path(args.dpo_output))
         summary["dpo_count"] = _write_jsonl(Path(args.dpo_output), dpo_rows)

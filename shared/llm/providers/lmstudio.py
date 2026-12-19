@@ -192,6 +192,49 @@ class LMStudioClient(BaseLLMClient):
         except Exception as e:
             raise LLMResponseError(f"LM Studio structured output failed: {e}")
 
+    def native_tool_chat(
+        self,
+        messages: List[Dict[str, Any]],
+        tools: List[Dict[str, Any]],
+        temperature: float = 0.7,
+        max_tokens: int = 4096,
+        tool_choice: str = "auto",
+    ) -> Dict[str, Any]:
+        """One native tool-calling turn: the request carries ``tools``; nothing is added to the prompt.
+
+        Returns the assistant message as the server sent it: ``content``,
+        ``tool_calls`` (arguments left as the JSON text the model wrote) and
+        ``reasoning_content`` (the server's separated reasoning, ``""`` when
+        the model wrote none), plus ``reasoning_tokens`` from ``usage`` when
+        the server reports it.
+        """
+        payload = {
+            "model": self.model,
+            "messages": [dict(message) for message in messages],
+            "tools": list(tools),
+            "tool_choice": tool_choice,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "stream": False,
+        }
+        data = self._make_request(payload)
+        try:
+            choice = data["choices"][0]
+            message = choice["message"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise LLMResponseError(f"LM Studio native tool chat returned no message: {exc}")
+        reasoning = message.get("reasoning_content")
+        details = (data.get("usage") or {}).get("completion_tokens_details") or {}
+        reasoning_tokens = details.get("reasoning_tokens")
+        return {
+            "content": message.get("content"),
+            "tool_calls": [call for call in (message.get("tool_calls") or []) if isinstance(call, dict)],
+            "reasoning_content": reasoning if isinstance(reasoning, str) else "",
+            "reasoning_tokens": reasoning_tokens if isinstance(reasoning_tokens, int) else None,
+            "finish_reason": choice.get("finish_reason"),
+            "usage": usage_from_openai_block(data.get("usage")),
+        }
+
     def _make_request(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """Make HTTP request to LM Studio API."""
         try:
