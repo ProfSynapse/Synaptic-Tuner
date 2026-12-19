@@ -142,8 +142,7 @@ environment:
     presentation:
       delivery: tool_list
       # loader_description_template: "{intro}\n{groups}"   (default)
-      # messages: {tool_list_next: ..., tool_list_not_loaded: ..., tool_list_loaded_this_turn: ...,
-      #            tool_list_unknown_group: ..., tool_list_wrong_arguments: ...}
+      # messages: {tool_list_next: ..., tool_list_not_loaded: ..., tool_list_loaded_this_turn: ...}
 ```
 
 - The model request carries a real `tools` list (OpenAI function schemas). At
@@ -159,16 +158,29 @@ environment:
 - Assistant turns stay native `tool_calls`; every result is a `tool` message
   with its `tool_call_id`, rendered by the model's own chat template. Answers
   are compact JSON:
-  - load: `{"outcome":"completed","result":{"group":"web","tools":["web_fetch","page_read_saved"],"next":"Call these tools from your next step."}}`,
-    with `"alreadyLoaded":true` added in `result` for a repeated load;
-  - call before load: `{"outcome":"unavailable","error":"tool_not_loaded","group":"web","instruction":"This tool is not loaded. Call load_tools with {\"group\":\"web\"}, then call this tool again."}`;
+  - load: `{"outcome":"completed","result":{"group":"web","tools":["web_fetch","page_read_saved"],"next":"Call these tools from your next step."}}`;
+    a repeated load adds `"alreadyLoaded":true` before `next`;
+  - call before load: `{"outcome":"unavailable","error":"tool_not_loaded","group":"web","instruction":"This tool is not loaded. Call load_tools with {\"group\":\"web\"}, then call this tool again."}`
+    (`tool_list_loaded_this_turn` is used instead when the group was loaded in
+    the same step; set it to the same text as `tool_list_not_loaded` if the
+    application does not tell the two apart);
   - unknown name: `{"outcome":"unavailable","error":"unknown_tool"}`;
-  - unknown group: `{"outcome":"unavailable","error":"unknown_group","instruction":"..."}`;
-  - wrong arguments: `{"outcome":"failed","error":"invalid_arguments","instruction":"..."}`;
+  - arguments that fail the tool's schema, including an unknown group (the
+    loader's `enum` catches it):
+    `{"outcome":"validation_failed","error":"invalid_arguments","problems":[{"path":"/edits/0/replace","code":"required"}]}`.
+    Each problem is a JSON pointer (`""` for the arguments object) and the
+    failed JSON Schema keyword. `required` points at the missing property;
+    `additionalProperties` is reported once on the object with extra keys. In
+    each object, missing properties come first, then extra keys, then each
+    property in schema order. A wrong type reports only `type`. At most 8,
+    no duplicates. `problems` is left out when no problem can be named, and
+    when an external command classifies a reply as `wrong_arguments`. The
+    event is still `unknown_group` or `wrong_arguments` for scoring;
   - other failures (for example an external command's error reply):
     `{"outcome":"failed","error":"tool_error","message":"..."}`;
-  - successful calls: the tool's output as is.
-  The strings are the `tool_list_*` message templates (same placeholder rules;
+  - successful calls: the tool's output as is, so write `simulated_output` in
+    the application's result shape.
+  Texts are the `tool_list_*` message templates (same placeholder rules;
   `{loader_args}` is compact JSON here).
 - Nothing goes in user messages. The final-text request after the
   environment passes is shown to the generating model only, not recorded.

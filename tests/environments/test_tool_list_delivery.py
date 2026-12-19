@@ -130,7 +130,7 @@ def test_load_answers_compact_json_and_extends_the_list_from_the_next_step():
         again = session.execute_response(_response(_call("load_tools", {"group": "web"}, "c2")))
         payload = json.loads(again.executed_tools[0].model_content)
         assert payload["result"]["alreadyLoaded"] is True
-        assert list(payload["result"]) == ["group", "tools", "next", "alreadyLoaded"]
+        assert list(payload["result"]) == ["group", "tools", "alreadyLoaded", "next"]
     finally:
         session.close()
 
@@ -178,6 +178,145 @@ def test_unknown_tool_answer():
     try:
         step = session.execute_response(_response(_call("compost_turn", {}, "c1")))
         assert step.executed_tools[0].model_content == '{"outcome":"unavailable","error":"unknown_tool"}'
+    finally:
+        session.close()
+
+
+EDIT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "doc": {"type": "string"},
+        "edits": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+                "type": "object",
+                "properties": {"find": {"type": "string"}, "replace": {"type": "string"}},
+                "required": ["find", "replace"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["doc", "edits"],
+    "additionalProperties": False,
+}
+
+
+def _answer(session, name, args, call_id="c9"):
+    return session.execute_response(_response(_call(name, args, call_id))).executed_tools[0].model_content
+
+
+@pytest.mark.parametrize(
+    "args, answer",
+    [
+        ({}, '{"outcome":"validation_failed","error":"invalid_arguments","problems":[{"path":"/group","code":"required"}]}'),
+        (
+            {"group": "web", "x": 1},
+            '{"outcome":"validation_failed","error":"invalid_arguments","problems":[{"path":"","code":"additionalProperties"}]}',
+        ),
+        ({"group": 3}, '{"outcome":"validation_failed","error":"invalid_arguments","problems":[{"path":"/group","code":"type"}]}'),
+        (
+            {"groups": "web"},
+            '{"outcome":"validation_failed","error":"invalid_arguments","problems":'
+            '[{"path":"/group","code":"required"},{"path":"","code":"additionalProperties"}]}',
+        ),
+        # An unknown group is caught by the loader's enum, like any other argument problem.
+        ({"group": "compost"}, '{"outcome":"validation_failed","error":"invalid_arguments","problems":[{"path":"/group","code":"enum"}]}'),
+    ],
+)
+def test_loader_argument_answers_match_the_problem_format(args, answer):
+    session = _session(_env())
+    try:
+        assert _answer(session, "load_tools", args) == answer
+    finally:
+        session.close()
+
+
+def test_unknown_group_is_still_scored_as_unknown_group():
+    session = _session(_env())
+    try:
+        step = session.execute_response(_response(_call("load_tools", {"group": "compost"}, "c1")))
+        assert [issue.code for issue in step.issues] == ["tool_loading.unknown_group"]
+        missing = session.execute_response(_response(_call("load_tools", {}, "c2")))
+        assert [issue.code for issue in missing.issues] == ["tool_loading.wrong_arguments"]
+    finally:
+        session.close()
+
+
+def _edit_env():
+    block = _block()
+    block["groups"]["documents"]["tools"].append("doc_edit")
+    block["tools"]["doc_edit"] = {"description": "Edit a document.", "parameters": EDIT_SCHEMA, "simulated_output": "ok"}
+    return {"loop": {"mode": "agentic"}, "tool_loading": block}
+
+
+@pytest.mark.parametrize(
+    "args, problems",
+    [
+        ({"doc": "d", "edits": [{"find": "a"}]}, [{"path": "/edits/0/replace", "code": "required"}]),
+        ({"doc": "d", "edits": [{"find": "a", "replace": "b", "extra": 1}]}, [{"path": "/edits/0", "code": "additionalProperties"}]),
+        ({"doc": "d", "edits": []}, [{"path": "/edits", "code": "minItems"}]),
+        ({"doc": 1, "edits": "x"}, [{"path": "/doc", "code": "type"}, {"path": "/edits", "code": "type"}]),
+        (
+            {"edits": [{}, {"find": 1, "replace": "b", "z": 0}], "q": 1},
+            [
+                {"path": "/doc", "code": "required"},
+                {"path": "", "code": "additionalProperties"},
+                {"path": "/edits/0/find", "code": "required"},
+                {"path": "/edits/0/replace", "code": "required"},
+                {"path": "/edits/1", "code": "additionalProperties"},
+                {"path": "/edits/1/find", "code": "type"},
+            ],
+        ),
+    ],
+)
+def test_tool_argument_problems_follow_the_order_and_paths(args, problems):
+    session = _session(_edit_env())
+    try:
+        session.execute_response(_response(_call("load_tools", {"group": "documents"}, "c1")))
+        answer = json.loads(_answer(session, "doc_edit", args))
+        assert answer == {"outcome": "validation_failed", "error": "invalid_arguments", "problems": problems}
+        assert list(answer) == ["outcome", "error", "problems"]
+        assert all(list(item) == ["path", "code"] for item in answer["problems"])
+    finally:
+        session.close()
+
+
+def test_problem_list_is_capped_at_eight_without_duplicates():
+    from shared.environments.tool_loading import _problem_list
+
+    schema = {
+        "type": "object",
+        "properties": {f"p{i}": {"type": "string"} for i in range(12)},
+        "required": [f"p{i}" for i in range(12)],
+    }
+    problems = _problem_list(schema, {})
+    assert problems == [{"path": f"/p{i}", "code": "required"} for i in range(8)]
+
+
+def test_arguments_failing_a_keyword_the_checker_cannot_name_omit_problems():
+    from shared.environments.tool_loading import _problem_list
+
+    schema = {"type": "object", "properties": {"a": {"type": "string"}}, "dependentRequired": {"a": ["b"]}}
+    assert _problem_list(schema, {"a": "x"}) == []
+    block = _block()
+    block["tools"]["web_fetch"]["parameters"] = schema
+    session = _session({"loop": {"mode": "agentic"}, "tool_loading": block})
+    try:
+        session.execute_response(_response(_call("load_tools", {"group": "web"}, "c1")))
+        assert _answer(session, "web_fetch", {"a": "x"}) == '{"outcome":"validation_failed","error":"invalid_arguments"}'
+    finally:
+        session.close()
+
+
+def test_repeated_load_answer_key_order():
+    session = _session(_env())
+    try:
+        session.execute_response(_response(_call("load_tools", {"group": "web"}, "c1")))
+        assert _answer(session, "load_tools", {"group": "web"}) == (
+            '{"outcome":"completed","result":{"group":"web","tools":["web_fetch","page_read_saved"],'
+            '"alreadyLoaded":true,"next":"Call these tools from your next step."}}'
+        )
     finally:
         session.close()
 

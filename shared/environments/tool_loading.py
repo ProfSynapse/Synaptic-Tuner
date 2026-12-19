@@ -109,8 +109,6 @@ DEFAULT_MESSAGES: Dict[str, str] = {
     "tool_list_next": "Call these tools from your next step.",
     "tool_list_not_loaded": "This tool is not loaded. Call {loader_name} with {loader_args}, then call this tool again.",
     "tool_list_loaded_this_turn": "This tool's group was loaded in this step. Call this tool again from your next step.",
-    "tool_list_unknown_group": "Unknown tool group. Call {loader_name} with one of: {groups_csv}.",
-    "tool_list_wrong_arguments": "The arguments do not match this tool's schema: {problems}. Fix them and call the tool again.",
 }
 DEFAULT_LOADER_DESCRIPTION_TEMPLATE = "{intro}\n{groups}"
 
@@ -539,7 +537,8 @@ class ToolLoadingSession:
         if problems:
             message = self.config.message("wrong_arguments", {"tool": name, "problems": problems})
             return self._blocked(
-                name, args, EVENT_WRONG_ARGUMENTS, message, group=group, status="error", values={"problems": problems}
+                name, args, EVENT_WRONG_ARGUMENTS, message, group=group, status="error",
+                problem_list=_problem_list(spec.parameters, args),
             )
 
         if self.executor is not None and self.executor.handles(name):
@@ -568,18 +567,39 @@ class ToolLoadingSession:
             issue = EnvironmentIssue("error", reply.error, code=ISSUE_CODE_PREFIX + "tool_error", recoverable=True)
         record = ExecutedToolCall(name=name, arguments=args, status="error", error=reply.error, recoverable=True)
         if self.config.tool_list_delivery:
-            error = "invalid_arguments" if reply.classification == EVENT_WRONG_ARGUMENTS else "tool_error"
-            record.model_content = _compact({"outcome": "failed", "error": error, "message": reply.error})
+            if reply.classification == EVENT_WRONG_ARGUMENTS:
+                # The command refused the arguments without naming problems
+                # (for example a limit the sent schema does not state).
+                record.model_content = _compact({"outcome": "validation_failed", "error": "invalid_arguments"})
+            else:
+                record.model_content = _compact({"outcome": "failed", "error": "tool_error", "message": reply.error})
         return CallGateDecision(record=record, issues=[issue], authorized=True, group=group)
 
     def _handle_loader(self, name: str, args: Dict[str, Any]) -> CallGateDecision:
         loader = self.config.loader
+        if self.config.tool_list_delivery:
+            # The model sees the loader with an enum of group names, so the
+            # argument check catches an unknown group first, as the request's
+            # own schema would. It is still scored as unknown_group.
+            schema = dict(self.config.tool_list_loader().parameters)
+            problems = _schema_problems(schema, args)
+            if problems:
+                problem_list = _problem_list(schema, args)
+                group_pointer = "/" + loader.group_argument
+                if problem_list == [{"path": group_pointer, "code": "enum"}]:
+                    group = str(args.get(loader.group_argument))
+                    message = self.config.message("unknown_group", {"group": group})
+                    return self._blocked(
+                        name, args, EVENT_UNKNOWN_GROUP, message, group=group, status="error", problem_list=problem_list
+                    )
+                message = self.config.message("wrong_arguments", {"tool": name, "problems": problems})
+                return self._blocked(
+                    name, args, EVENT_WRONG_ARGUMENTS, message, group=None, status="error", problem_list=problem_list
+                )
         problems = _schema_problems(loader.parameters_schema(), args)
         if problems:
             message = self.config.message("wrong_arguments", {"tool": name, "problems": problems})
-            return self._blocked(
-                name, args, EVENT_WRONG_ARGUMENTS, message, group=None, status="error", values={"problems": problems}
-            )
+            return self._blocked(name, args, EVENT_WRONG_ARGUMENTS, message, group=None, status="error")
 
         raw_groups = args[loader.group_argument]
         requested = [raw_groups] if isinstance(raw_groups, str) else list(raw_groups)
@@ -629,28 +649,37 @@ class ToolLoadingSession:
     def _tool_list_loaded(self, group: str, *, already_loaded: bool) -> Optional[str]:
         if not self.config.tool_list_delivery:
             return None
-        result: Dict[str, Any] = {
-            "group": group,
-            "tools": list(self.config.groups[group].tools),
-            "next": self.config.message("tool_list_next", {"group": group}),
-        }
+        result: Dict[str, Any] = {"group": group, "tools": list(self.config.groups[group].tools)}
         if already_loaded:
             result["alreadyLoaded"] = True
+        result["next"] = self.config.message("tool_list_next", {"group": group})
         return _compact({"outcome": "completed", "result": result})
 
-    def _tool_list_answer(self, kind: str, group: Optional[str], values: Mapping[str, str], loaded_this_turn: bool) -> str:
-        """Compact JSON a blocked call answers with in tool_list delivery."""
+    def _tool_list_answer(
+        self,
+        kind: str,
+        group: Optional[str],
+        values: Mapping[str, str],
+        loaded_this_turn: bool,
+        problem_list: Optional[List[Dict[str, str]]],
+    ) -> str:
+        """Compact JSON a blocked call answers with in tool_list delivery.
+
+        Arguments that fail the schema (including an unknown group, which the
+        loader's enum catches) answer ``validation_failed`` with one
+        ``{"path", "code"}`` entry per problem: a JSON pointer to the failing
+        value (``/`` for the object itself) and the JSON Schema keyword.
+        """
         if kind == EVENT_UNKNOWN_TOOL:
             return _compact({"outcome": "unavailable", "error": "unknown_tool"})
         if kind == EVENT_CALL_BEFORE_LOAD:
             key = "tool_list_loaded_this_turn" if loaded_this_turn else "tool_list_not_loaded"
             text = self.config.message(key, {**values, "loader_args": self.config.compact_loader_args(group or "")})
             return _compact({"outcome": "unavailable", "error": "tool_not_loaded", "group": group, "instruction": text})
-        if kind == EVENT_UNKNOWN_GROUP:
-            text = self.config.message("tool_list_unknown_group", values)
-            return _compact({"outcome": "unavailable", "error": "unknown_group", "instruction": text})
-        text = self.config.message("tool_list_wrong_arguments", values)
-        return _compact({"outcome": "failed", "error": "invalid_arguments", "instruction": text})
+        answer: Dict[str, Any] = {"outcome": "validation_failed", "error": "invalid_arguments"}
+        if problem_list:
+            answer["problems"] = problem_list
+        return _compact(answer)
 
     def _blocked(
         self,
@@ -661,14 +690,14 @@ class ToolLoadingSession:
         *,
         group: Optional[str],
         status: str,
-        values: Optional[Mapping[str, str]] = None,
         loaded_this_turn: bool = False,
+        problem_list: Optional[List[Dict[str, str]]] = None,
     ) -> CallGateDecision:
         issue = self._record(kind, name, group, message, level="error")
         record = ExecutedToolCall(name=name, arguments=args, status=status, error=message, recoverable=True)
         if self.config.tool_list_delivery:
             record.model_content = self._tool_list_answer(
-                kind, group, {**(values or {}), "tool": name, "group": group or ""}, loaded_this_turn
+                kind, group, {"tool": name, "group": group or ""}, loaded_this_turn, problem_list
             )
         return CallGateDecision(record=record, issues=[issue])
 
@@ -916,6 +945,97 @@ def _schema_problems(schema: Mapping[str, Any], args: Mapping[str, Any]) -> Opti
     if len(errors) > 5:
         parts.append(f"and {len(errors) - 5} more")
     return "; ".join(parts)
+
+
+# At most this many entries in a validation_failed answer's ``problems``.
+PROBLEM_LIMIT = 8
+_SCALAR_KEYWORDS = (
+    "enum", "const", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
+    "minLength", "maxLength", "pattern",
+)
+_ARRAY_KEYWORDS = ("minItems", "maxItems", "uniqueItems")
+
+
+def _problem_list(schema: Mapping[str, Any], args: Mapping[str, Any]) -> List[Dict[str, str]]:
+    """Schema problems as ``{"path", "code"}`` entries for a ``validation_failed`` answer.
+
+    ``path`` is a JSON pointer: ``""`` for the arguments object itself, and
+    ``required`` names the missing property (``/edits/0/replace``).
+    ``additionalProperties`` is reported once, on the object that has extra
+    keys. Within an object the order is: missing required properties, then
+    extra keys, then each present property in schema order. A value of the
+    wrong type reports only ``type``. Duplicates are dropped and the list
+    stops at :data:`PROBLEM_LIMIT`. Empty when no problem can be named; the
+    answer then leaves ``problems`` out.
+    """
+    found: List[Tuple[str, str]] = []
+    _walk_problems(schema, args, "", found)
+    problems: List[Dict[str, str]] = []
+    seen = set()
+    for path, code in found:
+        if (path, code) in seen:
+            continue
+        seen.add((path, code))
+        problems.append({"path": path, "code": code})
+        if len(problems) == PROBLEM_LIMIT:
+            break
+    return problems
+
+
+def _walk_problems(schema: Any, value: Any, path: str, found: List[Tuple[str, str]]) -> None:
+    if not isinstance(schema, Mapping):
+        return
+    declared = schema.get("type")
+    if declared is not None:
+        types = declared if isinstance(declared, list) else [declared]
+        if not any(_json_type_matches(value, kind) for kind in types):
+            found.append((path, "type"))
+            return
+    if isinstance(value, Mapping):
+        properties = schema.get("properties") if isinstance(schema.get("properties"), Mapping) else {}
+        for name in schema.get("required") or []:
+            if name not in value:
+                found.append((f"{path}/{_pointer_part(name)}", "required"))
+        if schema.get("additionalProperties") is False and any(key not in properties for key in value):
+            found.append((path, "additionalProperties"))
+        for name, child in properties.items():
+            if name in value:
+                _walk_problems(child, value[name], f"{path}/{_pointer_part(name)}", found)
+        return
+    if isinstance(value, list):
+        checker = Draft202012Validator({key: schema[key] for key in _ARRAY_KEYWORDS if key in schema})
+        for error in checker.iter_errors(value):
+            found.append((path, str(error.validator)))
+        items = schema.get("items")
+        if isinstance(items, Mapping):
+            for index, item in enumerate(value):
+                _walk_problems(items, item, f"{path}/{index}", found)
+        return
+    for key in schema:
+        if key in _SCALAR_KEYWORDS and any(Draft202012Validator({key: schema[key]}).iter_errors(value)):
+            found.append((path, key))
+
+
+def _json_type_matches(value: Any, kind: str) -> bool:
+    if kind == "string":
+        return isinstance(value, str)
+    if kind == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if kind == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if kind == "boolean":
+        return isinstance(value, bool)
+    if kind == "null":
+        return value is None
+    if kind == "object":
+        return isinstance(value, Mapping)
+    if kind == "array":
+        return isinstance(value, list)
+    return True
+
+
+def _pointer_part(name: Any) -> str:
+    return str(name).replace("~", "~0").replace("/", "~1")
 
 
 def event_counts(summary: Optional[Mapping[str, Any]]) -> Dict[str, int]:
