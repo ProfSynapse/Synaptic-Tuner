@@ -162,7 +162,10 @@ environment:
     when both sides give one. Numbered-list markers are ignored, and negative
     numbers and numbers before a comma are checked.
     Declare worked-out values (a total, a date difference, a count) in
-    `allowed`. Quoted text is compared with typographic dashes and
+    `allowed`, or set `arithmetic: true` to also accept any number that is
+    the sum or difference of two numbers the model was shown (one step).
+    Any such sum passes, even a coincidental one, so leave it off in a
+    cannot world whose missing figure could be one. Quoted text is compared with typographic dashes and
     apostrophes folded to plain ones and spacing around a dash ignored, and
     the model's own tool-call arguments ground a quote (the words it
     searched for), never another kind of value. Quoted text found nowhere

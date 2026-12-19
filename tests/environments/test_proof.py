@@ -242,6 +242,22 @@ def test_common_formats_are_grounded_correctly(reply, sources, invented):
     assert [value.text for value in ungrounded_values(reply, sources)] == invented
 
 
+def test_arithmetic_grounds_one_sum_or_difference_of_shown_numbers_when_asked():
+    sources = ['{"hotel": 960, "food": 520, "museum": 240, "total": 1720}', "Keep it under 2,000."]
+    reply = "Flights at 420 would make 2,140. That leaves 280 of room; food down to 380 would fit."
+    plain = [value.text for value in ungrounded_values(reply, sources)]
+    assert plain == ["420", "2,140", "280", "380"]
+    # One step: 280 = 2,000 - 1,720. 380 = 520 - 140 needs 140 shown first (two steps otherwise).
+    assert [value.text for value in ungrounded_values(reply, sources, arithmetic=True)] == ["420", "2,140", "380"]
+    shown = sources + ["Adding flights at 420 makes 2,140, which is 140 over."]
+    assert ungrounded_values(reply, shown, arithmetic=True) == []
+    # A figure no single step reaches still fails.
+    assert [value.text for value in ungrounded_values("About 1,500.", sources, arithmetic=True)] == ["1,500"]
+    # The cost: any one-step sum passes, even a coincidental one (960 + 520), so keep it off in
+    # worlds where the missing figure could be such a sum.
+    assert ungrounded_values("About 1,480.", sources, arithmetic=True) == []
+
+
 def test_own_tool_arguments_ground_quotes_but_no_other_values():
     sources = ['{"hitCount": 0}']
     own = ["lamb wine", "Sam", "2019"]

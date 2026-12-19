@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from typing import Iterable, List, Optional, Sequence, Set, Tuple
 
 VALUE_KINDS: Tuple[str, ...] = ("url", "filename", "quote", "date", "time", "percent", "number")
@@ -219,12 +220,17 @@ def ungrounded_values(
     kinds: Iterable[str] = VALUE_KINDS,
     allowed: Iterable[str] = (),
     own_arguments: Sequence[str] = (),
+    arithmetic: bool = False,
 ) -> List[Value]:
     """Values in ``reply`` that ``sources`` and ``allowed`` do not ground.
 
     ``own_arguments`` are the text values of the model's own tool calls. They
     ground quoted text only: a model may quote what it searched for, but a
     number or date it passed to a tool is still its own claim.
+    ``arithmetic``: a number is also grounded when it is the sum or the
+    difference of two grounded numbers (the room left under a limit, a line
+    reduced by an overshoot). One step only, so a chain of made-up figures
+    still fails.
     """
     kinds = list(kinds)
     unknown = sorted(set(kinds) - set(VALUE_KINDS))
@@ -234,6 +240,7 @@ def ungrounded_values(
     texts = list(sources) + [str(item) for item in allowed]
     haystack = " ".join(" ".join((text or "").split()).lower() for text in texts)
     quote_haystack = " ".join(_fold_text(text) for text in texts + [str(item) for item in own_arguments])
+    one_step = _one_step_results(grounded) if arithmetic else set()
     missing: List[Value] = []
     for value in extract_values(reply or "", kinds):
         if value.kind == "quote":
@@ -252,8 +259,28 @@ def ungrounded_values(
             continue
         elif value.kind == "number" and ("percent", value.normal) in grounded:
             continue
+        elif value.kind == "number" and _decimal(value.normal) in one_step:
+            continue
         missing.append(value)
     return missing
+
+
+def _decimal(text: str) -> Optional[Decimal]:
+    try:
+        return Decimal(text)
+    except InvalidOperation:
+        return None
+
+
+def _one_step_results(grounded: Set[Tuple[str, str]]) -> Set[Decimal]:
+    """Every sum and positive difference of two grounded numbers (percents included)."""
+    numbers = sorted({d for kind, normal in grounded if kind in {"number", "percent"} for d in [_decimal(normal)] if d is not None})
+    results: Set[Decimal] = set()
+    for index, first in enumerate(numbers):
+        for second in numbers[index:]:
+            results.add((first + second).normalize())
+            results.add(abs(first - second).normalize())
+    return {result for result in results if result != 0}
 
 
 _THINK_BLOCK = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
