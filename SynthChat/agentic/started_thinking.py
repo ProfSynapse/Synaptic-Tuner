@@ -34,7 +34,11 @@ the continuation starts like a sentence of its own is recorded per step
 The continued thinking is read from the reply's ``content`` up to
 ``think_close``: a server that did not see the thinking start (LM Studio, for
 one) returns it there and leaves ``reasoning_content`` empty. A started reply
-whose thinking never closes fails the step; its text is never saved as a reply.
+whose thinking does not close (the token limit, no closing tag, or a closing tag
+in the wrong form) is asked once more with a different opening; if that does
+not close either, the step fails. A try that did not close never runs a tool
+and none of its text is saved; ``retried_unclosed`` records why, its length and
+its opening.
 """
 
 from __future__ import annotations
@@ -48,6 +52,8 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 POINTS = ("new_request", "after_error", "first_change", "final_answer")
 KNOWN_BEFORE = ("new_request", "after_error")
+# A closing tag in some other form than think_close, for example "</we>".
+_TAG_CLOSE = re.compile(r"</[A-Za-z_]{1,24}\s*>")
 # A sentence of its own: a capital, a digit, a quote or bracket, a heading, or a list bullet.
 _SENTENCE_START = re.compile(r"^(?:[-*\u2022]\s|[\"'(\u2018\u201c#\dA-Z\u00c0-\u00de])")
 
@@ -167,26 +173,49 @@ class StartedThinking:
 
     # ---- starting and reading back ---------------------------------------------
 
-    def opening(self, turn_index: int, point: str) -> str:
-        key = f"{self.config.seed}|{self.episode_key}|{turn_index}|{point}"
+    def opening(self, turn_index: int, point: str, avoid: Optional[str] = None) -> str:
+        """The step's opening, from the seed; for a second try, a different one (``avoid``) when there is one."""
+        key = f"{self.config.seed}|{self.episode_key}|{turn_index}|{point}" + ("" if avoid is None else "|again")
         rng = random.Random(int.from_bytes(hashlib.sha256(key.encode("utf-8")).digest()[:8], "big"))
-        return rng.choice(self.config.openings)
+        choices = [o for o in self.config.openings if o != avoid] or list(self.config.openings)
+        return rng.choice(choices)
 
     def prefix(self, opening: str) -> Dict[str, Any]:
         """The final assistant message the server continues."""
         return {"role": "assistant", "content": f"{self.config.think_open}{opening}"}
 
     def read(self, reply: Mapping[str, Any]) -> Tuple[Optional[str], Optional[str], Optional[str]]:
-        """(thinking after the opening, the reply text after the thinking, or a failure reason)."""
+        """(thinking after the opening, the reply text after the thinking, why it counts as unclosed).
+
+        Unclosed means: cut off at the token limit (``token_limit``), a closing tag in the wrong form
+        such as ``</we>`` (``garbled_tag``, even when tool calls follow it), or no closing tag at all
+        (``no_tag``). Nothing is repaired and no end is guessed.
+        """
         content = reply.get("content") if isinstance(reply.get("content"), str) else ""
         close = self.config.think_close
         if close not in content:
-            return None, None, f"started thinking never closed ({close!r} not in the reply)"
+            if reply.get("finish_reason") == "length":
+                return None, None, "token_limit"
+            return None, None, ("garbled_tag" if _TAG_CLOSE.search(content) else "no_tag")
         thinking, rest = content.split(close, 1)
         return thinking.strip(), (rest.strip() or None), None
 
-    def record(self, *, turn_index: int, point: str, opening: str, asked_again: bool, thinking: Optional[str], failure: Optional[str], discarded: Optional[Mapping[str, Any]]) -> None:
+    def record(
+        self,
+        *,
+        turn_index: int,
+        point: str,
+        opening: str,
+        asked_again: bool,
+        thinking: Optional[str],
+        failure: Optional[str],
+        discarded: Optional[Mapping[str, Any]],
+        retried_unclosed: Optional[Mapping[str, Any]] = None,
+    ) -> None:
         entry: Dict[str, Any] = {"turn_index": turn_index, "point": point, "opening": opening, "asked_again": asked_again}
+        if retried_unclosed is not None:
+            # The first started try that did not close: why, how long, its opening. None of its text.
+            entry["retried_unclosed"] = dict(retried_unclosed)
         if thinking is not None:
             entry["thinking_chars"] = len(thinking)
             entry["reads_alone"] = bool(_SENTENCE_START.match(thinking))
@@ -203,6 +232,11 @@ class StartedThinking:
             "at": list(self.config.at),
             "started": len(self.steps),
             "asked_again": sum(1 for step in self.steps if step["asked_again"]),
+            "retried_unclosed": sum(1 for step in self.steps if "retried_unclosed" in step),
+            "unclosed_reasons": {
+                reason: sum(1 for step in self.steps if (step.get("retried_unclosed") or {}).get("reason") == reason)
+                for reason in ("token_limit", "no_tag", "garbled_tag")
+            },
             "failures": self.failures,
             "by_point": {point: sum(1 for step in self.steps if step["point"] == point) for point in self.config.at},
             "steps": self.steps,

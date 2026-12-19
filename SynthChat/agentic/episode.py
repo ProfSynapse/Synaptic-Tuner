@@ -221,14 +221,26 @@ class NativeTeacher:
         )
 
     def _started_reply(self, view, tools, messages, turn_index, point, discarded) -> Dict[str, Any]:
-        """Ask the step again with its thinking started; the saved thinking is only what follows the opening."""
+        """Ask the step with its thinking started; the saved thinking is only what follows the opening.
+
+        A try whose thinking does not close is asked once more with a different opening; nothing
+        of it is saved and none of its calls run. If the second try does not close either, the
+        step fails.
+        """
         assert self.started is not None
         opening = self.started.opening(turn_index, point)
         raw = self._ask([*view, self.started.prefix(opening)], tools)
-        thinking, text, failure = self.started.read(raw)
+        thinking, text, unclosed = self.started.read(raw)
+        retried = None
+        if unclosed is not None:
+            retried = {"reason": unclosed, "chars": len(raw.get("content") or ""), "opening": opening}
+            opening = self.started.opening(turn_index, point, avoid=opening)
+            raw = self._ask([*view, self.started.prefix(opening)], tools)
+            thinking, text, unclosed = self.started.read(raw)
+        failure = None if unclosed is None else f"started thinking did not close twice ({retried['reason']}, then {unclosed})"
         self.started.record(
             turn_index=turn_index, point=point, opening=opening, asked_again=discarded is not None,
-            thinking=thinking, failure=failure, discarded=discarded,
+            thinking=thinking, failure=failure, discarded=discarded, retried_unclosed=retried,
         )
         if failure is not None:
             # Never save the unclosed thinking as reply text: the step fails in validate().

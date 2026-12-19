@@ -302,9 +302,17 @@ assistant_generation:
 - The request gains a final assistant message, `think_open` + opening, which
   the server continues. The continued thinking is read from the reply's
   `content` up to `think_close` (a server that did not start the thinking
-  itself returns it there, not in `reasoning_content`; LM Studio does). If it
-  never closes, the step fails (`started_thinking_failed`) and nothing of it
-  is saved as reply text. Calls that do not parse fail as usual.
+  itself returns it there, not in `reasoning_content`; LM Studio does).
+- A try whose thinking does not close counts as unclosed: cut off at the
+  token limit (`token_limit`), no closing tag (`no_tag`), or a closing tag in
+  the wrong form such as `</we>` (`garbled_tag`, even when a call that parses
+  follows). Nothing is repaired. That try is discarded before any of its calls
+  run and the step is asked once more with a different opening; the step's
+  `retried_unclosed` records why, the try's length and its opening, never its
+  text. If the second try does not close either, the step fails
+  (`started_thinking_failed`). This is separate from the empty-thinking ask,
+  so one step can have both; `requests` counts every request. Calls that do
+  not parse fail as usual.
 - The opening is never saved: each step's `reasoning_content` holds only what
   the model wrote after it, so projected rows never contain an opening.
   Openings should be whole sentences, and there should be several, so the

@@ -130,15 +130,108 @@ def test_a_step_after_an_error_is_started():
     assert [(s["point"], s["asked_again"]) for s in started["steps"]] == [("after_error", False)]
 
 
-def test_started_thinking_that_never_closes_fails_the_step_and_saves_no_text():
-    replies = [{"content": "I need the watering group, so I'll load it and then", "tool_calls": [LOAD]}]
-    result, _, _ = _generate(replies, _config(at=["new_request"]))
+LIST = _native_call("garden_list_beds", {}, "call_l")
+
+
+def _started(result):
+    return result.example["metadata"]["environment"]["native_teacher"]
+
+
+def test_thinking_that_does_not_close_is_asked_again_and_closes_on_the_second_try():
+    replies = [
+        {"content": "I need the watering group, so I'll load it and then", "tool_calls": [LOAD]},
+        {"content": "I need the watering group.</think>", "tool_calls": [LOAD]},
+        {"content": "", "reasoning_content": "Now set it.", "tool_calls": [SET]},
+        NATIVE_REPLIES[2],
+    ]
+    result, bodies, pending = _generate(replies, _config(at=["new_request"]))
+    assert pending == [] and result.success is True and result.stage_failures == []
+    first, second = bodies[0]["messages"][-1]["content"], bodies[1]["messages"][-1]["content"]
+    assert first != second and first[len("<think>\n"):] in OPENINGS and second[len("<think>\n"):] in OPENINGS
+    assert _steps(result)[0]["raw"]["reasoning_content"] == "I need the watering group."
+    native = _started(result)
+    step = native["started_thinking"]["steps"][0]
+    assert step["retried_unclosed"] == {"reason": "no_tag", "chars": len(replies[0]["content"]), "opening": first[len("<think>\n"):]}
+    assert step["opening"] == second[len("<think>\n"):]
+    assert native["started_thinking"]["retried_unclosed"] == 1 and native["started_thinking"]["unclosed_reasons"]["no_tag"] == 1
+    assert native["requests"] == 4 and native["steps"] == 3
+    assert "and then" not in json.dumps([result.example["conversations"], result.example["conversation_trace"]])
+
+
+def test_thinking_that_does_not_close_twice_fails_the_step_and_saves_no_text():
+    replies = [
+        {"content": "I need the watering group, so I'll load it and then", "tool_calls": [LOAD]},
+        {"content": "Loading the group first, because", "finish_reason": "length"},
+    ]
+    result, _, pending = _generate(replies, _config(at=["new_request"]))
+    assert pending == []
     assert result.success is False and "started_thinking_failed" in result.stage_failures
     step = _steps(result)[0]
     assert step["raw"]["content"] is None and step["raw"]["reasoning_content"] == ""
-    assert "I need the watering group" not in json.dumps(result.example["conversation_trace"])
-    started = result.example["metadata"]["environment"]["native_teacher"]["started_thinking"]
-    assert started["failures"] == 1 and "never closed" in started["steps"][0]["failure"]
+    saved = json.dumps(result.example["conversation_trace"])
+    assert "and then" not in saved and "because" not in saved
+    assert not [t for t in result.example["conversation_trace"] if t["kind"] == "tool_result"]
+    record = _started(result)["started_thinking"]
+    assert record["failures"] == 1 and record["steps"][0]["retried_unclosed"]["reason"] == "no_tag"
+    assert "did not close twice (no_tag, then token_limit)" in record["steps"][0]["failure"]
+
+
+def test_a_garbled_closing_tag_counts_as_unclosed_and_its_call_never_runs():
+    replies = [
+        # A wrong closing tag with a call that parses: discarded, and its call never runs.
+        {"content": "List the beds first.\n</we>", "tool_calls": [LIST]},
+        {"content": "I need the watering group.</think>", "tool_calls": [LOAD]},
+        {"content": "", "reasoning_content": "Now set it.", "tool_calls": [SET]},
+        NATIVE_REPLIES[2],
+    ]
+    result, _, pending = _generate(replies, _config(at=["new_request"]))
+    assert pending == [] and result.success is True
+    ran = [t for t in result.example["conversation_trace"] if t["kind"] == "tool_result"]
+    assert [t["tool_call_id"] for t in ran] == ["call_a", "call_b"]  # never "call_l", the discarded call
+    assert [c["function"]["name"] for c in _steps(result)[0]["raw"]["tool_calls"]] == ["load_tool_group"]
+    step = _started(result)["started_thinking"]["steps"][0]
+    assert step["retried_unclosed"]["reason"] == "garbled_tag"
+    assert "List the beds first" not in json.dumps([result.example["conversations"], result.example["conversation_trace"]])
+
+
+def test_empty_thinking_then_unclosed_then_closed_counts_every_request():
+    replies = [
+        NATIVE_REPLIES[0],
+        # The first change with empty thinking: discarded, asked with the thinking started...
+        {"content": "", "reasoning_content": "", "tool_calls": [SET]},
+        # ...which does not close: asked once more, with a different opening...
+        {"content": "Bed-2 at 07:00 for ten", "tool_calls": [SET]},
+        # ...and closes.
+        {"content": "Bed-2, 07:00, 10 minutes, as asked.</think>", "tool_calls": [SET]},
+        NATIVE_REPLIES[2],
+    ]
+    result, bodies, pending = _generate(replies, _config(at=["first_change"]))
+    assert pending == [] and result.success is True
+    tool_results = [t for t in result.example["conversation_trace"] if t["kind"] == "tool_result"]
+    assert len(tool_results) == 2  # the load and one schedule: neither discarded try ran
+    native = _started(result)
+    step = native["started_thinking"]["steps"][0]
+    assert step["point"] == "first_change" and step["asked_again"] is True and step["discarded_calls"] == ["watering_set_schedule"]
+    assert step["retried_unclosed"]["reason"] == "no_tag"
+    assert native["requests"] == 5 and native["steps"] == 3 and len(bodies) == 5
+    assert _steps(result)[1]["raw"]["reasoning_content"] == "Bed-2, 07:00, 10 minutes, as asked."
+
+
+def test_why_a_try_counts_as_unclosed():
+    started = StartedThinking(StartedThinkingConfig.from_mapping({"at": ["new_request"], "openings": ["x"]}), "k")
+    assert started.read({"content": "half a thought", "finish_reason": "length"})[2] == "token_limit"
+    assert started.read({"content": "a thought\n</we>", "finish_reason": "tool_calls"})[2] == "garbled_tag"
+    assert started.read({"content": "a thought", "finish_reason": "stop"})[2] == "no_tag"
+    assert started.read({"content": "a thought</think>The reply.", "finish_reason": "stop"}) == ("a thought", "The reply.", None)
+
+
+def test_the_second_try_gets_a_different_opening():
+    many = [f"Opening {n}." for n in range(6)]
+    started = StartedThinking(StartedThinkingConfig.from_mapping({"at": ["new_request"], "openings": many}), "k")
+    for turn in range(1, 10):
+        first = started.opening(turn, "new_request")
+        assert started.opening(turn, "new_request", avoid=first) != first
+        assert started.opening(turn, "new_request", avoid=first) == started.opening(turn, "new_request", avoid=first)
 
 
 # ---- the setting itself -----------------------------------------------------------
