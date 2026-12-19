@@ -21,6 +21,7 @@ environment:
     loader:
       name: load_tool_group          # the tool the model calls to load a group
       group_argument: group          # argument naming the group (default: group)
+      group_description: "..."       # optional: that argument's description in the loader schema
       description: Load a group of tools. Its tools can be called from your next turn.
       allow_multiple: false          # true: the argument may also be a list of groups
       extra_parameters: {}           # optional extra JSON-Schema properties
