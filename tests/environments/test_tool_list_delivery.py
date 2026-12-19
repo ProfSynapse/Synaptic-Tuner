@@ -294,6 +294,55 @@ def test_problem_list_is_capped_at_eight_without_duplicates():
     assert problems == [{"path": f"/p{i}", "code": "required"} for i in range(8)]
 
 
+def test_any_of_and_one_of_report_one_entry_at_the_value_after_its_other_problems():
+    from shared.environments.tool_loading import _problem_list
+
+    op = {
+        "anyOf": [
+            {"type": "object", "properties": {"insert": {"type": "string"}}, "required": ["insert"], "additionalProperties": False},
+            {"type": "object", "properties": {"delete": {"type": "integer"}}, "required": ["delete"], "additionalProperties": False},
+        ]
+    }
+    schema = {"type": "object", "properties": {"ops": {"type": "array", "minItems": 2, "items": op}}, "required": ["ops"]}
+    assert _problem_list(schema, {"ops": [{"insert": "a"}, {"delete": 1}]}) == []
+    assert _problem_list(schema, {"ops": [{"move": 1}]}) == [
+        {"path": "/ops", "code": "minItems"},
+        {"path": "/ops/0", "code": "anyOf"},
+    ]
+    one_of = {"type": "object", "properties": {"v": {"oneOf": [{"type": "integer"}, {"type": "number"}]}}}
+    assert _problem_list(one_of, {"v": 1}) == [{"path": "/v", "code": "oneOf"}]  # matches both
+    assert _problem_list(one_of, {"v": 1.5}) == []
+    assert _problem_list(one_of, {"v": "x"}) == [{"path": "/v", "code": "oneOf"}]
+    with_type = {"type": "object", "properties": {"v": {"type": "string", "minLength": 2, "anyOf": [{"pattern": "^a"}, {"pattern": "^b"}]}}}
+    assert _problem_list(with_type, {"v": "c"}) == [{"path": "/v", "code": "minLength"}, {"path": "/v", "code": "anyOf"}]
+
+
+def test_scalar_keywords_follow_a_fixed_order_and_unique_items_is_not_reported():
+    from shared.environments.tool_loading import _problem_list
+
+    schema = {
+        "type": "object",
+        "properties": {
+            "n": {"type": "number", "multipleOf": 5, "maximum": 3, "minimum": 10, "enum": [20]},
+            "s": {"type": "string", "pattern": "^z", "maxLength": 1, "minLength": 5, "const": "zzzzz"},
+            "tags": {"type": "array", "uniqueItems": True, "maxItems": 1},
+        },
+    }
+    assert _problem_list(schema, {"n": 7, "s": "ab"}) == [
+        {"path": "/n", "code": "enum"},
+        {"path": "/n", "code": "minimum"},
+        {"path": "/n", "code": "maximum"},
+        {"path": "/n", "code": "multipleOf"},
+        {"path": "/s", "code": "const"},
+        {"path": "/s", "code": "minLength"},
+        {"path": "/s", "code": "maxLength"},
+        {"path": "/s", "code": "pattern"},
+    ]
+    assert _problem_list(schema, {"tags": ["a", "a"]}) == [{"path": "/tags", "code": "maxItems"}]
+    assert _problem_list(schema, {"tags": ["a"] * 1}) == []
+    assert _problem_list({"type": "array", "uniqueItems": True}, ["a", "a"]) == []
+
+
 def test_arguments_failing_a_keyword_the_checker_cannot_name_omit_problems():
     from shared.environments.tool_loading import _problem_list
 

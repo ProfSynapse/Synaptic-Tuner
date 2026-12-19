@@ -668,7 +668,8 @@ class ToolLoadingSession:
         Arguments that fail the schema (including an unknown group, which the
         loader's enum catches) answer ``validation_failed`` with one
         ``{"path", "code"}`` entry per problem: a JSON pointer to the failing
-        value (``/`` for the object itself) and the JSON Schema keyword.
+        value (``""`` for the arguments object itself) and the JSON Schema
+        keyword (see :func:`_problem_list`).
         """
         if kind == EVENT_UNKNOWN_TOOL:
             return _compact({"outcome": "unavailable", "error": "unknown_tool"})
@@ -949,11 +950,15 @@ def _schema_problems(schema: Mapping[str, Any], args: Mapping[str, Any]) -> Opti
 
 # At most this many entries in a validation_failed answer's ``problems``.
 PROBLEM_LIMIT = 8
+# Checked on a value in this fixed order (not the schema's key order).
 _SCALAR_KEYWORDS = (
-    "enum", "const", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
-    "minLength", "maxLength", "pattern",
+    "enum", "const", "minLength", "maxLength", "pattern",
+    "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
 )
-_ARRAY_KEYWORDS = ("minItems", "maxItems", "uniqueItems")
+_ARRAY_KEYWORDS = ("minItems", "maxItems")
+# One entry at the value's path when no option matches (anyOf) or not
+# exactly one does (oneOf); the options' own problems are not reported.
+_COMBINATOR_KEYWORDS = ("anyOf", "oneOf")
 
 
 def _problem_list(schema: Mapping[str, Any], args: Mapping[str, Any]) -> List[Dict[str, str]]:
@@ -964,7 +969,10 @@ def _problem_list(schema: Mapping[str, Any], args: Mapping[str, Any]) -> List[Di
     ``additionalProperties`` is reported once, on the object that has extra
     keys. Within an object the order is: missing required properties, then
     extra keys, then each present property in schema order. A value of the
-    wrong type reports only ``type``. Duplicates are dropped and the list
+    wrong type reports only ``type``. Other keywords on one value follow a
+    fixed order (``_SCALAR_KEYWORDS``, then array sizes), and an ``anyOf``
+    or ``oneOf`` that fails adds one entry at the value after its other
+    problems. Duplicates are dropped and the list
     stops at :data:`PROBLEM_LIMIT`. Empty when no problem can be named; the
     answer then leaves ``problems`` out.
     """
@@ -1001,18 +1009,24 @@ def _walk_problems(schema: Any, value: Any, path: str, found: List[Tuple[str, st
         for name, child in properties.items():
             if name in value:
                 _walk_problems(child, value[name], f"{path}/{_pointer_part(name)}", found)
-        return
-    if isinstance(value, list):
-        checker = Draft202012Validator({key: schema[key] for key in _ARRAY_KEYWORDS if key in schema})
-        for error in checker.iter_errors(value):
-            found.append((path, str(error.validator)))
+    elif isinstance(value, list):
+        for key in _ARRAY_KEYWORDS:
+            if key in schema and not Draft202012Validator({key: schema[key]}).is_valid(value):
+                found.append((path, key))
         items = schema.get("items")
         if isinstance(items, Mapping):
             for index, item in enumerate(value):
                 _walk_problems(items, item, f"{path}/{index}", found)
-        return
-    for key in schema:
-        if key in _SCALAR_KEYWORDS and any(Draft202012Validator({key: schema[key]}).iter_errors(value)):
+    else:
+        for key in _SCALAR_KEYWORDS:
+            if key in schema and not Draft202012Validator({key: schema[key]}).is_valid(value):
+                found.append((path, key))
+    for key in _COMBINATOR_KEYWORDS:
+        options = schema.get(key)
+        if not isinstance(options, list):
+            continue
+        matches = sum(1 for option in options if Draft202012Validator(option).is_valid(value))
+        if (key == "anyOf" and matches == 0) or (key == "oneOf" and matches != 1):
             found.append((path, key))
 
 

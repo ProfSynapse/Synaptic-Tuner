@@ -172,8 +172,12 @@ environment:
     failed JSON Schema keyword. `required` points at the missing property;
     `additionalProperties` is reported once on the object with extra keys. In
     each object, missing properties come first, then extra keys, then each
-    property in schema order. A wrong type reports only `type`. At most 8,
-    no duplicates. `problems` is left out when no problem can be named, and
+    property in schema order. A wrong type reports only `type`. Other checks
+    on one value run in a fixed order (`enum`, `const`, `minLength`,
+    `maxLength`, `pattern`, `minimum`, `maximum`, `exclusiveMinimum`,
+    `exclusiveMaximum`, `multipleOf`; arrays `minItems`, `maxItems`), and a
+    failed `anyOf` / `oneOf` adds one entry at that value after its other
+    problems, without the options' own problems. At most 8, no duplicates. `problems` is left out when no problem can be named, and
     when an external command classifies a reply as `wrong_arguments`. The
     event is still `unknown_group` or `wrong_arguments` for scoring;
   - other failures (for example an external command's error reply):
