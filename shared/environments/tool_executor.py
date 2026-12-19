@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 from functools import lru_cache
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from copy import deepcopy
 
 from shared.validation.parsing.response_parser import parse_response
@@ -27,7 +27,7 @@ from shared.validation.parsing.configured_formats import match_configured_wrappe
 from shared.tool_catalog_resources import tool_catalog_path
 
 from .base import EnvironmentRuntime
-from .types import EnvironmentIssue, ExecutedToolCall
+from .types import CallGateDecision, EnvironmentIssue, ExecutedToolCall
 
 SUPPORTED_ACTIONS = {
     "mkdir",
@@ -64,8 +64,15 @@ def execute_response_tool_calls(
     simulate_only=False,
     max_tool_calls=None,
     safe_errors=False,
+    call_gate: Optional[Callable[[str, Dict[str, Any]], Optional[CallGateDecision]]] = None,
 ) -> Tuple[List[ExecutedToolCall], List[EnvironmentIssue]]:
-    """Parse a model response and execute supported tool calls."""
+    """Parse a model response and execute supported tool calls.
+
+    ``call_gate`` (optional) sees every concrete call after CLI expansion. A
+    decision with a ``record`` fully handles the call; an ``authorized``
+    decision without one skips the configured tool-schema checks (the gate
+    already validated the arguments) and runs the normal action path.
+    """
     wrapper_specs = None if wrapper_specs is None else tuple(deepcopy(tuple(wrapper_specs)))
     catalog = None if catalog is None else deepcopy(dict(catalog))
     parsed = parse_response(response, wrapper_specs=wrapper_specs)
@@ -114,7 +121,17 @@ def execute_response_tool_calls(
             executions.append(record)
             continue
 
-        if strict_schema and (schema_index or safe_errors) and schema_entry is None:
+        gate_authorized = False
+        if call_gate is not None:
+            decision = call_gate(name, args)
+            if decision is not None:
+                issues.extend(decision.issues)
+                if decision.record is not None:
+                    executions.append(decision.record)
+                    continue
+                gate_authorized = decision.authorized
+
+        if not gate_authorized and strict_schema and (schema_index or safe_errors) and schema_entry is None:
             record.status = "error"
             record.error = "Tool not present in schema"
             record.recoverable = True
@@ -129,7 +146,7 @@ def execute_response_tool_calls(
             executions.append(record)
             continue
 
-        missing_required = _missing_required_args(args, schema_entry)
+        missing_required = [] if gate_authorized else _missing_required_args(args, schema_entry)
         if missing_required:
             record.status = "error"
             record.error = f"Missing required args: {', '.join(missing_required)}"

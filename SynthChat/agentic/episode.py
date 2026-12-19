@@ -71,6 +71,13 @@ def build_turn_judge_template_vars(
         "environment_preview_json": json.dumps(safe_turn_payload.get("environment_preview") or {}, ensure_ascii=False, indent=2),
         "tool_feedback": str(safe_turn_payload.get("tool_feedback") or ""),
         "turn_index": str(turn_payload.get("turn_index") or ""),
+        # Tool-loading summary so far (loaded groups, counts per kind, events);
+        # "{}" when the scenario does not use tool loading.
+        "tool_loading_json": json.dumps(
+            (safe_turn_payload.get("environment_preview") or {}).get("tool_loading") or {},
+            ensure_ascii=False,
+            indent=2,
+        ),
     }
 
 
@@ -143,13 +150,19 @@ def synthchat_loop_response(
     build_loop_assistant_context: Callable,
     generate_assistant_response: Callable,
     parse_response: Callable,
+    callable_tools: Optional[List[str]] = None,
 ) -> Any:
-    """Generate one assistant turn for a shared agentic episode."""
+    """Generate one assistant turn for a shared agentic episode.
+
+    ``callable_tools`` (tool-loading episodes) limits the tools named in the
+    structured-generation prompt to those callable at this turn.
+    """
     assistant_context = build_loop_assistant_context(list(messages))
     if thinking_content:
         assistant_context = f"{assistant_context}\n\nYour prior thinking:\n{thinking_content}"
 
     trace_label = f"{scenario_key}:assistant_turn_{turn_index}"
+    extra = {} if callable_tools is None else {"callable_tools": list(callable_tools)}
     assistant_content = generate_assistant_response(
         scenario=scenario,
         system_context=system_context,
@@ -157,6 +170,7 @@ def synthchat_loop_response(
         assistant_prompt=assistant_prompt,
         randomize_params=randomize_params,
         trace_label=trace_label,
+        **extra,
     )
     assistant_msg = parse_response(assistant_content, scenario)
     if thinking_content and assistant_msg.get("tool_calls"):
@@ -241,6 +255,12 @@ def generate_agentic_episode(
             system_prompt_text = msg.get("content") or ""
             break
 
+    session = None
+
+    def callable_tools_now() -> Optional[List[str]]:
+        tool_loading = getattr(session, "tool_loading", None)
+        return None if tool_loading is None else tool_loading.callable_tools()
+
     def teacher_respond(messages, turn_index):
         return synthchat_loop_response(
             scenario=scenario,
@@ -254,6 +274,7 @@ def generate_agentic_episode(
             build_loop_assistant_context=build_loop_assistant_context,
             generate_assistant_response=generate_assistant_response,
             parse_response=parse_response,
+            callable_tools=callable_tools_now(),
         )
 
     respond = teacher_respond
@@ -275,6 +296,7 @@ def generate_agentic_episode(
             resolve_tool_response_contract=resolve_tool_response_contract,
             call_llm_structured=call_llm_structured,
             logger=logger,
+            callable_tools=callable_tools_now,
         )
 
     session = environment_validator.start_session(
@@ -361,6 +383,7 @@ def _build_review_respond(
     resolve_tool_response_contract: Optional[Callable],
     call_llm_structured: Optional[Callable],
     logger: Any = None,
+    callable_tools: Optional[Callable[[], Optional[List[str]]]] = None,
 ):
     """Build a student->reviewer respond callable for a harness-reviewed episode."""
     if resolve_tool_response_contract is None or call_llm_structured is None:
@@ -389,6 +412,7 @@ def _build_review_respond(
             build_loop_assistant_context=build_loop_assistant_context,
             generate_assistant_response=generate_assistant_response,
             parse_response=parse_response,
+            callable_tools=None if callable_tools is None else callable_tools(),
         )
 
     def review(prompt: str, system_prompt: Optional[str]) -> Dict[str, Any]:

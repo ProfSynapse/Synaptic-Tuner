@@ -101,6 +101,11 @@ those names for execution, but the scenario should not leak a different
 implementation namespace into the training prompt unless that is the surface
 being trained.
 
+To start an episode with a few tools plus a catalogue of tool groups that the
+model loads on demand (scenario-supplied schemas, a loader tool, recorded
+wrong-group / needless-load / call-before-load / wrong-argument outcomes), add a
+`tool_loading` block: see [tool-loading.md](tool-loading.md).
+
 For multi-turn environment-backed scenarios, configure the loop explicitly:
 
 ```yaml

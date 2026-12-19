@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 
 from shared.environments import EnvironmentValidator
 from shared.environments.tool_executor import format_tool_results_message
+from shared.environments.tool_loading import event_counts
 from shared.validation.parsing.response_parser import parse_response
 
 
@@ -53,6 +54,9 @@ class EpisodeRolloutResult:
     executed_tool_statuses: List[str] = field(default_factory=list)
     environment_issue_levels: List[str] = field(default_factory=list)
     expected_tool_names: List[str] = field(default_factory=list)
+    # Per-kind tool-loading event counts (wrong_group, needless_load,
+    # call_before_load, wrong_arguments, ...); ``None`` when tool loading is off.
+    tool_loading_counts: Optional[Dict[str, int]] = None
 
 
 # A single generated turn: (prompt_ids, completion_ids, logprobs). prompt_ids is
@@ -328,6 +332,11 @@ def build_rollout_func(
                 mismatched,
                 len(results),
             )
+        tool_loading_counts = [getattr(item, "tool_loading_counts", None) for item in results]
+        if any(counts is not None for counts in tool_loading_counts):
+            # Reward functions receive this as a keyword (see env_rewards.py).
+            output["tool_loading_counts"] = [event_counts(None) if counts is None else counts
+                                             for counts in tool_loading_counts]
         if faithful:
             # TRL pops env_mask from the rollout output and multiplies it into the
             # completion loss mask (model tokens=1, external context tokens=0).
@@ -376,6 +385,11 @@ def _run_single_episode(
         env_training_cfg.get("final_text_prompt")
         or loop_cfg.get("final_text_prompt")
         or "The task is complete. Reply to the user with a brief final text-only response. Do not call any more tools."
+    )
+    # Same fallback order as the other loop settings, so tool results render
+    # exactly as they did when SynthChat generated the episode.
+    tool_result_format = str(
+        env_training_cfg.get("tool_result_format") or loop_cfg.get("tool_result_format") or "json"
     )
 
     turn_segments: List[TurnSegment] = []
@@ -474,9 +488,14 @@ def _run_single_episode(
                 feedback = format_tool_results_message(
                     executions=step.executed_tools,
                     issues=step.issues,
-                    format_name=str(env_training_cfg.get("tool_result_format") or "json"),
+                    format_name=tool_result_format,
                 )
                 messages.append({"role": "user", "content": feedback})
+            # Environment context after the tool results (for example newly
+            # loaded tool schemas). Appended, never inserted earlier, so the
+            # next prompt still extends this one; SynthChat appends the same.
+            for context_message in getattr(step, "context_messages", None) or []:
+                messages.append(dict(context_message))
 
             if stop_on_environment_pass and environment_preview.passed:
                 if require_final_text_after_pass:
@@ -529,6 +548,8 @@ def _run_single_episode(
         for item in (expected_tools or [])
         if str(item).strip()
     ]
+    tool_loading_summary = getattr(environment_result, "tool_loading", None)
+    tool_loading_counts = None if tool_loading_summary is None else event_counts(tool_loading_summary)
 
     prefix_mismatch_count = 0
     if faithful:
@@ -571,6 +592,7 @@ def _run_single_episode(
         environment_result=environment_result,
         executed_tools=session.executed_tools,
         prefix_mismatch_count=prefix_mismatch_count,
+        tool_loading=tool_loading_summary,
     )
 
     return EpisodeRolloutResult(
@@ -590,6 +612,7 @@ def _run_single_episode(
         executed_tool_statuses=executed_tool_statuses,
         environment_issue_levels=environment_issue_levels,
         expected_tool_names=expected_tool_names,
+        tool_loading_counts=tool_loading_counts,
     )
 
 
@@ -616,6 +639,7 @@ def _write_debug_rollout(
     environment_result: Any,
     executed_tools: Any,
     prefix_mismatch_count: int,
+    tool_loading: Optional[Dict[str, Any]] = None,
 ) -> None:
     debug_path = env_training_cfg.get("debug_rollouts_path")
     if not debug_path:
@@ -639,6 +663,8 @@ def _write_debug_rollout(
         "task_context": spec.task_context,
         "completion_text": completion_text,
     }
+    if tool_loading is not None:
+        record["tool_loading"] = tool_loading
     try:
         path = Path(str(debug_path))
         path.parent.mkdir(parents=True, exist_ok=True)

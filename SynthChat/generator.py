@@ -36,6 +36,7 @@ from .targets import (
     _apply_stage_review_result,
 )
 from .workspace.renderer import render_workspace_prompt
+from shared.environments.tool_loading import ToolLoadingConfig
 from .schemas.environment_schema import (
     _build_canonical_environment_schema,
     _build_canonical_environment_generation_prompt,
@@ -723,6 +724,14 @@ class SynthChatGenerator:
             template_vars,
             resolved_task_context,
         )
+        # On-demand tool loading: the model-facing catalogue (loader, starting
+        # tools with schemas, one line per group) is the {tool_catalogue}
+        # template variable for the system prompt. Malformed config raises
+        # ToolLoadingConfigError naming the bad key.
+        tool_loading_config = ToolLoadingConfig.from_environment_config(resolved_environment_config)
+        tool_catalogue = tool_loading_config.render_catalogue() if tool_loading_config is not None else None
+        if tool_catalogue is not None:
+            template_vars["tool_catalogue"] = tool_catalogue
 
         # Stage 1: Assistant's system prompt
         # Priority: assistant_system > system (legacy) > system: true (generate)
@@ -894,6 +903,22 @@ class SynthChatGenerator:
                 stage_reviews["system_generation"] = review
                 if review.get("passed") is False and review.get("enforce", True) and "system_generation" not in stage_failures:
                     stage_failures.append("system_generation")
+
+        if tool_catalogue is not None:
+            system_text = next(
+                (str(msg.get("content") or "") for msg in example["conversations"] if msg.get("role") == "system"),
+                "",
+            )
+            if tool_catalogue not in system_text:
+                # Without the catalogue the model cannot know what to load;
+                # never emit such an episode as clean training data.
+                if self.logger:
+                    self.logger.warning(
+                        f"[{scenario_key}] tool_loading is enabled but the system prompt does not contain "
+                        "{tool_catalogue}; marking the example failed"
+                    )
+                if "tool_loading_catalogue" not in stage_failures:
+                    stage_failures.append("tool_loading_catalogue")
 
         # Stage 2: User request
         # Check for user_system (persona) to guide user generation
@@ -1571,8 +1596,13 @@ class SynthChatGenerator:
         self,
         scenario: Dict[str, Any],
         system_context: Dict[str, Any],
+        callable_tools: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
-        """Resolve the tool-call format, allowed tools and response schema for a scenario."""
+        """Resolve the tool-call format, allowed tools and response schema for a scenario.
+
+        ``callable_tools`` (tool-loading episodes) replaces the scenario's
+        allowed tools with the tools callable at this turn.
+        """
         tool_schema = self.environment_validator.tool_schema if self.environment_validator else None
         tool_call_fmt = resolve_tool_call_format(scenario, self._tool_call_formats)
         # Check tool_schema for wrapper override (e.g. tool_schema.tool_format.wrapper)
@@ -1582,7 +1612,7 @@ class SynthChatGenerator:
             ts_wrapper = (tool_schema.get("tool_format") or {}).get("wrapper")
             if ts_wrapper and str(ts_wrapper).strip():
                 wrapper_name = str(ts_wrapper).strip()
-        allowed_tools = _resolve_allowed_tool_names(
+        allowed_tools = list(callable_tools) if callable_tools is not None else _resolve_allowed_tool_names(
             scenario=scenario,
             tool_schema=tool_schema,
         )
@@ -1618,6 +1648,7 @@ class SynthChatGenerator:
         assistant_prompt: str,
         randomize_params: bool,
         trace_label: Optional[str] = None,
+        callable_tools: Optional[List[str]] = None,
     ) -> str:
         """Generate assistant output, optionally with structured tool schema."""
         generation_cfg = scenario.get("assistant_generation")
@@ -1632,7 +1663,7 @@ class SynthChatGenerator:
         max_retries = int(generation_cfg.get("max_retries", 3) or 3)
         prompt = f"{assistant_context}\n\n{assistant_prompt}"
         if schema_name == "use_tools_response":
-            contract = self._resolve_tool_response_contract(scenario, system_context)
+            contract = self._resolve_tool_response_contract(scenario, system_context, callable_tools)
             prompt = build_tool_generation_prompt(
                 format_config=contract["format_config"],
                 base_prompt=prompt,

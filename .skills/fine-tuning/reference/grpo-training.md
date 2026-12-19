@@ -598,6 +598,21 @@ env_training:
   flattened path** (with a warning) rather than train on context tokens.
 - Use `context_token_policy: drop` only to A/B against the old behavior.
 
+`env_training.tool_result_format`, `final_text_prompt`,
+`stop_on_environment_pass` and `require_final_text_after_pass` fall back to the
+episode's `environment.loop` values, so rollouts render tool results the way
+SynthChat did when it generated the episode.
+
+For scenarios with on-demand tool loading
+(`.skills/synthetic-data-generation/references/tool-loading.md`), the rollout
+adds a `tool_loading_counts` column and the reward reads penalties per event
+kind:
+
+```yaml
+rewards:
+  tool_loading_penalties: {wrong_group: 0.2, needless_load: 0.1, call_before_load: 0.3, wrong_arguments: 0.3}
+```
+
 Related keys (not under `env_training`):
 
 ```yaml
