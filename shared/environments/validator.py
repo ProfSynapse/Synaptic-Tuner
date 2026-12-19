@@ -787,7 +787,11 @@ def _final_text_assertion(session: "EnvironmentSession", assertion: Dict[str, An
     own; pair it with ``final_text_grounded`` and tool checks.
     ``final_text_grounded``: every specific value of ``kinds`` (default all)
     in the reply appears in this episode's transcript or in ``allowed``
-    (worked-out values the scenario declares, such as a total).
+    (worked-out values the scenario declares, such as a total). An
+    ungrounded number, percent, date, time, file name or link fails it.
+    Ungrounded quoted text is flagged for a judge as a warning
+    (``final_text_unmatched_quote``) instead: a model may rightly quote a label
+    it proposes. The model's own tool-call arguments ground quotes.
     """
     final_text = getattr(session, "_final_text", None)
     code = f"assertion_{atype}"
@@ -802,13 +806,20 @@ def _final_text_assertion(session: "EnvironmentSession", assertion: Dict[str, An
                 getattr(session, "_transcript", []),
                 kinds=assertion.get("kinds") or VALUE_KINDS,
                 allowed=assertion.get("allowed") or [],
+                own_arguments=_argument_texts(call.arguments for call in session.executed_tools),
             )
         except ValueError as exc:
             return [EnvironmentIssue("error", f"Assertion final_text_grounded is malformed: {exc}", code=code, recoverable=False)]
-        if missing:
-            listed = ", ".join(f"{value.kind} '{value.text}'" for value in missing)
-            return [EnvironmentIssue("error", f"Assertion failed: the final reply has values not found in the episode: {listed}", code=code, recoverable=False)]
-        return []
+        issues: List[EnvironmentIssue] = []
+        values = [value for value in missing if value.kind != "quote"]
+        quotes = [value for value in missing if value.kind == "quote"]
+        if values:
+            listed = ", ".join(f"{value.kind} '{value.text}'" for value in values)
+            issues.append(EnvironmentIssue("error", f"Assertion failed: the final reply has values not found in the episode: {listed}", code=code, recoverable=False))
+        if quotes:
+            listed = ", ".join(value.text for value in quotes)
+            issues.append(EnvironmentIssue("warning", f"For review: the final reply quotes text not found in the episode: {listed}", code="final_text_unmatched_quote", recoverable=False))
+        return issues
     texts = assertion.get("texts")
     if not isinstance(texts, list) or not texts:
         return [EnvironmentIssue("warning", f"Assertion {atype} missing 'texts'")]
@@ -818,6 +829,25 @@ def _final_text_assertion(session: "EnvironmentSession", assertion: Dict[str, An
     if atype == "final_text_not_contains_any" and found:
         return [EnvironmentIssue("error", "Assertion failed: the final reply contains a forbidden text", code=code, recoverable=False)]
     return []
+
+
+def _argument_texts(arguments: Iterable[Any]) -> List[str]:
+    """Every string value in tool-call arguments, nested ones included."""
+    texts: List[str] = []
+
+    def walk(value: Any) -> None:
+        if isinstance(value, str):
+            texts.append(value)
+        elif isinstance(value, dict):
+            for item in value.values():
+                walk(item)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+
+    for item in arguments:
+        walk(item)
+    return texts
 
 
 def _snapshot_signature(runtime: EnvironmentRuntime) -> str:

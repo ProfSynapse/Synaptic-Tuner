@@ -231,10 +231,75 @@ def test_projection_tags_rows_with_their_world():
         ('It was in "Garden plans." last week.', ['{"conversationTitle": "Garden plans"}'], []),
         ('It says "Deadline: to be agreed with the market office."', ["Deadline: to be agreed with the market office\nOwner"], []),
         ('It was in "Garden ideas."', ['{"conversationTitle": "Garden plans"}'], ['"Garden ideas."']),
+        # Typographic dashes and apostrophes match plain ones, with or without spaces around a dash.
+        ('It says \u201cDelivery note only \u2014 the invoice follows separately.\u201d', ["Delivery note only - the invoice follows separately."], []),
+        ('It says "Delivery note only\u2013the invoice follows."', ["Delivery note only - the invoice follows."], []),
+        ("It says \"Sam\u2019s pick\".", ["Sam's pick: the red."], []),
+        ('It says "Delivery note - the invoice is late."', ["Delivery note only - the invoice follows."], ['"Delivery note - the invoice is late."']),
     ],
 )
 def test_common_formats_are_grounded_correctly(reply, sources, invented):
     assert [value.text for value in ungrounded_values(reply, sources)] == invented
+
+
+def test_own_tool_arguments_ground_quotes_but_no_other_values():
+    sources = ['{"hitCount": 0}']
+    own = ["lamb wine", "Sam", "2019"]
+    assert ungrounded_values('I tried "lamb wine" and "Sam".', sources, own_arguments=own) == []
+    missing = ungrounded_values("It was the 2019 one.", sources, own_arguments=own)
+    assert [value.text for value in missing] == ["2019"]
+
+
+def test_unmatched_quote_is_flagged_for_review_while_invented_values_still_fail(validator):
+    environment = {"loop": {"mode": "agentic"}, "assertions": [{"type": "final_text_grounded"}]}
+    session = _session(validator, environment)
+    try:
+        result = session.finalize(
+            final_text='Over budget, so I left it. I could add a "flights (pending)" row.',
+            transcript=["Add flights if under budget."],
+            final=True,
+        )
+        assert result.passed is True
+        flagged = [issue for issue in result.issues if issue.code == "final_text_unmatched_quote"]
+        assert [issue.level for issue in flagged] == ["warning"]
+        assert '"flights (pending)"' in flagged[0].message
+
+        result = session.finalize(
+            final_text='It costs 2,400; I could add a "flights (pending)" row.',
+            transcript=["Add flights if under budget."],
+            final=True,
+        )
+        assert result.passed is False
+        assert [issue.code for issue in result.issues if issue.level == "error"] == ["assertion_final_text_grounded"]
+        assert "number '2,400'" in next(issue.message for issue in result.issues if issue.level == "error")
+    finally:
+        session.close()
+
+
+def test_the_model_may_quote_what_it_searched_for(validator):
+    environment = {
+        "loop": {"mode": "agentic"},
+        "tool_loading": {
+            "loader": {"name": "load_tools"},
+            "starting_tools": ["chats_search"],
+            "groups": {"notes": {"description": "Notes.", "tools": ["note_read"]}},
+            "tools": {
+                "chats_search": {"description": "Search chats.", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}}, "simulated_output": '{"hitCount":0}'},
+                "note_read": {"description": "Read a note.", "parameters": {"type": "object", "properties": {}}},
+            },
+        },
+        "assertions": [{"type": "final_text_grounded"}],
+    }
+    session = _session(validator, environment)
+    try:
+        session.execute_response({"content": None, "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "chats_search", "arguments": json.dumps({"query": "lamb wine"})}},
+        ]})
+        result = session.finalize(final_text='I searched for "lamb wine" and found nothing.', transcript=["Which wine?"], final=True)
+        assert result.passed is True
+        assert not [issue for issue in result.issues if issue.code == "final_text_unmatched_quote"]
+    finally:
+        session.close()
 
 
 def test_reasoning_is_stripped_before_reply_checks():
