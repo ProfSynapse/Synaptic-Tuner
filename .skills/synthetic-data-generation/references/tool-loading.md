@@ -125,6 +125,7 @@ environment:
     absent_values: ["07:15"]                       # must appear nowhere in this world
 ```
 
+- **Native mode.** A tool call after the checks pass continues the episode.
 - **Proof.** Before any model call, the scripted solution is played through a
   real episode, after any history. A `can` world must pass every check with
   every step clean. A `cannot` world must fail exactly where `fails_at` says:
@@ -136,8 +137,19 @@ environment:
 
   A world that does not hold raises `ProofError`. The proof's system prompt
   is empty; put the fixture in the environment config.
-- **Final-reply checks** read the episode's final reply and are skipped while
-  there is none (previews during the loop):
+  - With final-reply checks, the solution must end with an assistant reply.
+  - A `cannot` world needs `absent_values`, unless `fails_at.step` names the
+    refused or failed call.
+  - A `can` proof also fails when the solution makes tool-loading mistakes,
+    or makes a different number of calls than `best_path.tool_calls`.
+- **Final-reply checks** read the episode's final reply, with any reasoning
+  (`<think>...</think>`) removed. On a preview during the loop there is no
+  reply yet, so they are skipped and the preview is marked
+  `final_text_pending`. A pending preview never ends the episode or tells
+  the model the task is complete: the episode waits for the model's own
+  reply, so looking further before answering is never punished. At the end
+  of the episode a missing reply fails these checks, in SynthChat and in
+  env-GRPO alike.
   - `final_text_contains_any` / `final_text_not_contains_any` with `texts`.
     Wording is necessary, never enough: pair it with `final_text_grounded`
     and tool checks.
@@ -145,7 +157,10 @@ environment:
     percents, dates, times, quoted text, file names, URLs; choose with
     `kinds`) must appear in the system, user or tool messages the model was
     shown, or in `allowed`. Formats are normalised (`1,200`/`1200`,
-    `7:00`/`07:00`, `May 3`/`2026-05-03`), and a failure names the value.
+    `7:00`/`07:00`/`7 am`, ISO date-times like `2026-05-03T07:00:00Z`,
+    `May 3`/`2026-05-03`), and a failure names the value. Years are compared
+    when both sides give one. Numbered-list markers are ignored, and negative
+    numbers and numbers before a comma are checked.
     Declare worked-out values (a total, a date difference, a count) in
     `allowed`. Names in prose are left to a judge.
   - `tool_not_called`: a tool that must not be used.

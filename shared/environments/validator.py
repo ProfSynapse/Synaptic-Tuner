@@ -13,7 +13,7 @@ from .e2b_runtime import E2BEnvironmentRuntime
 from .fixture_parser import merge_environment_fixture, parse_environment_fixture
 from .local_runtime import LocalEnvironmentRuntime
 from .external_executor import ExternalToolExecutor, ExternalToolExecutorError, reject_executor_keys
-from .final_text import VALUE_KINDS, contains_any, ungrounded_values
+from .final_text import FINAL_TEXT_ASSERTION_TYPES, VALUE_KINDS, contains_any, ungrounded_values
 from .history import EnvironmentHistoryError
 from .tool_executor import execute_response_tool_calls
 from .tool_loading import ToolLoadingSession
@@ -331,16 +331,20 @@ class EnvironmentSession:
         stop_reason: Optional[str] = None,
         final_text: Optional[str] = None,
         transcript: Optional[Sequence[str]] = None,
+        final: bool = False,
     ) -> EnvironmentValidationResult:
         """Run final checks and return the aggregate environment result.
 
         ``final_text`` is the model's final reply and ``transcript`` every
         message text the episode showed before it (system, user, tool
-        results, history). ``final_text_*`` assertions need both; without a
-        final reply (a preview during the loop) they are skipped, not failed.
+        results, history). ``final_text_*`` assertions need both. On a
+        preview during the loop (``final`` false) without a reply they are
+        skipped and the result is marked ``final_text_pending``; at the end
+        of the episode (``final`` true) a missing reply fails them.
         """
         self._final_text = final_text
         self._transcript = list(transcript or [])
+        self._final = final
         assertions_run = 0
         snapshot: Dict[str, Any] = {}
         final_issues = [_normalize_final_issue(issue) for issue in self.issues]
@@ -388,7 +392,13 @@ class EnvironmentSession:
             hard_failure=hard_failure,
             recovered_after_error=_did_recover_after_error(self.steps, passed),
         )
+        pending = (
+            not final
+            and final_text is None
+            and any(isinstance(item, dict) and item.get("type") in FINAL_TEXT_ASSERTION_TYPES for item in self.assertions)
+        )
         return EnvironmentValidationResult(
+            final_text_pending=pending,
             passed=passed,
             issues=final_issues,
             executed_tools=list(self.executed_tools),
@@ -690,7 +700,6 @@ def _run_assertions(runtime: EnvironmentRuntime, assertions: List[Dict[str, Any]
     return issues
 
 
-FINAL_TEXT_ASSERTION_TYPES = frozenset({"final_text_contains_any", "final_text_not_contains_any", "final_text_grounded"})
 SESSION_ASSERTION_TYPES = frozenset({"tool_called", "tool_not_called", "group_loaded"}) | FINAL_TEXT_ASSERTION_TYPES
 
 
@@ -781,9 +790,11 @@ def _final_text_assertion(session: "EnvironmentSession", assertion: Dict[str, An
     (worked-out values the scenario declares, such as a total).
     """
     final_text = getattr(session, "_final_text", None)
-    if final_text is None:
-        return []
     code = f"assertion_{atype}"
+    if final_text is None:
+        if getattr(session, "_final", False):
+            return [EnvironmentIssue("error", "Assertion failed: the episode ended without a final reply", code=code, recoverable=False)]
+        return []
     if atype == "final_text_grounded":
         try:
             missing = ungrounded_values(

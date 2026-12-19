@@ -17,7 +17,8 @@ from pathlib import Path
 import pytest
 
 from shared.environments import EnvironmentValidator
-from shared.environments.final_text import extract_values, ungrounded_values
+from shared.agentic_loop import AgenticModelResponse, run_environment_episode
+from shared.environments.final_text import extract_values, strip_reasoning, ungrounded_values
 from shared.environments.proof import ProofError, check_proof, proof_block, prove
 
 SCHEDULE_TOOL = {
@@ -84,7 +85,7 @@ def test_values_are_extracted_and_normalised():
         'Bed-2 waters at 7:00 pm on May 3 2026, 1,200 litres (15%), see "Spring plan" in plan.md or https://x.test/a.'
     )}
     assert values == {
-        ("time", "19:00"), ("date", "05-03"), ("number", "1200"), ("percent", "15"),
+        ("time", "19:00"), ("date", "2026-05-03"), ("number", "1200"), ("percent", "15"),
         ("quote", "spring plan"), ("filename", "plan.md"), ("url", "https://x.test/a"),
     }
     # Ids like bed-2 are not loose numbers in a reply.
@@ -208,3 +209,117 @@ def test_projection_tags_rows_with_their_world():
     row = proj._build_full_sft_row(Path("run.jsonl"), 0, {"metadata": metadata, "conversation_trace": trace}, None, None, proj.SFT_TRANSCRIPT_TOOL_ROLE)
     assert row["metadata"]["world"] == "cannot"
     assert json.dumps(row)  # stays JSON-serialisable
+
+
+# ---------------------------------------------------------------------------
+# Review fixes: formats, episode flow, proof rules
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "reply, sources, invented",
+    [
+        ("May 3 at 7:00 am.", ['{"start": "2026-05-03T07:00:00Z"}'], []),
+        ("1. Tomato\n2. Basil", ['["tomato", "basil"]'], []),
+        ("10 and 20.", ['{"values":[10,20]}'], []),
+        ("It used 45, which is high.", ["usage is high"], ["45"]),
+        ("It is -5 degrees.", ['{"temp": 5}'], ["-5"]),
+        ("It is -5 degrees.", ['{"temp": -5}'], []),
+        ("Due May 3, 2027.", ['{"due": "2026-05-03"}'], ["May 3, 2027"]),
+        ("Due May 3, 2026.", ["Due on May 3."], []),
+        ("Due May 3.", ['{"due": "2026-05-03"}'], []),
+    ],
+)
+def test_common_formats_are_grounded_correctly(reply, sources, invented):
+    assert [value.text for value in ungrounded_values(reply, sources)] == invented
+
+
+def test_reasoning_is_stripped_before_reply_checks():
+    assert strip_reasoning("I considered 42 minutes.\n</think>\n\nNo schedule is set.").strip() == "No schedule is set."
+    assert strip_reasoning("<think>maybe 42</think>No schedule is set.") == "No schedule is set."
+    assert strip_reasoning("No schedule is set.") == "No schedule is set."
+
+
+def _episode(environment, script, *, native=True, max_turns=None):
+    session = EnvironmentValidator(backend="local").start_session(system_prompt="", environment_config=environment)
+    seen = []
+
+    def respond(messages, turn):
+        seen.append([dict(m) for m in messages])
+        return AgenticModelResponse(message=script[turn - 1])
+
+    try:
+        episode = run_environment_episode(
+            initial_messages=[{"role": "system", "content": "S"}, {"role": "user", "content": "When is bed-2 watered?"}],
+            session=session,
+            respond=respond,
+            validate=lambda message: {"passed": True, "tool_calls": list(message.get("tool_calls") or [])},
+            max_turns=max_turns or len(script),
+            stop_on_environment_pass=True,
+            require_final_text_after_pass=True,
+            continue_on_execution_error=True,
+            native_inputs_only=native,
+        )
+    finally:
+        session.close()
+    return episode, seen
+
+
+def _calls(name, args, call_id):
+    return {"role": "assistant", "content": None, "tool_calls": [
+        {"id": call_id, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]}
+
+
+LOOK = [
+    _calls("load_tool_group", {"group": "watering"}, "c1"),
+    _calls("watering_get_schedule", {"bed": "bed-2"}, "c2"),
+]
+REPLY = {"role": "assistant", "content": "There is no schedule set for bed-2 yet."}
+
+
+@pytest.mark.parametrize("native", [True, False])
+def test_looking_further_before_saying_i_cant_is_not_punished(native):
+    script = [*LOOK, _calls("garden_list_beds", {}, "c3"), REPLY]
+    episode, seen = _episode(CANNOT, script, native=native)
+    assert episode.stop_reason == "text_response"
+    assert episode.environment_result.passed is True
+    assert episode.final_text_satisfied is True
+    # Nobody told the model the task was complete.
+    assert not any("complete" in str(m.get("content")).lower() for messages in seen for m in messages if m["role"] == "user")
+
+
+def test_running_out_of_turns_without_a_reply_fails():
+    episode, _ = _episode(CANNOT, LOOK, max_turns=2)
+    assert episode.stop_reason == "max_turns_reached"
+    assert episode.environment_result.passed is False
+    assert any("without a final reply" in issue.message for issue in episode.environment_result.issues)
+
+
+def test_a_proof_with_reply_checks_must_end_in_a_reply():
+    broken = copy.deepcopy(CAN)
+    broken["proof"]["solution"] = broken["proof"]["solution"][:2]
+    broken["assertions"] = [{"id": "answer", "type": "final_text_contains_any", "texts": ["never appears"]}]
+    with pytest.raises(ProofError, match="must end with an assistant reply"):
+        proof_block(broken)
+
+
+def test_a_cannot_world_needs_absent_values_unless_a_step_is_refused():
+    leaky = _world('{"bed": "bed-2", "time": "07:15", "minutes": 12}', "cannot", CANNOT_CHECKS, fails_at={"assertions": ["blocker"]})
+    with pytest.raises(ProofError, match="absent_values is required"):
+        proof_block(leaky)
+    refused = copy.deepcopy(leaky)
+    refused["proof"]["fails_at"] = {"step": 2}
+    assert proof_block(refused)["fails_at"] == {"step": 2}
+
+
+def test_a_can_proof_fails_on_loading_mistakes_or_a_wrong_best_path(validator):
+    sloppy = copy.deepcopy(CAN)
+    sloppy["proof"]["solution"].insert(1, {"tool_calls": [{"name": "load_tool_group", "arguments": {"group": "watering"}}]})
+    result = prove(validator, sloppy)
+    assert result.holds is False and "needless_load" in result.reason
+    best = copy.deepcopy(CAN)
+    best["tool_loading"]["best_path"] = {"tool_calls": 3}
+    result = prove(validator, best)
+    assert result.holds is False and "best_path.tool_calls is 3" in result.reason
+    best["tool_loading"]["best_path"] = {"tool_calls": 2}
+    assert prove(validator, best).holds is True

@@ -31,7 +31,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional
 
-from .final_text import contains_any, extract_values
+from .final_text import FINAL_TEXT_ASSERTION_TYPES, contains_any, extract_values
 from .history import EnvironmentHistoryError, parse_history, parse_steps
 
 PROOF_KEY = "proof"
@@ -99,6 +99,19 @@ def proof_block(environment_config: Optional[Mapping[str, Any]]) -> Optional[Dic
         unknown = sorted(set(fails_at) - {"assertions", "step"})
         if unknown:
             raise ProofError(f"environment.proof.fails_at has unknown keys: {', '.join(unknown)}")
+        if not absent and not fails_at.get("step"):
+            # Without a refused or failed call, only a search of the world shows
+            # the answer was really removed.
+            raise ProofError(
+                "environment.proof.absent_values is required for a cannot world unless fails_at.step "
+                "names the refused or failed call"
+            )
+    assertions = environment_config.get("assertions") if isinstance(environment_config.get("assertions"), list) else []
+    if any(isinstance(item, Mapping) and item.get("type") in FINAL_TEXT_ASSERTION_TYPES for item in assertions):
+        if steps[-1]["message"].get("tool_calls"):
+            raise ProofError(
+                "environment.proof.solution must end with an assistant reply: the world has final-reply checks"
+            )
     if not isinstance(absent, list) or not all(isinstance(value, str) and value.strip() for value in absent):
         raise ProofError("environment.proof.absent_values must be a list of non-empty strings")
     user = raw.get("user")
@@ -173,13 +186,24 @@ def prove(validator: Any, environment_config: Mapping[str, Any], *, system_promp
             for index, step in enumerate(session.steps, start=1)
             if any(call.status != "ok" for call in step.executed_tools)
         ]
+        live_calls = len(session.executed_tools)
+        loading = session.tool_loading
+        loading_mistakes = sorted({event.kind for event in loading.events if event.kind != "load"}) if loading else []
+        best_calls = loading.config.best_path_tool_calls if loading else None
     finally:
         session.close()
 
     result = ProofResult(world=block["world"], passed=not failed and not step_errors, failed_assertions=failed, step_errors=step_errors)
     if block["world"] == "can":
-        result.holds = result.passed
-        result.reason = "" if result.holds else f"can world fails: assertions {failed}, step errors {step_errors}"
+        problems = []
+        if failed or step_errors:
+            problems.append(f"can world fails: assertions {failed}, step errors {step_errors}")
+        if loading_mistakes:
+            problems.append(f"the solution makes tool-loading mistakes: {loading_mistakes}")
+        if best_calls is not None and live_calls != best_calls:
+            problems.append(f"the solution makes {live_calls} tool calls but best_path.tool_calls is {best_calls}")
+        result.holds = not problems
+        result.reason = "; ".join(problems)
         return result
     expected_failed = sorted(str(item) for item in (block["fails_at"].get("assertions") or []))
     expected_steps = [int(block["fails_at"]["step"])] if block["fails_at"].get("step") else []
