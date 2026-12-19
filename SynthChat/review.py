@@ -186,6 +186,53 @@ def build_stage_judge_template_vars(
         ),
         "environment_result_json": json.dumps(safe_payload.get("environment_result") or {}, ensure_ascii=False, indent=2),
         "conversation_trace_json": json.dumps(safe_payload.get("conversation_trace") or [], ensure_ascii=False, indent=2),
+        "transcript": render_transcript(safe_payload.get("conversation_trace") or []),
+        "environment_issues_json": json.dumps(
+            (safe_payload.get("environment_result") or {}).get("issues") or [], ensure_ascii=False, indent=2
+        ),
         "hard_requirements_json": json.dumps(safe_payload.get("hard_requirements") or [], ensure_ascii=False, indent=2),
         "quality_rubric_json": json.dumps(safe_payload.get("quality_rubric") or [], ensure_ascii=False, indent=2),
     }
+
+
+def render_transcript(trace: Any) -> str:
+    """The conversation as a judge reads it: one block per message, in order.
+
+    Earlier turns, the request, the assistant's reasoning, its tool calls
+    (name and arguments), every tool result and the final reply, without the
+    per-step tool lists and bookkeeping that make ``conversation_trace_json``
+    long. Text is kept whole.
+    """
+    blocks = []
+    for entry in trace if isinstance(trace, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        role = str(entry.get("role") or "")
+        if role == "tool":
+            blocks.append(f"[tool result]\n{_text(entry.get('content'))}")
+            continue
+        if role != "assistant":
+            label = "earlier " + role if str(entry.get("kind") or "").startswith("history_") else role
+            blocks.append(f"[{label}]\n{_text(entry.get('content'))}")
+            continue
+        raw = entry.get("raw") if isinstance(entry.get("raw"), dict) else {"content": entry.get("content")}
+        prefix = "earlier assistant" if str(entry.get("kind") or "").startswith("history_") else "assistant"
+        reasoning = _text(raw.get("reasoning_content")).strip()
+        if reasoning:
+            blocks.append(f"[{prefix} thinking]\n{reasoning}")
+        for call in raw.get("tool_calls") or []:
+            function = call.get("function") if isinstance(call, dict) else None
+            if isinstance(function, dict):
+                blocks.append(f"[{prefix} calls] {function.get('name')} {_text(function.get('arguments'))}")
+        content = _text(raw.get("content")).strip()
+        if content:
+            blocks.append(f"[{prefix}]\n{content}")
+    return "\n\n".join(blocks)
+
+
+def _text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, ensure_ascii=False)
