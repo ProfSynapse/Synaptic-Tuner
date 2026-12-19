@@ -79,7 +79,7 @@ NATIVE_REPLIES = [
 ]
 
 
-def _generate(native_replies=NATIVE_REPLIES):
+def _generate(native_replies=NATIVE_REPLIES, teacher_guidance=None):
     with fake_openai_server([USER, *native_replies]) as (port, requests_seen, pending):
         generator = SynthChatGenerator(
             config_dir=ROOT / "SynthChat" / "config",
@@ -90,9 +90,12 @@ def _generate(native_replies=NATIVE_REPLIES):
             environment_validator=EnvironmentValidator(backend="local"),
             enable_stage_validation=False,
         )
+        scenario = ScenarioLoader(SCENARIOS).get_scenario(SCENARIO_KEY)
+        if teacher_guidance is not None:
+            scenario = {**scenario, "assistant_generation": {**scenario["assistant_generation"], "teacher_guidance": teacher_guidance}}
         result = generator.generate_single(
             scenario_key=SCENARIO_KEY,
-            scenario=ScenarioLoader(SCENARIOS).get_scenario(SCENARIO_KEY),
+            scenario=scenario,
             max_iterations=1,
             randomize_params=False,
         )
@@ -132,6 +135,23 @@ def test_native_teacher_sees_exactly_the_model_inputs_and_reasoning_is_kept():
     assert result.example["metadata"]["environment"]["native_teacher"] == {
         "steps": 3, "invalid_calls": 0, "truncated_replies": 0, "resend_reasoning": False,
     }
+
+
+def test_teacher_guidance_reaches_the_teacher_only():
+    guidance = "Lead with the result. No emoji."
+    result, requests_seen, pending = _generate(teacher_guidance=guidance)
+    assert pending == [] and result.success is True
+    plain, _, _ = _generate()
+    saved_system = result.example["conversations"][0]["content"]
+    assert saved_system == plain.example["conversations"][0]["content"]
+    for request in requests_seen[1:]:
+        assert request["body"]["messages"][0]["content"] == f"{saved_system}\n\n{guidance}"
+    assert guidance not in json.dumps(result.example["conversations"])
+    assert guidance not in json.dumps(result.example["conversation_trace"])
+    rows = proj._build_sft_turn_rows(Path("run.jsonl"), 0, _row(result))
+    assert rows and all(guidance not in json.dumps(row) for row in rows)
+    summary = result.example["metadata"]["environment"]["native_teacher"]
+    assert summary["teacher_guidance_sha256"] == hashlib.sha256(guidance.encode("utf-8")).hexdigest()
 
 
 def test_malformed_native_call_is_rejected_and_counted():

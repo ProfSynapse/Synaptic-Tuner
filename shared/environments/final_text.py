@@ -20,7 +20,9 @@ from typing import Iterable, List, Optional, Sequence, Set, Tuple
 
 VALUE_KINDS: Tuple[str, ...] = ("url", "filename", "quote", "date", "time", "percent", "number")
 # Session assertions that read the episode's final reply.
-FINAL_TEXT_ASSERTION_TYPES = frozenset({"final_text_contains_any", "final_text_not_contains_any", "final_text_grounded"})
+FINAL_TEXT_ASSERTION_TYPES = frozenset(
+    {"final_text_contains_any", "final_text_not_contains_any", "final_text_grounded", "final_text_flags"}
+)
 
 _MONTHS = {
     name: index
@@ -303,3 +305,51 @@ def strip_reasoning(text: str) -> str:
 def contains_any(reply: str, texts: Sequence[str]) -> bool:
     folded = " ".join((reply or "").split()).lower()
     return any(" ".join(str(text).split()).lower() in folded for text in texts)
+
+
+@dataclass(frozen=True)
+class ReplyFlag:
+    """A pattern reported when the final reply matches it; never a failure."""
+
+    id: str
+    pattern: "re.Pattern[str]"
+    # Only replies of at most this many characters are checked (a heading on a short reply).
+    max_chars: Optional[int] = None
+
+
+def parse_reply_flags(raw: object) -> List[ReplyFlag]:
+    """``flags``: a list of ``{id, pattern, ignore_case?, max_chars?}``; ``pattern`` is a Python regex."""
+    if not isinstance(raw, list) or not raw:
+        raise ValueError("flags must be a non-empty list of {id, pattern}")
+    flags: List[ReplyFlag] = []
+    for index, entry in enumerate(raw):
+        if not isinstance(entry, dict):
+            raise ValueError(f"flags[{index}] must be a mapping")
+        unknown = sorted(set(entry) - {"id", "pattern", "ignore_case", "max_chars"})
+        if unknown:
+            raise ValueError(f"flags[{index}] has unknown keys: {', '.join(unknown)}")
+        flag_id, pattern = entry.get("id"), entry.get("pattern")
+        if not isinstance(flag_id, str) or not flag_id.strip() or not isinstance(pattern, str) or not pattern:
+            raise ValueError(f"flags[{index}] needs an id and a pattern")
+        max_chars = entry.get("max_chars")
+        if max_chars is not None and (not isinstance(max_chars, int) or isinstance(max_chars, bool) or max_chars < 1):
+            raise ValueError(f"flags[{index}].max_chars must be a positive integer")
+        try:
+            compiled = re.compile(pattern, re.IGNORECASE if entry.get("ignore_case") else 0)
+        except re.error as exc:
+            raise ValueError(f"flags[{index}].pattern is not a valid regex: {exc}") from None
+        flags.append(ReplyFlag(flag_id.strip(), compiled, max_chars))
+    return flags
+
+
+def reply_flags(reply: str, flags: Sequence[ReplyFlag]) -> List[Tuple[str, str]]:
+    """``(flag id, first matching text)`` for each flag the reply matches."""
+    found: List[Tuple[str, str]] = []
+    for flag in flags:
+        if flag.max_chars is not None and len(reply or "") > flag.max_chars:
+            continue
+        match = flag.pattern.search(reply or "")
+        if match is not None:
+            found.append((flag.id, match.group(0)))
+    return found
+

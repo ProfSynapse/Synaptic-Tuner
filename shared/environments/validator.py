@@ -13,7 +13,7 @@ from .e2b_runtime import E2BEnvironmentRuntime
 from .fixture_parser import merge_environment_fixture, parse_environment_fixture
 from .local_runtime import LocalEnvironmentRuntime
 from .external_executor import ExternalToolExecutor, ExternalToolExecutorError, reject_executor_keys
-from .final_text import FINAL_TEXT_ASSERTION_TYPES, VALUE_KINDS, contains_any, ungrounded_values
+from .final_text import FINAL_TEXT_ASSERTION_TYPES, VALUE_KINDS, contains_any, parse_reply_flags, reply_flags, ungrounded_values
 from .history import EnvironmentHistoryError
 from .tool_executor import execute_response_tool_calls
 from .tool_loading import ToolLoadingSession
@@ -870,6 +870,10 @@ def _final_text_assertion(session: "EnvironmentSession", assertion: Dict[str, An
     Ungrounded quoted text is flagged for a judge as a warning
     (``final_text_unmatched_quote``) instead: a model may rightly quote a label
     it proposes. The model's own tool-call arguments ground quotes.
+    ``final_text_flags``: ``flags`` (``{id, pattern, ignore_case?,
+    max_chars?}``) the reply is checked against for review, such as emoji or
+    stock openers. Each match is a ``final_text_flag`` warning naming the flag
+    and the matched text; it never fails the episode.
     """
     final_text = getattr(session, "_final_text", None)
     code = f"assertion_{atype}"
@@ -899,6 +903,15 @@ def _final_text_assertion(session: "EnvironmentSession", assertion: Dict[str, An
             listed = ", ".join(value.text for value in quotes)
             issues.append(EnvironmentIssue("warning", f"For review: the final reply quotes text not found in the episode: {listed}", code="final_text_unmatched_quote", recoverable=False))
         return issues
+    if atype == "final_text_flags":
+        try:
+            flags = parse_reply_flags(assertion.get("flags"))
+        except ValueError as exc:
+            return [EnvironmentIssue("error", f"Assertion final_text_flags is malformed: {exc}", code=code, recoverable=False)]
+        return [
+            EnvironmentIssue("warning", f"Flagged for review: {flag_id}: {text!r}", code="final_text_flag", recoverable=False)
+            for flag_id, text in reply_flags(final_text, flags)
+        ]
     texts = assertion.get("texts")
     if not isinstance(texts, list) or not texts:
         return [EnvironmentIssue("warning", f"Assertion {atype} missing 'texts'")]
