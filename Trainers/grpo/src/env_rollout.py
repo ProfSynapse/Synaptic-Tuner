@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 from shared.environments import EnvironmentValidator
 from shared.environments.external_executor import ExternalToolExecutor, ExternalToolExecutorConfig
 from shared.environments.tool_executor import format_tool_results_message
-from shared.environments.tool_loading import event_counts
+from shared.environments.tool_loading import ToolLoadingConfig, event_counts
 from shared.validation.parsing.response_parser import parse_response
 
 
@@ -268,6 +268,26 @@ def _resolve_faithful_mode(
     return True
 
 
+def _refuse_tool_list_delivery(environment_config: Any, scenario: str) -> None:
+    """env-GRPO cannot train tool_loading ``delivery: tool_list`` episodes yet.
+
+    In that delivery the request's tool list grows after a load, and chat
+    templates render the tool list at the top of the prompt, so the prompt
+    after a load does not extend the previous one. A faithful rollout would
+    need one sequence per segment sharing the episode's reward, which the
+    single-row-per-episode rollout here cannot express. See
+    docs/plans/tool-list-delivery-grpo-design.md.
+    """
+    config = ToolLoadingConfig.from_environment_config(environment_config if isinstance(environment_config, Mapping) else None)
+    if config is not None and config.tool_list_delivery:
+        raise ValueError(
+            f"env-GRPO does not support tool_loading delivery 'tool_list' yet (scenario {scenario!r}): "
+            "the tool list changes after a load, so prompts do not extend across turns. Generate SFT "
+            "data with it, or use delivery 'tool_result' or 'message' for env-GRPO. "
+            "See docs/plans/tool-list-delivery-grpo-design.md."
+        )
+
+
 def build_rollout_func(
     *,
     registry: Dict[str, EpisodeSpec],
@@ -284,6 +304,8 @@ def build_rollout_func(
     ``chat_template_kwargs`` (e.g. ``{"enable_thinking": False}``) is passed to
     every chat-template render the rollout performs.
     """
+    for spec in registry.values():
+        _refuse_tool_list_delivery(getattr(spec, "environment_config", None), str(getattr(spec, "scenario", "")))
     generate_rollout_completions = None
     if use_vllm:
         openenv_module = _import_openenv_helpers()
@@ -368,6 +390,7 @@ def _run_single_episode(
     chat_template_kwargs: Optional[Mapping[str, Any]] = None,
     external_executor: Optional[ExternalToolExecutor] = None,
 ) -> EpisodeRolloutResult:
+    _refuse_tool_list_delivery(spec.environment_config, spec.scenario)
     tokenizer = trainer.processing_class
     template_kwargs = dict(chat_template_kwargs or {})
     stop_token_ids = _stop_token_ids(trainer, tokenizer)

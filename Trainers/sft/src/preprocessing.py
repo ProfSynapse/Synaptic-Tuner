@@ -83,6 +83,9 @@ def normalize_sft_example(example: dict[str, Any]) -> dict[str, Any]:
         "messages": messages,
         "example_format": example_format,
     }
+    if example.get("tools") not in (None, "", []):
+        # Native tool rows keep the tool list in force for their target turn.
+        normalized["tools"] = example["tools"]
     if is_authoritative_preassigned_sft_record(example):
         normalized.update(
             {
@@ -125,6 +128,8 @@ def materialize_sft_features(
     record = example
     if "messages" in example and not is_authoritative_preassigned_sft_record(example):
         record = {"messages": example["messages"]}
+        if example.get("tools") not in (None, "", []):
+            record["tools"] = example["tools"]
     return _materialize_sft_example(
         tokenizer=tokenizer,
         record=record,

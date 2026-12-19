@@ -8,7 +8,7 @@ model:
 runtime:
   provider: modal
   lock_path: tuner/execution/providers/modal/modal-runtime-v1.lock.json
-  expected_lock_sha256: 64f9ca368de9478e7b6b8024641a328fd99910942f16aae059a742fc2c6db761
+  expected_lock_sha256: 1782b6ddb093c4af0bf83da6f43a897f2c874de2f00a10a9bda6b80ab9727db2
 input:
   jsonl_path: /replace/with/private/prepared-dataset.jsonl
   mode: text

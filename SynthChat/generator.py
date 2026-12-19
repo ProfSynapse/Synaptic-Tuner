@@ -729,7 +729,17 @@ class SynthChatGenerator:
         # template variable for the system prompt. Malformed config raises
         # ToolLoadingConfigError naming the bad key.
         tool_loading_config = ToolLoadingConfig.from_environment_config(resolved_environment_config)
-        tool_catalogue = tool_loading_config.render_catalogue() if tool_loading_config is not None else None
+        tool_catalogue = None
+        if tool_loading_config is not None and tool_loading_config.tool_list_delivery:
+            # delivery: tool_list carries the catalogue in the loader's
+            # description inside the request's tool list, never in a prompt.
+            if resolve_tool_call_format(scenario, self._tool_call_formats).get("wrapper_name"):
+                raise ValueError(
+                    f"[{scenario_key}] tool_loading delivery 'tool_list' needs a native tool_call_format "
+                    "(no wrapper), for example tool_call_format: openai_native"
+                )
+        elif tool_loading_config is not None:
+            tool_catalogue = tool_loading_config.render_catalogue()
         if tool_catalogue is not None:
             template_vars["tool_catalogue"] = tool_catalogue
 
@@ -919,6 +929,14 @@ class SynthChatGenerator:
                     )
                 if "tool_loading_catalogue" not in stage_failures:
                     stage_failures.append("tool_loading_catalogue")
+        elif tool_loading_config is not None and tool_loading_config.tool_list_delivery:
+            system_text = next(
+                (str(msg.get("content") or "") for msg in example["conversations"] if msg.get("role") == "system"),
+                "",
+            )
+            if "{tool_catalogue}" in system_text and "tool_loading_catalogue" not in stage_failures:
+                # tool_list delivery keeps the catalogue out of the system prompt.
+                stage_failures.append("tool_loading_catalogue")
 
         # Stage 2: User request
         # Check for user_system (persona) to guide user generation
@@ -1649,8 +1667,13 @@ class SynthChatGenerator:
         randomize_params: bool,
         trace_label: Optional[str] = None,
         callable_tools: Optional[List[str]] = None,
+        tool_specs: Optional[List[Dict[str, Any]]] = None,
     ) -> str:
-        """Generate assistant output, optionally with structured tool schema."""
+        """Generate assistant output, optionally with structured tool schema.
+
+        ``tool_specs`` (tool_list delivery) are the schemas of the tools in the
+        request at this turn; they are shown to the generating model only.
+        """
         generation_cfg = scenario.get("assistant_generation")
         if not isinstance(generation_cfg, dict):
             generation_cfg = {}
@@ -1669,6 +1692,11 @@ class SynthChatGenerator:
                 base_prompt=prompt,
                 allowed_tools=contract["allowed_tools"],
             )
+            if tool_specs:
+                prompt = (
+                    f"{prompt}\n\nTools in this request (JSON schemas). Call only these, with arguments "
+                    "that match their schemas:\n" + "\n".join(json.dumps(spec) for spec in tool_specs)
+                )
             payload = self._call_llm_structured(
                 prompt=prompt,
                 schema=contract["schema"],
@@ -1996,6 +2024,10 @@ class SynthChatGenerator:
                 content_str = json.dumps(content)
             else:
                 content_str = str(content or "")
+            tool_calls = message.get("tool_calls")
+            if tool_calls:
+                # Native assistant turns (tool_list delivery).
+                content_str = "\n".join(part for part in (content_str, f"TOOL CALLS: {json.dumps(tool_calls)}") if part.strip())
             if not content_str.strip():
                 continue
             parts.append(f"{role.upper()}:\n{content_str}")

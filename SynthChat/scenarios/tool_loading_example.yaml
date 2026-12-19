@@ -131,3 +131,39 @@ scenarios:
       assistant: |
         Continue the task. Call only tools you can call now; load a tool group
         first when the task needs one of its tools.
+
+  # Same task with delivery: tool_list. The request carries a real tool list:
+  # garden_list_beds and the loader at first (the loader's description is the
+  # catalogue), then the watering tools from the step after the load. Results
+  # are tool-role messages; the system prompt holds no catalogue or schemas.
+  tool_loading_garden_watering_tool_list:
+    type: tool
+    environment_mode: provided
+    tool_call_format: openai_native
+    assistant_generation:
+      schema: use_tools_response
+    environment:
+      loop: *garden_loop
+      tool_loading:
+        <<: *garden_tool_loading
+        expected_groups: [watering]
+        presentation:
+          delivery: tool_list
+      assertions:
+        - {type: group_loaded, group: watering}
+        - type: tool_called
+          tool: watering_set_schedule
+          arguments: {bed: bed-2, time: "07:00", minutes: 10}
+    prompts:
+      assistant_system: |
+        You help a home gardener look after their garden. Use tools when you
+        need information or need to change something, and answer in plain
+        text otherwise.
+      user: |
+        OUTPUT ONLY the user request text.
+
+        Write a short, natural request from a gardener asking for bed-2 to be
+        watered every morning at 07:00 for 10 minutes.
+      assistant: |
+        Continue the task. Call only tools in this request's tool list; load a
+        tool group first when the task needs one of its tools.

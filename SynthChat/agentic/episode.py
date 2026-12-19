@@ -151,6 +151,7 @@ def synthchat_loop_response(
     generate_assistant_response: Callable,
     parse_response: Callable,
     callable_tools: Optional[List[str]] = None,
+    tool_specs: Optional[List[Dict[str, Any]]] = None,
 ) -> Any:
     """Generate one assistant turn for a shared agentic episode.
 
@@ -162,7 +163,9 @@ def synthchat_loop_response(
         assistant_context = f"{assistant_context}\n\nYour prior thinking:\n{thinking_content}"
 
     trace_label = f"{scenario_key}:assistant_turn_{turn_index}"
-    extra = {} if callable_tools is None else {"callable_tools": list(callable_tools)}
+    extra: Dict[str, Any] = {} if callable_tools is None else {"callable_tools": list(callable_tools)}
+    if tool_specs is not None:
+        extra["tool_specs"] = list(tool_specs)
     assistant_content = generate_assistant_response(
         scenario=scenario,
         system_context=system_context,
@@ -261,6 +264,12 @@ def generate_agentic_episode(
         tool_loading = getattr(session, "tool_loading", None)
         return None if tool_loading is None else tool_loading.callable_tools()
 
+    def tool_specs_now() -> Optional[List[Dict[str, Any]]]:
+        # delivery: tool_list puts no schemas in messages, so the generating
+        # model gets the request's current tool list in its own prompt.
+        tool_loading = getattr(session, "tool_loading", None)
+        return None if tool_loading is None else tool_loading.tool_list()
+
     def teacher_respond(messages, turn_index):
         return synthchat_loop_response(
             scenario=scenario,
@@ -275,6 +284,7 @@ def generate_agentic_episode(
             generate_assistant_response=generate_assistant_response,
             parse_response=parse_response,
             callable_tools=callable_tools_now(),
+            tool_specs=tool_specs_now(),
         )
 
     respond = teacher_respond

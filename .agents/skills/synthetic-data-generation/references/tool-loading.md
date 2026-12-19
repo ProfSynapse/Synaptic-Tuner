@@ -42,8 +42,11 @@ environment:
 ```
 
 Rules checked when the session starts (the error names the bad key): every tool
-named in `starting_tools` or a group has a schema in `tools`; a tool belongs to
-one place only; `parameters` are valid JSON Schema objects; group descriptions
+named in `starting_tools` or a group has a schema in `tools`; a starting tool
+is not also in a group (a tool may belong to several groups, for example a page
+reader that a web group and a documents group both load; loading the second
+group adds no duplicate, and a not-loaded answer names the first group that
+lists it); `parameters` are valid JSON Schema objects; group descriptions
 are one line; `expected_groups` name real groups; no unknown keys. Keys that
 look like command execution (`*executor*`, `*command*`, `argv`) are rejected:
 an external tool executor can only be enabled by the person running the job.
@@ -113,6 +116,7 @@ presentation:
   delivery: tool_result        # tool_result: schemas inside the loader's result
                                # message: short loader result, schemas in one
                                #          extra user message right after the tool results
+                               # tool_list: real tool list in the request (section below)
   schema_style: openai         # openai: {"type":"function","function":{...}}; plain: {name, description, parameters}
   json_layout: lines           # lines (one JSON object per line), array, indented
   catalogue_template: "..."    # {starting_tools} {groups} {groups_csv} {loader_name} {group_argument} {loader_args_example}
@@ -126,6 +130,65 @@ presentation:
 
 Placeholders are replaced literally, so JSON braces in templates are safe.
 Defaults live in `shared/environments/tool_loading.py`.
+
+## Delivery `tool_list`: loaded tools join the request's tool list
+
+```yaml
+tool_call_format: openai_native          # required: native tool calls, no wrapper
+environment:
+  tool_loading:
+    loader: {name: load_tools, group_argument: group, description: Load a group of tools by name.}
+    ...
+    presentation:
+      delivery: tool_list
+      # loader_description_template: "{intro}\n{groups}"   (default)
+      # messages: {tool_list_next: ..., tool_list_not_loaded: ..., tool_list_loaded_this_turn: ...,
+      #            tool_list_unknown_group: ..., tool_list_wrong_arguments: ...}
+```
+
+- The model request carries a real `tools` list (OpenAI function schemas). At
+  the start: the starting tools, then the loader. From the step after a load,
+  the group's tools are appended in load order; tools already listed keep
+  their place.
+- No catalogue and no schemas in the system prompt or in messages. The
+  catalogue is the loader's description: `loader.description`, then one line
+  per group (`- <group>: <description>`). The loader's argument is a string
+  with an `enum` of the group names and `additionalProperties: false`.
+  `allow_multiple` must be false. Do not put `{tool_catalogue}` in the system
+  prompt (the example fails with `tool_loading_catalogue` if you do).
+- Assistant turns stay native `tool_calls`; every result is a `tool` message
+  with its `tool_call_id`, rendered by the model's own chat template. Answers
+  are compact JSON:
+  - load: `{"outcome":"completed","result":{"group":"web","tools":["web_fetch","page_read_saved"],"next":"Call these tools from your next step."}}`,
+    with `"alreadyLoaded":true` added in `result` for a repeated load;
+  - call before load: `{"outcome":"unavailable","error":"tool_not_loaded","group":"web","instruction":"This tool is not loaded. Call load_tools with {\"group\":\"web\"}, then call this tool again."}`;
+  - unknown name: `{"outcome":"unavailable","error":"unknown_tool"}`;
+  - unknown group: `{"outcome":"unavailable","error":"unknown_group","instruction":"..."}`;
+  - wrong arguments: `{"outcome":"failed","error":"invalid_arguments","instruction":"..."}`;
+  - other failures (for example an external command's error reply):
+    `{"outcome":"failed","error":"tool_error","message":"..."}`;
+  - successful calls: the tool's output as is.
+  The strings are the `tool_list_*` message templates (same placeholder rules;
+  `{loader_args}` is compact JSON here).
+- Nothing goes in user messages. The final-text request after the
+  environment passes is shown to the generating model only, not recorded.
+- Each assistant trace entry records `tools`: the list in force at that turn.
+  The generating model sees those schemas in its own prompt.
+- Projection: `--sft-projection per_turn` gives each row a `tools` column
+  (JSON text) with exactly the list in force at its target turn, and native
+  messages (`tool_calls`, `tool` messages with `tool_call_id`) whatever
+  `--sft-transcript` says. `--sft-projection full` drops episodes whose list
+  changed (`sft_tool_list_episodes_dropped` in the summary). Mistaken turns
+  are skipped as targets as in the other deliveries.
+- SFT training renders rows with a `tools` column natively: the list goes to
+  the chat template as `tools=`, tool calls and tool results stay structured
+  (arguments become objects), and only the last assistant turn is trained.
+- env-GRPO refuses `tool_list` episodes for now: the tool list sits at the top
+  of the prompt, so a load breaks the append-only rollout. See
+  [tool-list-delivery-grpo-design.md](../../../docs/plans/tool-list-delivery-grpo-design.md).
+  Use `tool_result` or `message` delivery for env-GRPO.
+
+Example: `tool_loading_garden_watering_tool_list` in the example scenario file.
 
 ## Checking calls with an application's own rules (operator opt-in)
 
