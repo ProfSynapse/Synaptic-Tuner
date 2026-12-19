@@ -37,6 +37,8 @@ class ExecutedToolCall:
     output: Optional[str] = None
     error: Optional[str] = None
     recoverable: Optional[bool] = None
+    # Exact tool-role message content for tool_list delivery; ``None`` otherwise.
+    model_content: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         payload = {
@@ -48,6 +50,8 @@ class ExecutedToolCall:
         }
         if self.recoverable is not None:
             payload["recoverable"] = self.recoverable
+        if self.model_content is not None:
+            payload["model_content"] = self.model_content
         return payload
 
 

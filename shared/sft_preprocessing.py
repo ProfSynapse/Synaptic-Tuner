@@ -353,6 +353,60 @@ def sanitize_messages_for_chat_template(messages: list[dict[str, Any]]) -> list[
     return sanitized
 
 
+def record_tools(record: dict[str, Any]) -> list[dict[str, Any]] | None:
+    """The row's ``tools`` column (JSON text or a list of tool schemas), or ``None``.
+
+    Rows with tools are rendered natively: the list goes to the chat template
+    as ``tools=`` and tool calls / tool results stay structured messages.
+    """
+    tools = record.get("tools")
+    if tools is None or tools == "" or tools == []:
+        return None
+    if isinstance(tools, str):
+        try:
+            tools = json.loads(tools)
+        except json.JSONDecodeError:
+            raise ValueError("SFT row 'tools' must be a JSON array of tool schemas") from None
+    if not isinstance(tools, list) or not all(isinstance(tool, dict) for tool in tools):
+        raise ValueError("SFT row 'tools' must be a list of tool schemas")
+    return tools
+
+
+def native_tool_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Messages for native tool rendering by the model's own chat template.
+
+    Keys whose value is ``None`` are dropped (Arrow pads missing keys with
+    nulls), ``None`` content becomes ``""``, and JSON-string tool-call
+    arguments become objects, which chat templates iterate.
+    """
+    native: list[dict[str, Any]] = []
+    for message in messages:
+        normalized = {key: value for key, value in dict(message).items() if value is not None}
+        if not isinstance(normalized.get("content"), str):
+            content = normalized.get("content")
+            normalized["content"] = "" if content is None else json.dumps(content, ensure_ascii=False)
+        calls = []
+        for call in normalized.get("tool_calls") or []:
+            call = {key: value for key, value in dict(call).items() if value is not None}
+            function = {key: value for key, value in dict(call.get("function") or {}).items() if value is not None}
+            arguments = function.get("arguments")
+            if isinstance(arguments, str):
+                try:
+                    parsed = json.loads(arguments)
+                except json.JSONDecodeError:
+                    parsed = None
+                if isinstance(parsed, dict):
+                    function["arguments"] = parsed
+            call["function"] = function
+            calls.append(call)
+        if calls:
+            normalized["tool_calls"] = calls
+        else:
+            normalized.pop("tool_calls", None)
+        native.append(normalized)
+    return native
+
+
 def normalize_sft_messages(record: dict[str, Any]) -> tuple[list[dict[str, Any]], ExampleFormat]:
     """Convert repo-supported raw example shapes into canonical conversational messages."""
     if record.get("messages"):
@@ -569,7 +623,15 @@ def materialize_sft_example(
         )
 
     messages, example_format = normalize_sft_messages(record)
-    messages = sanitize_messages_for_chat_template(messages)
+    tools = record_tools(record)
+    if tools is None:
+        messages = sanitize_messages_for_chat_template(messages)
+        tool_kwargs: dict[str, Any] = {}
+    else:
+        # Native tool rows: the chat template renders the tool list, tool
+        # calls and tool results itself, exactly as at inference time.
+        messages = native_tool_messages(messages)
+        tool_kwargs = {"tools": tools}
 
     if not messages:
         raise ValueError("Cannot materialize empty SFT conversation.")
@@ -599,6 +661,7 @@ def materialize_sft_example(
             tokenize=False,
             add_generation_prompt=True,
             **template_kwargs,
+            **tool_kwargs,
         )
         prompt_ids = _encoder.encode(prompt_str, add_special_tokens=False)
 
@@ -655,6 +718,7 @@ def materialize_sft_example(
         tokenize=False,
         add_generation_prompt=False,
         **template_kwargs,
+        **tool_kwargs,
     )
     full_tokens = _encoder.encode(full_str, add_special_tokens=False)
     truncation_applied = len(full_tokens) > max_seq_length
@@ -674,6 +738,7 @@ def materialize_sft_example(
             tokenize=False,
             add_generation_prompt=True,
             **template_kwargs,
+            **tool_kwargs,
         )
         prompt_tokens = _encoder.encode(prompt_str, add_special_tokens=False)
         prompt_token_count = len(prompt_tokens)

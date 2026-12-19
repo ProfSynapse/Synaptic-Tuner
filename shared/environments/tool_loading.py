@@ -57,6 +57,11 @@ WARNING_KINDS = frozenset({EVENT_WRONG_GROUP, EVENT_NEEDLESS_LOAD})
 
 DELIVERY_TOOL_RESULT = "tool_result"
 DELIVERY_MESSAGE = "message"
+# The request carries a real tool list: starting tools plus the loader (whose
+# description is the catalogue), with each loaded group's tools appended from
+# the next step. Results are compact JSON in tool-role messages.
+DELIVERY_TOOL_LIST = "tool_list"
+DELIVERIES = (DELIVERY_TOOL_RESULT, DELIVERY_MESSAGE, DELIVERY_TOOL_LIST)
 
 DEFAULT_SIMULATED_OUTPUT = "simulated"
 
@@ -99,7 +104,13 @@ DEFAULT_MESSAGES: Dict[str, str] = {
         'Arguments for "{tool}" do not match its schema: {problems}. Fix the arguments and call "{tool}" again.'
     ),
     "already_loaded": 'Tool group "{group}" is already loaded. Its tools can be called now.',
+    # delivery: tool_list. Each text is one string field of a compact JSON
+    # answer; {loader_args} is compact JSON there, e.g. {"group":"web"}.
+    "tool_list_next": "Call these tools from your next step.",
+    "tool_list_not_loaded": "This tool is not loaded. Call {loader_name} with {loader_args}, then call this tool again.",
+    "tool_list_loaded_this_turn": "This tool's group was loaded in this step. Call this tool again from your next step.",
 }
+DEFAULT_LOADER_DESCRIPTION_TEMPLATE = "{intro}\n{groups}"
 
 _SCHEMA_STYLES = {"openai", "plain"}
 _JSON_LAYOUTS = {"lines", "array", "indented"}
@@ -125,6 +136,7 @@ _PRESENTATION_KEYS = {
     "loaded_template",
     "loaded_ack_template",
     "loaded_message_template",
+    "loader_description_template",
     "messages",
 }
 _EXECUTOR_KEY_MARKERS = ("executor", "command", "argv")
@@ -189,6 +201,9 @@ class Presentation:
     loaded_template: str = DEFAULT_LOADED_TEMPLATE
     loaded_ack_template: str = DEFAULT_LOADED_ACK_TEMPLATE
     loaded_message_template: str = DEFAULT_LOADED_MESSAGE_TEMPLATE
+    # delivery: tool_list. The loader's description: {intro} is
+    # loader.description, {groups} one group_line_template line per group.
+    loader_description_template: str = DEFAULT_LOADER_DESCRIPTION_TEMPLATE
     messages: Mapping[str, str] = field(default_factory=lambda: dict(DEFAULT_MESSAGES))
 
 
@@ -235,14 +250,12 @@ class ToolLoadingConfig:
         starting = _string_list(raw.get("starting_tools", []), "tool_loading.starting_tools")
         groups = _parse_groups(raw.get("groups"))
 
+        # A tool may belong to several groups (for example a page reader that
+        # both a web group and a documents group load); owner is the first.
         owner: Dict[str, str] = {}
         for group in groups.values():
             for tool in group.tools:
-                if tool in owner:
-                    raise ToolLoadingConfigError(
-                        f"tool '{tool}' is listed in both group '{owner[tool]}' and group '{group.name}'"
-                    )
-                owner[tool] = group.name
+                owner.setdefault(tool, group.name)
         for tool in starting:
             if tool in owner:
                 raise ToolLoadingConfigError(
@@ -263,6 +276,10 @@ class ToolLoadingConfig:
                     raise ToolLoadingConfigError(f"tool_loading.expected_groups names unknown group '{name}'")
 
         presentation = _parse_presentation(raw.get("presentation"))
+        if presentation.delivery == DELIVERY_TOOL_LIST and loader.allow_multiple:
+            raise ToolLoadingConfigError(
+                "tool_loading.loader.allow_multiple must be false: tool_list delivery loads one group per call"
+            )
         return cls(
             loader=loader,
             starting_tools=tuple(starting),
@@ -275,10 +292,46 @@ class ToolLoadingConfig:
     # -- lookups ----------------------------------------------------------
 
     def group_of(self, tool_name: str) -> Optional[str]:
+        """The first group (in config order) that lists the tool."""
         for group in self.groups.values():
             if tool_name in group.tools:
                 return group.name
         return None
+
+    def groups_containing(self, tool_name: str) -> List[str]:
+        return [group.name for group in self.groups.values() if tool_name in group.tools]
+
+    @property
+    def tool_list_delivery(self) -> bool:
+        return self.presentation.delivery == DELIVERY_TOOL_LIST
+
+    def tool_list_loader(self) -> ToolSpec:
+        """The loader as listed in a tool_list request: catalogue description, enum argument."""
+        lines = [
+            _fill(self.presentation.group_line_template, {"group": group.name, "description": group.description})
+            for group in self.groups.values()
+        ]
+        description = _fill(
+            self.presentation.loader_description_template,
+            {"intro": self.loader.description, "groups": "\n".join(lines)},
+        )
+        properties: Dict[str, Any] = {self.loader.group_argument: {"type": "string", "enum": list(self.groups)}}
+        properties.update(json.loads(json.dumps(dict(self.loader.extra_parameters))))
+        parameters = {
+            "type": "object",
+            "properties": properties,
+            "required": [self.loader.group_argument],
+            "additionalProperties": False,
+        }
+        return ToolSpec(name=self.loader.name, description=description, parameters=parameters)
+
+    def tool_list_specs(self, names: Sequence[str]) -> List[Dict[str, Any]]:
+        """OpenAI function schemas for a tool_list request, in the given order."""
+        specs = [self.tool_list_loader() if name == self.loader.name else self.tools[name] for name in names]
+        return [_tool_payload(spec, "openai") for spec in specs]
+
+    def compact_loader_args(self, group: str) -> str:
+        return json.dumps({self.loader.group_argument: group}, ensure_ascii=False, separators=(",", ":"))
 
     def loader_tool(self) -> ToolSpec:
         return ToolSpec(
@@ -419,7 +472,20 @@ class ToolLoadingSession:
         names = [self.config.loader.name, *self.config.starting_tools]
         for group in self.loaded:
             names.extend(self.config.groups[group].tools)
-        return names
+        return list(dict.fromkeys(names))
+
+    def tool_list(self) -> Optional[List[Dict[str, Any]]]:
+        """The request's tool list (tool_list delivery), else ``None``.
+
+        Starting tools, then the loader, then each loaded group's tools in load
+        order. A tool already listed keeps its place; nothing is duplicated.
+        """
+        if not self.config.tool_list_delivery:
+            return None
+        names = [*self.config.starting_tools, self.config.loader.name]
+        for group in self.loaded:
+            names.extend(self.config.groups[group].tools)
+        return self.config.tool_list_specs(list(dict.fromkeys(names)))
 
     def signature(self) -> str:
         return json.dumps(sorted(self.loaded))
@@ -444,26 +510,36 @@ class ToolLoadingSession:
             return self._handle_loader(name, args)
 
         spec = self.config.tools.get(name)
-        group = self.config.group_of(name)
-        if spec is None or (group is None and name not in self.config.starting_tools):
+        groups = self.config.groups_containing(name)
+        if spec is None or (not groups and name not in self.config.starting_tools):
             message = self.config.message(
                 "unknown_tool",
                 {"tool": name, "callable_tools": ", ".join(self.callable_tools())},
             )
             return self._blocked(name, args, EVENT_UNKNOWN_TOOL, message, group=None, status="blocked")
 
-        if group is not None and group not in self.loaded:
-            key = "loaded_this_turn" if group in self.pending else "call_before_load"
+        loaded_groups = [group for group in groups if group in self.loaded]
+        if groups and not loaded_groups:
+            pending_groups = [group for group in groups if group in self.pending]
+            group = pending_groups[0] if pending_groups else groups[0]
+            key = "loaded_this_turn" if pending_groups else "call_before_load"
             message = self.config.message(
                 key,
                 {"tool": name, "group": group, "loader_args": self.config.loader_args_example(group)},
             )
-            return self._blocked(name, args, EVENT_CALL_BEFORE_LOAD, message, group=group, status="blocked")
+            return self._blocked(
+                name, args, EVENT_CALL_BEFORE_LOAD, message, group=group, status="blocked",
+                loaded_this_turn=bool(pending_groups),
+            )
+        group = loaded_groups[0] if loaded_groups else None
 
         problems = _schema_problems(spec.parameters, args)
         if problems:
             message = self.config.message("wrong_arguments", {"tool": name, "problems": problems})
-            return self._blocked(name, args, EVENT_WRONG_ARGUMENTS, message, group=group, status="error")
+            return self._blocked(
+                name, args, EVENT_WRONG_ARGUMENTS, message, group=group, status="error",
+                problem_list=_problem_list(spec.parameters, args),
+            )
 
         if self.executor is not None and self.executor.handles(name):
             return self._run_external(name, args, group)
@@ -490,10 +566,36 @@ class ToolLoadingSession:
         else:
             issue = EnvironmentIssue("error", reply.error, code=ISSUE_CODE_PREFIX + "tool_error", recoverable=True)
         record = ExecutedToolCall(name=name, arguments=args, status="error", error=reply.error, recoverable=True)
+        if self.config.tool_list_delivery:
+            if reply.classification == EVENT_WRONG_ARGUMENTS:
+                # The command refused the arguments without naming problems
+                # (for example a limit the sent schema does not state).
+                record.model_content = _compact({"outcome": "validation_failed", "error": "invalid_arguments"})
+            else:
+                record.model_content = _compact({"outcome": "failed", "error": "tool_error", "message": reply.error})
         return CallGateDecision(record=record, issues=[issue], authorized=True, group=group)
 
     def _handle_loader(self, name: str, args: Dict[str, Any]) -> CallGateDecision:
         loader = self.config.loader
+        if self.config.tool_list_delivery:
+            # The model sees the loader with an enum of group names, so the
+            # argument check catches an unknown group first, as the request's
+            # own schema would. It is still scored as unknown_group.
+            schema = dict(self.config.tool_list_loader().parameters)
+            problems = _schema_problems(schema, args)
+            if problems:
+                problem_list = _problem_list(schema, args)
+                group_pointer = "/" + loader.group_argument
+                if problem_list == [{"path": group_pointer, "code": "enum"}]:
+                    group = str(args.get(loader.group_argument))
+                    message = self.config.message("unknown_group", {"group": group})
+                    return self._blocked(
+                        name, args, EVENT_UNKNOWN_GROUP, message, group=group, status="error", problem_list=problem_list
+                    )
+                message = self.config.message("wrong_arguments", {"tool": name, "problems": problems})
+                return self._blocked(
+                    name, args, EVENT_WRONG_ARGUMENTS, message, group=None, status="error", problem_list=problem_list
+                )
         problems = _schema_problems(loader.parameters_schema(), args)
         if problems:
             message = self.config.message("wrong_arguments", {"tool": name, "problems": problems})
@@ -510,19 +612,28 @@ class ToolLoadingSession:
         issues: List[EnvironmentIssue] = []
         expected = self.config.expected_groups
         presentation = self.config.presentation
+        model_content: Optional[str] = None
         for group in dict.fromkeys(requested):
             if group in self.loaded or group in self.pending:
                 text = self.config.message("already_loaded", {"group": group})
                 outputs.append(text)
                 issues.append(self._record(EVENT_NEEDLESS_LOAD, name, group, text, level="warning"))
+                model_content = self._tool_list_loaded(group, already_loaded=True)
                 continue
+            available = set(self.callable_tools())
+            for pending in self.pending:
+                available.update(self.config.groups[pending].tools)
+            redundant = all(tool in available for tool in self.config.groups[group].tools)
             self.pending.append(group)
-            if expected is not None and len(expected) == 0:
+            if redundant:
+                issues.append(self._record(EVENT_NEEDLESS_LOAD, name, group, f'Every tool in group "{group}" was already available.', level="warning"))
+            elif expected is not None and len(expected) == 0:
                 issues.append(self._record(EVENT_NEEDLESS_LOAD, name, group, f'Group "{group}" was not needed for this task.', level="warning"))
             elif expected is not None and group not in expected:
                 issues.append(self._record(EVENT_WRONG_GROUP, name, group, f'Group "{group}" is not one this task needs.', level="warning"))
             else:
                 self._record(EVENT_LOAD, name, group, None, level=None)
+            model_content = self._tool_list_loaded(group, already_loaded=False)
             if presentation.delivery == DELIVERY_MESSAGE:
                 outputs.append(self.config.render_loaded(group, presentation.loaded_ack_template))
                 self._pending_messages.append(self.config.render_loaded(group, presentation.loaded_message_template))
@@ -530,7 +641,46 @@ class ToolLoadingSession:
                 outputs.append(self.config.render_loaded(group, presentation.loaded_template))
 
         record = ExecutedToolCall(name=name, arguments=args, status="ok", output="\n\n".join(outputs), recoverable=False)
+        if self.config.tool_list_delivery:
+            record.output = model_content
+            record.model_content = model_content
         return CallGateDecision(record=record, issues=issues, authorized=True)
+
+    def _tool_list_loaded(self, group: str, *, already_loaded: bool) -> Optional[str]:
+        if not self.config.tool_list_delivery:
+            return None
+        result: Dict[str, Any] = {"group": group, "tools": list(self.config.groups[group].tools)}
+        if already_loaded:
+            result["alreadyLoaded"] = True
+        result["next"] = self.config.message("tool_list_next", {"group": group})
+        return _compact({"outcome": "completed", "result": result})
+
+    def _tool_list_answer(
+        self,
+        kind: str,
+        group: Optional[str],
+        values: Mapping[str, str],
+        loaded_this_turn: bool,
+        problem_list: Optional[List[Dict[str, str]]],
+    ) -> str:
+        """Compact JSON a blocked call answers with in tool_list delivery.
+
+        Arguments that fail the schema (including an unknown group, which the
+        loader's enum catches) answer ``validation_failed`` with one
+        ``{"path", "code"}`` entry per problem: a JSON pointer to the failing
+        value (``""`` for the arguments object itself) and the JSON Schema
+        keyword (see :func:`_problem_list`).
+        """
+        if kind == EVENT_UNKNOWN_TOOL:
+            return _compact({"outcome": "unavailable", "error": "unknown_tool"})
+        if kind == EVENT_CALL_BEFORE_LOAD:
+            key = "tool_list_loaded_this_turn" if loaded_this_turn else "tool_list_not_loaded"
+            text = self.config.message(key, {**values, "loader_args": self.config.compact_loader_args(group or "")})
+            return _compact({"outcome": "unavailable", "error": "tool_not_loaded", "group": group, "instruction": text})
+        answer: Dict[str, Any] = {"outcome": "validation_failed", "error": "invalid_arguments"}
+        if problem_list:
+            answer["problems"] = problem_list
+        return _compact(answer)
 
     def _blocked(
         self,
@@ -541,9 +691,15 @@ class ToolLoadingSession:
         *,
         group: Optional[str],
         status: str,
+        loaded_this_turn: bool = False,
+        problem_list: Optional[List[Dict[str, str]]] = None,
     ) -> CallGateDecision:
         issue = self._record(kind, name, group, message, level="error")
         record = ExecutedToolCall(name=name, arguments=args, status=status, error=message, recoverable=True)
+        if self.config.tool_list_delivery:
+            record.model_content = self._tool_list_answer(
+                kind, group, {"tool": name, "group": group or ""}, loaded_this_turn, problem_list
+            )
         return CallGateDecision(record=record, issues=[issue])
 
     def _record(
@@ -700,8 +856,10 @@ def _parse_presentation(raw: Any) -> Presentation:
     _reject_unknown_keys(raw, _PRESENTATION_KEYS, "tool_loading.presentation")
     defaults = Presentation()
     delivery = str(raw.get("delivery", defaults.delivery))
-    if delivery not in {DELIVERY_TOOL_RESULT, DELIVERY_MESSAGE}:
-        raise ToolLoadingConfigError("tool_loading.presentation.delivery must be 'tool_result' or 'message'")
+    if delivery not in DELIVERIES:
+        raise ToolLoadingConfigError(
+            "tool_loading.presentation.delivery must be 'tool_result', 'message' or 'tool_list'"
+        )
     schema_style = str(raw.get("schema_style", defaults.schema_style))
     if schema_style not in _SCHEMA_STYLES:
         raise ToolLoadingConfigError(f"tool_loading.presentation.schema_style must be one of {sorted(_SCHEMA_STYLES)}")
@@ -715,6 +873,7 @@ def _parse_presentation(raw: Any) -> Presentation:
         "loaded_template",
         "loaded_ack_template",
         "loaded_message_template",
+        "loader_description_template",
     ):
         value = raw.get(key, getattr(defaults, key))
         if not isinstance(value, str) or not value.strip():
@@ -755,6 +914,19 @@ def _fill(template: str, values: Mapping[str, str]) -> str:
     return result
 
 
+def _compact(payload: Mapping[str, Any]) -> str:
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+def tool_message_content(record: ExecutedToolCall) -> str:
+    """What a tool-role message shows for one executed call (tool_list delivery)."""
+    if record.model_content is not None:
+        return record.model_content
+    if record.status == "ok":
+        return record.output if record.output is not None else ""
+    return _compact({"outcome": "failed", "error": "tool_error", "message": record.error or record.status})
+
+
 def _tool_payload(spec: ToolSpec, style: str) -> Dict[str, Any]:
     body = {"name": spec.name, "description": spec.description, "parameters": dict(spec.parameters)}
     if style == "openai":
@@ -774,6 +946,110 @@ def _schema_problems(schema: Mapping[str, Any], args: Mapping[str, Any]) -> Opti
     if len(errors) > 5:
         parts.append(f"and {len(errors) - 5} more")
     return "; ".join(parts)
+
+
+# At most this many entries in a validation_failed answer's ``problems``.
+PROBLEM_LIMIT = 8
+# Checked on a value in this fixed order (not the schema's key order).
+_SCALAR_KEYWORDS = (
+    "enum", "const", "minLength", "maxLength", "pattern",
+    "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
+)
+_ARRAY_KEYWORDS = ("minItems", "maxItems")
+# One entry at the value's path when no option matches (anyOf) or not
+# exactly one does (oneOf); the options' own problems are not reported.
+_COMBINATOR_KEYWORDS = ("anyOf", "oneOf")
+
+
+def _problem_list(schema: Mapping[str, Any], args: Mapping[str, Any]) -> List[Dict[str, str]]:
+    """Schema problems as ``{"path", "code"}`` entries for a ``validation_failed`` answer.
+
+    ``path`` is a JSON pointer: ``""`` for the arguments object itself, and
+    ``required`` names the missing property (``/edits/0/replace``).
+    ``additionalProperties`` is reported once, on the object that has extra
+    keys. Within an object the order is: missing required properties, then
+    extra keys, then each present property in schema order. A value of the
+    wrong type reports only ``type``. Other keywords on one value follow a
+    fixed order (``_SCALAR_KEYWORDS``, then array sizes), and an ``anyOf``
+    or ``oneOf`` that fails adds one entry at the value after its other
+    problems. Duplicates are dropped and the list
+    stops at :data:`PROBLEM_LIMIT`. Empty when no problem can be named; the
+    answer then leaves ``problems`` out.
+    """
+    found: List[Tuple[str, str]] = []
+    _walk_problems(schema, args, "", found)
+    problems: List[Dict[str, str]] = []
+    seen = set()
+    for path, code in found:
+        if (path, code) in seen:
+            continue
+        seen.add((path, code))
+        problems.append({"path": path, "code": code})
+        if len(problems) == PROBLEM_LIMIT:
+            break
+    return problems
+
+
+def _walk_problems(schema: Any, value: Any, path: str, found: List[Tuple[str, str]]) -> None:
+    if not isinstance(schema, Mapping):
+        return
+    declared = schema.get("type")
+    if declared is not None:
+        types = declared if isinstance(declared, list) else [declared]
+        if not any(_json_type_matches(value, kind) for kind in types):
+            found.append((path, "type"))
+            return
+    if isinstance(value, Mapping):
+        properties = schema.get("properties") if isinstance(schema.get("properties"), Mapping) else {}
+        for name in schema.get("required") or []:
+            if name not in value:
+                found.append((f"{path}/{_pointer_part(name)}", "required"))
+        if schema.get("additionalProperties") is False and any(key not in properties for key in value):
+            found.append((path, "additionalProperties"))
+        for name, child in properties.items():
+            if name in value:
+                _walk_problems(child, value[name], f"{path}/{_pointer_part(name)}", found)
+    elif isinstance(value, list):
+        for key in _ARRAY_KEYWORDS:
+            if key in schema and not Draft202012Validator({key: schema[key]}).is_valid(value):
+                found.append((path, key))
+        items = schema.get("items")
+        if isinstance(items, Mapping):
+            for index, item in enumerate(value):
+                _walk_problems(items, item, f"{path}/{index}", found)
+    else:
+        for key in _SCALAR_KEYWORDS:
+            if key in schema and not Draft202012Validator({key: schema[key]}).is_valid(value):
+                found.append((path, key))
+    for key in _COMBINATOR_KEYWORDS:
+        options = schema.get(key)
+        if not isinstance(options, list):
+            continue
+        matches = sum(1 for option in options if Draft202012Validator(option).is_valid(value))
+        if (key == "anyOf" and matches == 0) or (key == "oneOf" and matches != 1):
+            found.append((path, key))
+
+
+def _json_type_matches(value: Any, kind: str) -> bool:
+    if kind == "string":
+        return isinstance(value, str)
+    if kind == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if kind == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if kind == "boolean":
+        return isinstance(value, bool)
+    if kind == "null":
+        return value is None
+    if kind == "object":
+        return isinstance(value, Mapping)
+    if kind == "array":
+        return isinstance(value, list)
+    return True
+
+
+def _pointer_part(name: Any) -> str:
+    return str(name).replace("~", "~0").replace("/", "~1")
 
 
 def event_counts(summary: Optional[Mapping[str, Any]]) -> Dict[str, int]:

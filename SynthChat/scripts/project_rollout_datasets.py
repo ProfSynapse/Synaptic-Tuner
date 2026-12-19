@@ -224,6 +224,20 @@ def _tool_loading_mistake_turns(trace: List[Any]) -> set:
     return mistakes
 
 
+def _tool_lists_by_turn(trace: List[Any]) -> Dict[Any, List[Dict[str, Any]]]:
+    """Tool list in force at each assistant turn (tool_loading delivery: tool_list)."""
+    return {
+        turn.get("turn_index"): turn["tools"]
+        for turn in trace
+        if isinstance(turn, dict) and turn.get("kind") == "assistant_response" and isinstance(turn.get("tools"), list)
+    }
+
+
+def _tools_column(tools: List[Dict[str, Any]]) -> str:
+    """The per-row ``tools`` column: JSON text, so Arrow never merges or pads the schemas."""
+    return json.dumps(tools, ensure_ascii=False)
+
+
 def _init_tool_loading_stats(stats: Optional[Dict[str, int]]) -> None:
     if stats is not None:
         stats.setdefault("skipped_turns", 0)
@@ -270,6 +284,9 @@ def _trace_conversation(
     ``conversations``. Scaffolding turns are dropped; tool results become
     ``tool``-role messages.
     """
+    if _tool_lists_by_turn(trace):
+        # tool_list delivery: native messages, whatever the transcript mode.
+        return _native_trace_conversation(trace)
     if transcript == SFT_TRANSCRIPT_ROLLOUT:
         return _rollout_trace_conversation(trace)
     if transcript != SFT_TRANSCRIPT_TOOL_ROLE:
@@ -384,6 +401,65 @@ def _rollout_trace_conversation(trace: List[Any]) -> Tuple[List[Dict[str, Any]],
     return conversations, assistant_positions, has_user, has_assistant
 
 
+def _native_trace_conversation(trace: List[Any]) -> Tuple[List[Dict[str, Any]], Dict[int, int], bool, bool]:
+    """Native chat messages of a tool_list episode, exactly as the model saw them.
+
+    Assistant turns keep their ``tool_calls``; each result is a ``tool``
+    message with its ``tool_call_id``. Teacher scaffolding (judge and
+    validation feedback, turns that failed validation) is dropped.
+    """
+    rejected_turns = {
+        turn.get("turn_index")
+        for turn in trace
+        if isinstance(turn, dict) and turn.get("kind") == "validation_feedback"
+    }
+    conversations: List[Dict[str, Any]] = []
+    assistant_positions: Dict[int, int] = {}
+    has_user = False
+    has_assistant = False
+    for turn in trace:
+        if not isinstance(turn, dict):
+            continue
+        kind = turn.get("kind")
+        if kind in _ROLLOUT_DROP_KINDS:
+            continue
+        if kind == "assistant_response":
+            if turn.get("turn_index") in rejected_turns:
+                continue
+            raw = turn.get("raw") or {}
+            content = raw.get("content") if isinstance(raw, dict) else None
+            tool_calls = _assistant_tool_calls(turn)
+            if not (isinstance(content, str) and content) and not tool_calls:
+                continue
+            message: Dict[str, Any] = {"role": "assistant", "content": content if isinstance(content, str) else None}
+            if tool_calls:
+                message["tool_calls"] = [
+                    {
+                        "id": call.get("id"),
+                        "type": call.get("type") or "function",
+                        "function": {
+                            "name": (call.get("function") or {}).get("name"),
+                            "arguments": (call.get("function") or {}).get("arguments"),
+                        },
+                    }
+                    for call in tool_calls
+                ]
+            if isinstance(turn.get("turn_index"), int):
+                assistant_positions[turn["turn_index"]] = len(conversations)
+            conversations.append(message)
+            has_assistant = True
+            continue
+        if kind == "tool_result":
+            conversations.append({"role": "tool", "tool_call_id": turn.get("tool_call_id"), "content": turn.get("content")})
+            continue
+        role = turn.get("role")
+        content = turn.get("content")
+        if role in {"system", "user"} and isinstance(content, str) and content:
+            conversations.append({"role": role, "content": content})
+            has_user = has_user or role == "user"
+    return conversations, assistant_positions, has_user, has_assistant
+
+
 def _review_message(message: Any) -> Optional[Dict[str, Any]]:
     """Normalize a harness-review proposal into a trainable assistant message."""
     if not isinstance(message, dict):
@@ -483,6 +559,15 @@ def _build_sft_row(
     if not keep_tool_loading_mistakes and _tool_loading_mistake_turns(trace):
         _count(tool_loading_stats, "dropped_episodes")
         return None
+    tool_lists = _tool_lists_by_turn(trace)
+    if tool_lists:
+        distinct = {_tools_column(tools) for tools in tool_lists.values()}
+        if len(distinct) > 1:
+            # A full row has one tool list; after a load the list changed, so
+            # the episode cannot be represented. Use per_turn rows instead.
+            _count(tool_loading_stats, "dropped_tool_list_episodes")
+            return None
+        full_row["tools"] = distinct.pop()
     return full_row
 
 
@@ -559,6 +644,7 @@ def _build_sft_turn_rows(
     review = (((row.get("metadata") or {}).get("environment") or {}).get("harness_review")) or {}
     skip_turns = set(review.get("reviewer_voice_turns") or [])
     mistake_turns = set() if keep_tool_loading_mistakes else _tool_loading_mistake_turns(trace)
+    tool_lists = _tool_lists_by_turn(trace)
     rows: List[Dict[str, Any]] = []
     for turn_index, position in sorted(assistant_positions.items()):
         if turn_index in skip_turns:
@@ -568,6 +654,9 @@ def _build_sft_turn_rows(
             continue
         turn_row = dict(full)
         turn_row["conversations"] = conversations[: position + 1]
+        if turn_index in tool_lists:
+            # Exactly the list in force at this turn, never the episode's final list.
+            turn_row["tools"] = _tools_column(tool_lists[turn_index])
         turn_row["source_example_id"] = f"{full['source_example_id']}:turn{turn_index}"
         turn_row["metadata"] = {**full["metadata"], "turn_index": turn_index}
         rows.append(turn_row)
@@ -857,7 +946,7 @@ def main() -> int:
     grpo_rows: List[Dict[str, Any]] = []
     sft_rows: List[Dict[str, Any]] = []
     dpo_rows: List[Dict[str, Any]] = []
-    tool_loading_stats: Dict[str, int] = {"skipped_turns": 0, "dropped_episodes": 0}
+    tool_loading_stats: Dict[str, int] = {"skipped_turns": 0, "dropped_episodes": 0, "dropped_tool_list_episodes": 0}
 
     for path, line_index, row in _iter_records(input_paths):
         canonical_rows.append(_build_canonical_row(path, row))
@@ -915,6 +1004,8 @@ def main() -> int:
         summary["sft_transcript"] = args.sft_transcript
         summary["sft_tool_loading_mistake_turns_skipped"] = tool_loading_stats["skipped_turns"]
         summary["sft_tool_loading_episodes_dropped"] = tool_loading_stats["dropped_episodes"]
+        if tool_loading_stats["dropped_tool_list_episodes"]:
+            summary["sft_tool_list_episodes_dropped"] = tool_loading_stats["dropped_tool_list_episodes"]
     if args.dpo_output:
         summary["dpo_output"] = str(Path(args.dpo_output))
         summary["dpo_count"] = _write_jsonl(Path(args.dpo_output), dpo_rows)

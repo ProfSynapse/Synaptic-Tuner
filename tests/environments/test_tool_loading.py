@@ -101,7 +101,6 @@ def test_absent_or_disabled_block_means_no_tool_loading(validator):
         (lambda b: b.update(external_executor={"argv": ["x"]}), "can only be enabled by the person"),
         (lambda b: b["loader"].update(command="x"), "can only be enabled by the person"),
         (lambda b: b["tools"].pop("planting_add"), "tool 'planting_add' has no schema"),
-        (lambda b: b["groups"]["planting"]["tools"].append("watering_set"), "listed in both group"),
         (lambda b: b["starting_tools"].append("watering_set"), "is a starting tool and also in group"),
         (lambda b: b.update(expected_groups=["nope"]), "expected_groups names unknown group 'nope'"),
         (lambda b: b["tools"]["beds_list"].update(parameters={"type": "object", "properties": 5}), "not a valid JSON Schema"),

@@ -22,8 +22,8 @@ ROOT = Path(__file__).parents[2]
 DIRECT_TRAINER = "a7a8585e2a4607c7c0b49614260fda2814f29887a3b61e4b8b5df6f71f52639a"
 # Current source-fixture closure, including native RuntimeSpec and rc1 metadata. These
 # test pins do not relabel the historical R4/R6 live diagnostic artifacts.
-DIRECT_MANIFEST = "14a94baaf287b4e7d23e3942d5494f29f0eabaeb957cdfafe959a670076ad8fc"
-DIRECT_CLOSURE = "dd7fcf54028d6d79a5b4dc403cbe751df346878df6762d529bad5a93042b0d52"
+DIRECT_MANIFEST = "82638cbdfa23efadca37fb2d8ff18652e8208482d176fbfecf0bf3f9920f1b06"
+DIRECT_CLOSURE = "3ae00469f78b404d6a1f1e3c13650f5b88cb5c3550463657ef7280a028db553b"
 R4_ENGINE_COMMIT = "4a8bb138672d60318479286797ffd75572407054"
 R6_ENGINE_COMMIT = "ba228d6c0e8859288b246c4b140774fa29c567a3"
 R6_PROJECT_COMMIT = "9f7799659565481f05d3bc1ecfa8174c87cf1508"

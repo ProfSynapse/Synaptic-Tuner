@@ -71,9 +71,15 @@ environment:
 ```
 
 Validation fails fast with a message naming the bad key: unknown groups in
-`expected_groups`, a group tool without a schema, a tool in two groups, a
-starting tool that is also in a group, the loader name colliding with a tool,
-unknown keys anywhere in the block.
+`expected_groups`, a group tool without a schema, a starting tool that is
+also in a group, the loader name colliding with a tool, unknown keys anywhere
+in the block. A tool may belong to several groups; loading a second group that
+lists it adds no duplicate, and a not-loaded answer names the first group.
+
+A third delivery, `tool_list`, puts loaded tools into the request's real tool
+list instead of any message (see the skill reference). SynthChat generation
+and per-turn SFT support it; env-GRPO refuses it for now
+(`tool-list-delivery-grpo-design.md`).
 
 The block may not carry executor settings. Any `external_executor`-like key is
 rejected so generated or model-written scenario content cannot turn on command

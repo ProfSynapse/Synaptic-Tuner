@@ -318,7 +318,7 @@
     },
     "bootstrap__tuner__runtime__manifests__offline-sft-worker-v1_json": {
       "path": "tuner/runtime/manifests/offline-sft-worker-v1.json",
-      "sha256": "27d377edb81636fb2dcee024ceb92e14c99fe2ac1f103a73cad3ce9f3a3b3835"
+      "sha256": "cc10b7fb4edb92c917c069c1ead34119ef9fa558203b86a8f8fd9d484049829a"
     },
     "bootstrap__tuner__runtime__offline_sft_worker_py": {
       "path": "tuner/runtime/offline_sft_worker.py",

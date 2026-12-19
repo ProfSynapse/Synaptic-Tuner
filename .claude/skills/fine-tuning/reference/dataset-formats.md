@@ -254,6 +254,14 @@ Positive examples only. Tool-calling examples should use OpenAI-style `tool_call
 }
 ```
 
+Rows may carry a `tools` column (a JSON array of OpenAI function schemas, as
+text or a list). Such rows render natively: the list is passed to the chat
+template as `tools=`, assistant `tool_calls` and `tool` messages (with
+`tool_call_id`) stay structured for the template, string arguments become
+objects, and only the last assistant turn is trained. Rows without `tools`
+render exactly as before (tool calls and results flattened to text). The
+tool-loading per-turn projection writes such rows.
+
 Key rules:
 - Assistant tool-calling turns should use `content: null` with `tool_calls`
 - The wrapped function name is always `useTools`

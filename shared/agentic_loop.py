@@ -8,6 +8,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 from shared.agentic_judge import AgenticJudgeResult
 from shared.environments import EnvironmentSession
 from shared.environments.tool_executor import format_tool_results_message
+from shared.environments.tool_loading import tool_message_content
 
 
 @dataclass
@@ -96,9 +97,18 @@ def run_environment_episode(
     judge_trace: List[Dict[str, Any]] = []
     awaiting_final_text = False
     final_text_satisfied = False
+    # Tool-loading ``delivery: tool_list``: the request carries the tool list
+    # in force; assistant turns stay native tool_calls and every result is a
+    # tool-role message. Nothing is shown to the model in user messages.
+    tool_loading = getattr(session, "tool_loading", None)
+    tool_list_mode = bool(tool_loading is not None and tool_loading.config.tool_list_delivery)
+    # In tool_list mode the final-text request reaches the generating model
+    # only; it is not part of the transcript.
+    teacher_only_message: Optional[Dict[str, Any]] = None
 
     for turn_index in range(1, max_turns + 1):
-        response = respond(messages, turn_index)
+        view = messages if teacher_only_message is None else [*messages, teacher_only_message]
+        response = respond(view, turn_index)
         total_latency_s += float(response.latency_s or 0.0)
         final_response = response.message
         final_raw = response.raw
@@ -113,6 +123,8 @@ def run_environment_episode(
                 "turn_index": turn_index,
             }
         )
+        if tool_list_mode:
+            conversation_trace[assistant_trace_entry_index]["tools"] = tool_loading.tool_list()
 
         validation = validate(response.message)
         turns.append(AgenticEpisodeTurn(turn_index=turn_index, response=response, validation=validation))
@@ -134,7 +146,10 @@ def run_environment_episode(
             stop_reason = "schema_validation_failed"
             break
 
-        messages.append({"role": "assistant", "content": stringify(response.message)})
+        if tool_list_mode:
+            messages.append(_native_assistant_message(response.message))
+        else:
+            messages.append({"role": "assistant", "content": stringify(response.message)})
 
         if awaiting_final_text:
             turns[-1].final_text_turn = True
@@ -184,7 +199,14 @@ def run_environment_episode(
 
         has_tool_calls = _response_has_tool_calls(validation, response.message)
         feedback = None
-        if has_tool_calls or (step.recoverable_error and continue_on_execution_error):
+        if tool_list_mode:
+            if has_tool_calls:
+                tool_messages = _native_tool_messages(response.message, step.executed_tools)
+                for tool_message in tool_messages:
+                    messages.append(tool_message)
+                    conversation_trace.append({"kind": "tool_result", **tool_message, "turn_index": turn_index})
+                feedback = "\n\n".join(message["content"] for message in tool_messages)
+        elif has_tool_calls or (step.recoverable_error and continue_on_execution_error):
             feedback = format_tool_results_message(
                 executions=step.executed_tools,
                 issues=step.issues,
@@ -246,6 +268,9 @@ def run_environment_episode(
                     "The task is complete. Reply to the user with a brief final text-only response. "
                     "Do not call any more tools."
                 )
+                if tool_list_mode:
+                    teacher_only_message = {"role": "user", "content": completion_prompt}
+                    continue
                 messages.append({"role": "user", "content": completion_prompt})
                 conversation_trace.append(
                     {
@@ -333,6 +358,42 @@ def format_validation_feedback_message(validation: Any, prompt: Optional[str] = 
     if not rendered:
         lines.append("- ERROR: response did not pass validation")
     return "\n".join(lines)
+
+
+def _native_assistant_message(message: Any) -> Dict[str, Any]:
+    """The assistant turn as a native chat message (tool_list delivery)."""
+    if not isinstance(message, Mapping):
+        return {"role": "assistant", "content": str(message)}
+    native: Dict[str, Any] = {"role": "assistant", "content": message.get("content")}
+    tool_calls = [call for call in (message.get("tool_calls") or []) if isinstance(call, Mapping)]
+    if tool_calls:
+        native["tool_calls"] = [
+            {
+                "id": call.get("id"),
+                "type": call.get("type") or "function",
+                "function": {
+                    "name": (call.get("function") or {}).get("name"),
+                    "arguments": (call.get("function") or {}).get("arguments"),
+                },
+            }
+            for call in tool_calls
+        ]
+    return native
+
+
+def _native_tool_messages(message: Any, executions: Sequence[Any]) -> List[Dict[str, Any]]:
+    """One tool-role message per native tool call, in call order (tool_list delivery)."""
+    calls = [call for call in ((message or {}).get("tool_calls") or []) if isinstance(call, Mapping)] if isinstance(message, Mapping) else []
+    if len(calls) != len(executions):
+        raise ValueError(
+            "tool_loading delivery 'tool_list' needs one executed call per native tool call "
+            f"(got {len(calls)} tool_calls and {len(executions)} executed calls); use a native "
+            "tool_call_format without a wrapper"
+        )
+    return [
+        {"role": "tool", "tool_call_id": call.get("id"), "content": tool_message_content(execution)}
+        for call, execution in zip(calls, executions)
+    ]
 
 
 def _validation_passed(validation: Any) -> bool:

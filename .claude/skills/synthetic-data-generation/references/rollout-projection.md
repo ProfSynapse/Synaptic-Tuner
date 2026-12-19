@@ -148,6 +148,12 @@ targets: `per_turn` skips them as targets (keeping them as context), `full`
 drops the episode. `--sft-keep-tool-loading-mistakes` disables this; the
 summary reports the counts. Other episodes are unaffected.
 
+Episodes generated with tool-loading `delivery: tool_list` are projected as
+native messages (`tool_calls`, `tool` messages with `tool_call_id`) and each
+per-turn row gets a `tools` column: JSON text holding exactly the tool list in
+force at that row's target turn. `full` drops such episodes when the list
+changed during the episode and reports `sft_tool_list_episodes_dropped`.
+
 ### DPO pairs from harness review (`--dpo-output`)
 
 For rollouts collected with `harness_review`, each REPLACE decision becomes a
