@@ -191,6 +191,19 @@ def _passes_filters(
 # final-text request are environment scaffolding, not model training signal.
 _SFT_DROP_KINDS = {"judge_feedback", "validation_feedback", "final_text_request"}
 
+# SFT transcript modes. ``tool_role`` (default) re-tags tool results as
+# ``tool`` messages and drops the final-text request. ``rollout`` emits the
+# messages exactly as the environment loop showed them to the model, which is
+# also what an env-GRPO rollout shows: tool results and environment context
+# (for example loaded tool schemas) as the same user messages, and the
+# final-text request kept. Only teacher scaffolding is dropped: judge feedback,
+# validation feedback and the assistant turns that failed validation.
+SFT_TRANSCRIPT_TOOL_ROLE = "tool_role"
+SFT_TRANSCRIPT_ROLLOUT = "rollout"
+SFT_TRANSCRIPTS = (SFT_TRANSCRIPT_TOOL_ROLE, SFT_TRANSCRIPT_ROLLOUT)
+_ROLLOUT_DROP_KINDS = {"judge_feedback", "validation_feedback"}
+_ROLLOUT_USER_KINDS = {"tool_feedback", "tool_context", "final_text_request"}
+
 
 def _trace_assistant_content(turn: Dict[str, Any]) -> Optional[str]:
     """Authoritative assistant text for an assistant_response turn.
@@ -213,14 +226,24 @@ def _trace_assistant_content(turn: Dict[str, Any]) -> Optional[str]:
     return text
 
 
-def _trace_conversation(trace: List[Any]) -> Tuple[List[Dict[str, Any]], Dict[int, int], bool, bool]:
+def _trace_conversation(
+    trace: List[Any],
+    transcript: str = SFT_TRANSCRIPT_TOOL_ROLE,
+) -> Tuple[List[Dict[str, Any]], Dict[int, int], bool, bool]:
     """Reconstruct the trainable transcript from ``conversation_trace``.
+
+    ``transcript`` selects the mode (see ``SFT_TRANSCRIPTS``).
 
     Returns ``(conversations, assistant_positions, has_user, has_assistant)`` where
     ``assistant_positions`` maps each assistant turn_index to its position in
     ``conversations``. Scaffolding turns are dropped; tool results become
     ``tool``-role messages.
     """
+    if transcript == SFT_TRANSCRIPT_ROLLOUT:
+        return _rollout_trace_conversation(trace)
+    if transcript != SFT_TRANSCRIPT_TOOL_ROLE:
+        raise ValueError(f"Unknown SFT transcript mode: {transcript!r} (expected one of {SFT_TRANSCRIPTS})")
+
     conversations: List[Dict[str, Any]] = []
     assistant_positions: Dict[int, int] = {}
     has_user = False
@@ -278,6 +301,55 @@ def _trace_conversation(trace: List[Any]) -> Tuple[List[Dict[str, Any]], Dict[in
 
         # Unknown role/kind — drop conservatively (no silent inclusion).
 
+    return conversations, assistant_positions, has_user, has_assistant
+
+
+def _rollout_trace_conversation(trace: List[Any]) -> Tuple[List[Dict[str, Any]], Dict[int, int], bool, bool]:
+    """The transcript exactly as the environment loop showed it to the model.
+
+    Message text is copied verbatim (no stripping or re-tagging) so a chat
+    template renders the same tokens an env-GRPO rollout conditions on.
+    """
+    rejected_turns = {
+        turn.get("turn_index")
+        for turn in trace
+        if isinstance(turn, dict) and turn.get("kind") == "validation_feedback"
+    }
+    conversations: List[Dict[str, Any]] = []
+    assistant_positions: Dict[int, int] = {}
+    has_user = False
+    has_assistant = False
+    for turn in trace:
+        if not isinstance(turn, dict):
+            continue
+        kind = turn.get("kind")
+        role = turn.get("role")
+        if kind in _ROLLOUT_DROP_KINDS:
+            continue
+        if kind == "assistant_response":
+            if turn.get("turn_index") in rejected_turns:
+                continue
+            content = _trace_assistant_content(turn)
+            tool_calls = _assistant_tool_calls(turn)
+            if content is None and not tool_calls:
+                continue
+            message: Dict[str, Any] = {"role": "assistant", "content": content}
+            if tool_calls:
+                message["tool_calls"] = tool_calls
+            if isinstance(turn.get("turn_index"), int):
+                assistant_positions[turn["turn_index"]] = len(conversations)
+            conversations.append(message)
+            has_assistant = True
+            continue
+        content = turn.get("content")
+        if not isinstance(content, str) or not content:
+            continue
+        if kind in _ROLLOUT_USER_KINDS:
+            role = "user"
+        if role not in {"system", "user"}:
+            continue
+        conversations.append({"role": role, "content": content})
+        has_user = has_user or role == "user"
     return conversations, assistant_positions, has_user, has_assistant
 
 
@@ -356,6 +428,7 @@ def _build_sft_row(
     row: Dict[str, Any],
     filter_set: Optional[RolloutFilterSet] = None,
     stats: Optional[FilterStats] = None,
+    transcript: str = SFT_TRANSCRIPT_TOOL_ROLE,
 ) -> Optional[Dict[str, Any]]:
     """Project a successful rollout into a full multi-turn SFT row.
 
@@ -375,13 +448,21 @@ def _build_sft_row(
     if not isinstance(trace, list):
         return None
 
-    conversations, _, has_user, has_assistant = _trace_conversation(trace)
+    conversations, _, has_user, has_assistant = _trace_conversation(trace, transcript)
 
     if not has_assistant or not has_user:
         return None
 
     environment = metadata.get("environment") or {}
     episode_trace = environment.get("episode_trace") or {}
+    row_metadata = {
+        "source_artifact": path.name,
+        "seed_id": ((metadata.get("environment_seed") or {}).get("seed_id")),
+        "scenario": metadata.get("scenario"),
+        "stop_reason": episode_trace.get("stop_reason"),
+    }
+    if transcript != SFT_TRANSCRIPT_TOOL_ROLE:
+        row_metadata["transcript"] = transcript
 
     return _attach_judge_metadata({
         "conversations": conversations,
@@ -390,12 +471,7 @@ def _build_sft_row(
         "scenario_family": _scenario_family(metadata),
         "source_example_id": f"{path.name}:{line_index}",
         "total_turns": int(episode_trace.get("total_turns") or 0),
-        "metadata": {
-            "source_artifact": path.name,
-            "seed_id": ((metadata.get("environment_seed") or {}).get("seed_id")),
-            "scenario": metadata.get("scenario"),
-            "stop_reason": episode_trace.get("stop_reason"),
-        },
+        "metadata": row_metadata,
     }, row)
 
 
@@ -405,6 +481,7 @@ def _build_sft_turn_rows(
     row: Dict[str, Any],
     filter_set: Optional[RolloutFilterSet] = None,
     stats: Optional[FilterStats] = None,
+    transcript: str = SFT_TRANSCRIPT_TOOL_ROLE,
 ) -> List[Dict[str, Any]]:
     """Project a successful rollout into one SFT row per assistant turn.
 
@@ -412,11 +489,11 @@ def _build_sft_turn_rows(
     final-turn loss mask supervises every accepted response in the episode.
     Turns flagged in ``harness_review.reviewer_voice_turns`` are skipped.
     """
-    full = _build_sft_row(path, line_index, row, filter_set, stats)
+    full = _build_sft_row(path, line_index, row, filter_set, stats, transcript)
     if full is None:
         return []
     trace = row.get("conversation_trace") or []
-    conversations, assistant_positions, _, _ = _trace_conversation(trace)
+    conversations, assistant_positions, _, _ = _trace_conversation(trace, transcript)
     review = (((row.get("metadata") or {}).get("environment") or {}).get("harness_review")) or {}
     skip_turns = set(review.get("reviewer_voice_turns") or [])
     rows: List[Dict[str, Any]] = []
@@ -653,6 +730,17 @@ def main() -> int:
         ),
     )
     parser.add_argument(
+        "--sft-transcript",
+        choices=list(SFT_TRANSCRIPTS),
+        default=SFT_TRANSCRIPT_TOOL_ROLE,
+        help=(
+            "How --sft-output renders the transcript. tool_role (default) re-tags tool results "
+            "as tool messages and drops the final-text request. rollout copies the messages "
+            "exactly as the environment loop showed them (tool results, loaded tool schemas and "
+            "the final-text request as user messages), matching what env-GRPO rollouts show."
+        ),
+    )
+    parser.add_argument(
         "--dpo-output",
         default=None,
         help=(
@@ -701,9 +789,11 @@ def main() -> int:
         if kto_row is not None:
             kto_rows.append(kto_row)
         if args.sft_output and args.sft_projection == "per_turn":
-            sft_rows.extend(_build_sft_turn_rows(path, line_index, row, filter_set, filter_stats))
+            sft_rows.extend(
+                _build_sft_turn_rows(path, line_index, row, filter_set, filter_stats, args.sft_transcript)
+            )
         elif args.sft_output:
-            sft_row = _build_sft_row(path, line_index, row, filter_set, filter_stats)
+            sft_row = _build_sft_row(path, line_index, row, filter_set, filter_stats, args.sft_transcript)
             if sft_row is not None:
                 sft_rows.append(sft_row)
         if args.dpo_output:
@@ -738,6 +828,7 @@ def main() -> int:
         summary["sft_output"] = str(Path(args.sft_output))
         summary["sft_count"] = sft_count
         summary["sft_projection"] = args.sft_projection
+        summary["sft_transcript"] = args.sft_transcript
     if args.dpo_output:
         summary["dpo_output"] = str(Path(args.dpo_output))
         summary["dpo_count"] = _write_jsonl(Path(args.dpo_output), dpo_rows)

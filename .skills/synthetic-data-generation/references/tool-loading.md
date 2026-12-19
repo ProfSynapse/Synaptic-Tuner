@@ -1,0 +1,154 @@
+# On-Demand Tool Loading
+
+Use a `tool_loading` block in a scenario's `environment:` when the model should
+start with only a few tools and a short catalogue of tool groups, load the
+group the task needs, and then use the loaded tools. The same block drives
+SynthChat generation and env-GRPO rollouts. Without the block nothing changes.
+
+Worked example: [tool_loading_example.yaml](../../../SynthChat/scenarios/tool_loading_example.yaml)
+(made-up garden tools). Design notes:
+[episode-tool-loading-plan.md](../../../docs/plans/episode-tool-loading-plan.md).
+
+## Block
+
+```yaml
+environment:
+  loop: {enabled: true, mode: agentic, stop_on_environment_pass: true,
+         require_final_text_after_pass: true, tool_result_format: json,
+         final_text_prompt: "..."}
+  tool_loading:
+    loader:
+      name: load_tool_group          # the tool the model calls to load a group
+      group_argument: group          # argument naming the group (default: group)
+      description: Load a group of tools. Its tools can be called from your next turn.
+      allow_multiple: false          # true: the argument may also be a list of groups
+      extra_parameters: {}           # optional extra JSON-Schema properties
+    starting_tools: [garden_list_beds]
+    groups:
+      watering:
+        description: Read and change watering schedules.   # one line
+        tools: [watering_get_schedule, watering_set_schedule]
+    tools:                           # a schema for every starting and group tool
+      watering_set_schedule:
+        description: Set when a bed is watered.
+        parameters: {type: object, properties: {...}, required: [...], additionalProperties: false}
+        simulated_output: Schedule saved.   # optional canned result (default "simulated")
+        action: write                        # optional: run as a runtime file action instead
+    expected_groups: [watering]      # optional; [] means the task needs no load
+    presentation: {...}              # optional; see below
+  assertions:
+    - {type: group_loaded, group: watering}
+    - {type: tool_called, tool: watering_set_schedule, arguments: {bed: bed-2}}
+```
+
+Rules checked when the session starts (the error names the bad key): every tool
+named in `starting_tools` or a group has a schema in `tools`; a tool belongs to
+one place only; `parameters` are valid JSON Schema objects; group descriptions
+are one line; `expected_groups` name real groups; no unknown keys. Keys that
+look like command execution (`*executor*`, `*command*`, `argv`) are rejected:
+an external tool executor can only be enabled by the person running the job.
+
+## Runtime behaviour
+
+- Callable at the start: the loader and `starting_tools`.
+- A valid loader call answers with the group's schemas. Loaded tools become
+  callable from the **next** assistant turn, in that episode only.
+- With tool loading on, the declared tools are the whole tool surface. Any other
+  name is an `unknown_tool` error.
+- Calling a tool that is not loaded, or with arguments that fail its schema,
+  does not run it and returns a recoverable error that says what to do. Use
+  `loop.mode: agentic` (or `continue_on_execution_error: true`) so the episode
+  continues after such an error.
+- Tools without `action` are simulated and return `simulated_output`. With
+  `action` they go through the runtime file actions (`read`, `write`, `search`,
+  ...), and the scenario schema replaces the global tool schema checks.
+
+## Recorded outcomes
+
+| Kind | Meaning | Issue level |
+|---|---|---|
+| `load` | first load of a group the task needs (or any group when `expected_groups` is unset) | none |
+| `wrong_group` | loaded a group not in `expected_groups` (it still loads) | warning |
+| `needless_load` | group already loaded, or `expected_groups: []` | warning |
+| `call_before_load` | tool's group not loaded yet (including loaded this turn) | recoverable error |
+| `wrong_arguments` | arguments fail the tool's or loader's schema | recoverable error |
+| `unknown_group` / `unknown_tool` | name not in the config | recoverable error |
+
+Where they show up:
+
+- Row metadata: `metadata.environment.tool_loading` with `loaded_groups`,
+  `expected_groups`, `counts` per kind and `events`; each step in
+  `episode_trace.steps[*].tool_loading_events`. Issue codes are
+  `tool_loading.<kind>`.
+- In-loop judge prompts: `{tool_loading_json}` (summary so far), plus
+  `{environment_step_json}`.
+- env-GRPO: the rollout adds a `tool_loading_counts` column, and
+  `rewards.tool_loading_penalties` in the GRPO config subtracts a value per
+  event (for example `{wrong_group: 0.2, needless_load: 0.1, call_before_load: 0.3, wrong_arguments: 0.3}`).
+
+## System prompt
+
+The catalogue (loader and starting tools with schemas, then one line per group)
+is the `{tool_catalogue}` template variable. Put it in `prompts.assistant_system`:
+
+```yaml
+prompts:
+  assistant_system: |
+    You help a home gardener. Use tools when needed.
+
+    {tool_catalogue}
+```
+
+If the system prompt does not contain the rendered catalogue, the example is
+marked failed with stage failure `tool_loading_catalogue`.
+
+During generation the teacher's structured prompt lists only the tools callable
+at that turn, so the teacher has to load before use.
+
+## Presentation (all optional)
+
+```yaml
+presentation:
+  delivery: tool_result        # tool_result: schemas inside the loader's result
+                               # message: short loader result, schemas in one
+                               #          extra user message right after the tool results
+  schema_style: openai         # openai: {"type":"function","function":{...}}; plain: {name, description, parameters}
+  json_layout: lines           # lines (one JSON object per line), array, indented
+  catalogue_template: "..."    # {starting_tools} {groups} {groups_csv} {loader_name} {group_argument} {loader_args_example}
+  group_line_template: "- {group}: {description}"
+  loaded_template: "..."       # {group} {description} {tools} {tool_names_csv}
+  loaded_ack_template: "..."   # loader result when delivery: message
+  loaded_message_template: "..."
+  messages:                    # error texts: call_before_load, loaded_this_turn, unknown_tool,
+    call_before_load: "..."    # unknown_group, wrong_arguments, already_loaded
+```
+
+Placeholders are replaced literally, so JSON braces in templates are safe.
+Defaults live in `shared/environments/tool_loading.py`.
+
+## Model-written environments
+
+With `environment_mode: hybrid`, keep the tool catalogue in the scenario and let
+the environment-generation model write the task part (for example
+`tool_loading.expected_groups`, `assertions`). Generated blocks are deep-merged
+and validated like hand-written ones. The `canonical_environment` structured
+schema does not include `tool_loading`; use a free-form environment prompt for a
+generated `tool_loading` block.
+
+## Training data that matches env-GRPO
+
+Project rollouts with the rollout transcript so SFT shows the model exactly the
+text an env-GRPO rollout shows:
+
+```bash
+python SynthChat/scripts/project_rollout_datasets.py --input RUN.jsonl \
+  --canonical-output canonical.jsonl --kto-output kto.jsonl --grpo-output grpo.jsonl \
+  --sft-output sft.jsonl --sft-projection per_turn --sft-transcript rollout
+```
+
+Set the loop's `final_text_prompt`, `tool_result_format`,
+`stop_on_environment_pass` and `require_final_text_after_pass` explicitly in
+the scenario; env-GRPO falls back to these loop values when `env_training`
+does not override them. Keep in-loop judge feedback hidden from the model
+(`feedback_visible_to_model: false`), because GRPO rollouts have no judge
+messages.

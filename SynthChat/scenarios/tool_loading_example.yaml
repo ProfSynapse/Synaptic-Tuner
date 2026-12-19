@@ -1,0 +1,133 @@
+# Example: on-demand tool loading with made-up garden tools.
+#
+# The episode starts with one tool plus a loader, and a short catalogue of
+# tool groups. The model has to pick the group the task needs, load it, and
+# use the loaded tool from its next turn. See
+# .skills/synthetic-data-generation/references/tool-loading.md for every key.
+#
+# Tools here are simulated (canned `simulated_output`). An application can
+# check calls with its own rules through an operator-enabled external tool
+# executor instead; scenarios cannot enable that themselves.
+
+shared_garden_tool_loading: &garden_tool_loading
+  enabled: true
+  loader:
+    name: load_tool_group
+    group_argument: group
+    description: Load a group of tools by name. Its tools can be called from your next turn.
+  starting_tools: [garden_list_beds]
+  groups:
+    watering:
+      description: Read and change watering schedules for garden beds.
+      tools: [watering_get_schedule, watering_set_schedule]
+    planting:
+      description: Record what is planted in each bed.
+      tools: [planting_list_crops, planting_add_crop]
+    weather:
+      description: Look up the local weather forecast.
+      tools: [weather_forecast]
+  tools:
+    garden_list_beds:
+      description: List the garden's beds with their ids and sizes.
+      parameters:
+        type: object
+        properties: {}
+        additionalProperties: false
+      simulated_output: '[{"id": "bed-1", "size_m2": 4}, {"id": "bed-2", "size_m2": 6}]'
+    watering_get_schedule:
+      description: Get the watering schedule of one bed.
+      parameters:
+        type: object
+        properties:
+          bed: {type: string, description: Bed id, for example bed-1.}
+        required: [bed]
+        additionalProperties: false
+      simulated_output: '{"bed": "bed-2", "schedule": null}'
+    watering_set_schedule:
+      description: Set when a bed is watered every day.
+      parameters:
+        type: object
+        properties:
+          bed: {type: string, description: Bed id, for example bed-1.}
+          time: {type: string, pattern: "^[0-2][0-9]:[0-5][0-9]$", description: 24-hour time, HH:MM.}
+          minutes: {type: integer, minimum: 1, maximum: 60, description: How long to water.}
+        required: [bed, time, minutes]
+        additionalProperties: false
+      simulated_output: Schedule saved.
+    planting_list_crops:
+      description: List the crops planted in one bed.
+      parameters:
+        type: object
+        properties:
+          bed: {type: string}
+        required: [bed]
+        additionalProperties: false
+      simulated_output: '["tomato", "basil"]'
+    planting_add_crop:
+      description: Record a new crop in a bed.
+      parameters:
+        type: object
+        properties:
+          bed: {type: string}
+          crop: {type: string}
+        required: [bed, crop]
+        additionalProperties: false
+      simulated_output: Crop recorded.
+    weather_forecast:
+      description: Get the forecast for the next few days.
+      parameters:
+        type: object
+        properties:
+          days: {type: integer, minimum: 1, maximum: 7}
+        required: [days]
+        additionalProperties: false
+      simulated_output: '[{"day": 1, "rain_mm": 0}, {"day": 2, "rain_mm": 3}]'
+
+shared_garden_loop: &garden_loop
+  enabled: true
+  mode: agentic
+  max_turns: 6
+  max_tool_steps: 6
+  stop_on_text_response: true
+  stop_on_environment_pass: true
+  continue_on_execution_error: true
+  require_final_text_after_pass: true
+  # Set explicitly so env-GRPO rollouts render the same text (it falls back
+  # to these loop values when env_training does not override them).
+  tool_result_format: json
+  final_text_prompt: >-
+    The requested change is complete. Reply to the user with a short
+    text-only confirmation. Do not call any more tools.
+
+scenarios:
+  tool_loading_garden_watering:
+    type: tool
+    environment_mode: provided
+    tool_call_format: openai_native
+    assistant_generation:
+      schema: use_tools_response
+    environment:
+      loop: *garden_loop
+      tool_loading:
+        <<: *garden_tool_loading
+        expected_groups: [watering]
+      assertions:
+        - {type: group_loaded, group: watering}
+        - type: tool_called
+          tool: watering_set_schedule
+          arguments: {bed: bed-2, time: "07:00", minutes: 10}
+    prompts:
+      assistant_system: |
+        You help a home gardener look after their garden. Use tools when you
+        need information or need to change something, and answer in plain
+        text otherwise.
+
+        {tool_catalogue}
+      user: |
+        OUTPUT ONLY the user request text.
+
+        Write a short, natural request from a gardener asking for bed-2 to be
+        watered every morning at 07:00 for 10 minutes.
+      assistant: |
+        Continue the task. Call only tools you can call now; load a tool group
+        first when the task needs one of its tools.

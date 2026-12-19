@@ -13,6 +13,7 @@ from .e2b_runtime import E2BEnvironmentRuntime
 from .fixture_parser import merge_environment_fixture, parse_environment_fixture
 from .local_runtime import LocalEnvironmentRuntime
 from .tool_executor import execute_response_tool_calls
+from .tool_loading import ToolLoadingSession
 from .types import (
     EnvironmentEpisodeTrace,
     EnvironmentIssue,
@@ -117,6 +118,7 @@ class EnvironmentSession:
     default_action: str = field(init=False, default="simulate")
     loop_mode: str = field(init=False, default="strict")
     continue_on_execution_error: bool = field(init=False, default=False)
+    tool_loading: Optional[ToolLoadingSession] = field(init=False, default=None)
     issues: List[EnvironmentIssue] = field(init=False, default_factory=list)
     executed_tools: List[ExecutedToolCall] = field(init=False, default_factory=list)
     steps: List[EnvironmentStepResult] = field(init=False, default_factory=list)
@@ -152,6 +154,10 @@ class EnvironmentSession:
             _merge_dicts(global_action_hints, override_action_hints),
             inline_action_hints,
         )
+        # Raises ToolLoadingConfigError (naming the bad key) on a malformed block.
+        self.tool_loading = ToolLoadingSession.from_environment_config(config)
+        if self.tool_loading is not None:
+            self.action_hints = _merge_dicts(self.action_hints, self.tool_loading.config.action_hints())
 
         override_key_hints = execution_overrides.get("key_hints")
         if not isinstance(override_key_hints, dict):
@@ -199,7 +205,10 @@ class EnvironmentSession:
             raise RuntimeError("Environment session is closed")
 
         step_issues: List[EnvironmentIssue] = []
-        before_signature = _snapshot_signature(self.runtime)
+        before_signature = self._state_signature()
+        turn_index = len(self.steps) + 1
+        if self.tool_loading is not None:
+            self.tool_loading.begin_turn(turn_index)
         try:
             executions, exec_issues = execute_response_tool_calls(
                 runtime=self.runtime,
@@ -219,24 +228,29 @@ class EnvironmentSession:
                 safe_errors=getattr(self.validator, "safe_errors", False),
                 max_tool_calls=(None if not getattr(self.validator, "bounded_execution", False)
                     else max(0, self.max_steps - len(self.executed_tools))),
+                call_gate=None if self.tool_loading is None else self.tool_loading.gate,
             )
         except Exception as exc:
             if getattr(self.validator, "safe_errors", False):
                 raise
             executions = []
             exec_issues = [EnvironmentIssue("error", f"Environment validation failed: {exc}")]
+        tool_loading_events = None
+        context_messages: List[Dict[str, str]] = []
+        if self.tool_loading is not None:
+            tool_loading_events, context_messages = self.tool_loading.end_turn()
 
         step_issues.extend(exec_issues)
         self.issues.extend(step_issues)
         self.executed_tools.extend(executions)
-        after_signature = _snapshot_signature(self.runtime)
+        after_signature = self._state_signature()
         state_changed = before_signature != after_signature
         has_errors = any(issue.level.lower() == "error" for issue in step_issues)
         recoverable_error = has_errors and all(issue.recoverable is not False for issue in step_issues)
         hard_error = has_errors and not (self.continue_on_execution_error and recoverable_error)
 
         step = EnvironmentStepResult(
-            turn_index=len(self.steps) + 1,
+            turn_index=turn_index,
             executed_tools=executions,
             issues=step_issues,
             hard_error=hard_error,
@@ -244,9 +258,18 @@ class EnvironmentSession:
             state_changed=state_changed,
             action_signature=_build_action_signature(executions),
             issue_signature=_build_issue_signature(step_issues),
+            tool_loading_events=tool_loading_events,
+            context_messages=context_messages,
         )
         self.steps.append(step)
         return step
+
+    def _state_signature(self) -> str:
+        """Runtime state plus loaded tool groups, so a load counts as progress."""
+        signature = _snapshot_signature(self.runtime)
+        if self.tool_loading is None:
+            return signature
+        return f"{signature}|tool_loading:{self.tool_loading.signature()}"
 
     def finalize(
         self,
@@ -280,7 +303,10 @@ class EnvironmentSession:
                 )
 
         if isinstance(self.assertions, list):
-            assertion_issues = _run_assertions(self.runtime, self.assertions)
+            runtime_assertions = [item for item in self.assertions if not _is_session_assertion(item)]
+            session_assertions = [item for item in self.assertions if _is_session_assertion(item)]
+            assertion_issues = _run_assertions(self.runtime, runtime_assertions)
+            assertion_issues.extend(_run_session_assertions(self, session_assertions))
             assertions_run = len(self.assertions)
             final_issues.extend(assertion_issues)
 
@@ -306,6 +332,7 @@ class EnvironmentSession:
             assertions_run=assertions_run,
             snapshot=snapshot,
             episode_trace=trace,
+            tool_loading=None if self.tool_loading is None else self.tool_loading.summary(),
         )
 
     def close(self) -> None:
@@ -595,6 +622,70 @@ def _run_assertions(runtime: EnvironmentRuntime, assertions: List[Dict[str, Any]
 
         issues.append(EnvironmentIssue("warning", f"Unknown assertion type: {atype}"))
 
+    return issues
+
+
+SESSION_ASSERTION_TYPES = frozenset({"tool_called", "group_loaded"})
+
+
+def _is_session_assertion(assertion: Any) -> bool:
+    return isinstance(assertion, dict) and str(assertion.get("type", "")).strip() in SESSION_ASSERTION_TYPES
+
+
+def _run_session_assertions(session: "EnvironmentSession", assertions: List[Dict[str, Any]]) -> List[EnvironmentIssue]:
+    """Assertions on the episode's calls rather than on runtime files.
+
+    ``tool_called``: some executed call to ``tool`` has ``status`` (default
+    ``ok``) and, when given, arguments containing every ``arguments`` key with
+    an equal value. ``group_loaded``: the tool group ``group`` was loaded.
+    """
+    issues: List[EnvironmentIssue] = []
+    for assertion in assertions:
+        atype = str(assertion.get("type", "")).strip()
+        if atype == "tool_called":
+            tool = str(assertion.get("tool", "")).strip()
+            if not tool:
+                issues.append(EnvironmentIssue("warning", "Assertion tool_called missing 'tool'"))
+                continue
+            status = str(assertion.get("status", "ok")).strip()
+            expected_args = assertion.get("arguments") if isinstance(assertion.get("arguments"), dict) else {}
+            matched = any(
+                call.name == tool
+                and call.status == status
+                and all(call.arguments.get(key) == value for key, value in expected_args.items())
+                for call in session.executed_tools
+            )
+            if not matched:
+                issues.append(
+                    EnvironmentIssue(
+                        "error",
+                        f"Assertion failed: no '{status}' call to '{tool}' with the expected arguments",
+                        code="assertion_tool_called",
+                        recoverable=False,
+                    )
+                )
+            continue
+        if atype == "group_loaded":
+            group = str(assertion.get("group", "")).strip()
+            if session.tool_loading is None:
+                issues.append(
+                    EnvironmentIssue(
+                        "error",
+                        "Assertion group_loaded requires a tool_loading block in the environment config",
+                        code="assertion_group_loaded",
+                        recoverable=False,
+                    )
+                )
+                continue
+            if group not in session.tool_loading.loaded:
+                issues.append(
+                    EnvironmentIssue(
+                        "error",
+                        f"Assertion failed: tool group '{group}' was not loaded",
+                        code="assertion_group_loaded",
+                        recoverable=False,
+                    )
+                )
     return issues
 
 

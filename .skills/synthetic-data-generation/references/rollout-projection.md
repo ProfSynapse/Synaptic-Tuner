@@ -128,6 +128,21 @@ Turns listed in `metadata.environment.harness_review.reviewer_voice_turns`
 are skipped. Rows carry `metadata.turn_index`. Use `metadata.seed_id` as the
 validation group key so an episode's turns stay together.
 
+### Rollout transcript (`--sft-transcript rollout`)
+
+The default `--sft-transcript tool_role` re-tags tool results as `tool`
+messages (rendered with a `tool_result:` prefix at template time) and drops
+the final-text request. An env-GRPO rollout shows neither of those. With
+`--sft-transcript rollout`, rows copy the messages exactly as the environment
+loop showed them: tool results, environment context messages (for example
+loaded tool schemas, trace kind `tool_context`) and the final-text request as
+the same user messages. Judge feedback, validation feedback and assistant
+turns that failed validation are dropped. Combined with
+`--sft-projection per_turn`, each row's prompt renders to the same tokens a
+GRPO rollout conditions on for that turn (for chat templates that render
+history prefix-stably), and only the assistant reply is trained. Rows carry
+`metadata.transcript: rollout`. See [tool-loading.md](tool-loading.md).
+
 ### DPO pairs from harness review (`--dpo-output`)
 
 For rollouts collected with `harness_review`, each REPLACE decision becomes a

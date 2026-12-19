@@ -193,6 +193,20 @@ def run_environment_episode(
                     "turn_index": turn_index,
                 }
             )
+        for context_message in getattr(step, "context_messages", None) or []:
+            # Environment context that follows the tool results (for example
+            # newly loaded tool schemas). The GRPO rollout appends the same
+            # messages in the same place, so both show identical text.
+            messages.append(dict(context_message))
+            conversation_trace.append(
+                {
+                    "role": context_message["role"],
+                    "kind": "tool_context",
+                    "content": context_message["content"],
+                    "turn_index": turn_index,
+                }
+            )
+            feedback = context_message["content"] if feedback is None else f"{feedback}\n\n{context_message['content']}"
 
         judge_result = _run_turn_judge(
             judge_turn=judge_turn,

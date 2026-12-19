@@ -52,6 +52,22 @@ class ExecutedToolCall:
 
 
 @dataclass
+class CallGateDecision:
+    """A pre-execution decision for one concrete tool call.
+
+    ``record`` set: the call is fully handled (answered or rejected) and the
+    executor appends it as-is. ``record`` unset and ``authorized``: the call
+    passed the gate's own schema checks and runs through the normal runtime
+    action path without the configured tool-schema checks.
+    """
+
+    record: Optional[ExecutedToolCall] = None
+    issues: List["EnvironmentIssue"] = field(default_factory=list)
+    authorized: bool = False
+    group: Optional[str] = None
+
+
+@dataclass
 class EnvironmentStepResult:
     """Execution result for one assistant turn inside an environment episode."""
 
@@ -64,9 +80,13 @@ class EnvironmentStepResult:
     state_changed: bool = False
     action_signature: Optional[str] = None
     issue_signature: Optional[str] = None
+    # Tool-loading events for this turn; ``None`` when tool loading is off.
+    tool_loading_events: Optional[List[Dict[str, Any]]] = None
+    # Messages to append after this turn's tool results (same in every loop).
+    context_messages: List[Dict[str, str]] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        payload = {
             "turn_index": self.turn_index,
             "executed_tools": [tool.to_dict() for tool in self.executed_tools],
             "issues": [issue.to_dict() for issue in self.issues],
@@ -77,6 +97,11 @@ class EnvironmentStepResult:
             "action_signature": self.action_signature,
             "issue_signature": self.issue_signature,
         }
+        if self.tool_loading_events is not None:
+            payload["tool_loading_events"] = list(self.tool_loading_events)
+        if self.context_messages:
+            payload["context_messages"] = [dict(message) for message in self.context_messages]
+        return payload
 
 
 @dataclass
@@ -112,6 +137,9 @@ class EnvironmentValidationResult:
     snapshot: Dict[str, Any] = field(default_factory=dict)
     episode_trace: Optional[EnvironmentEpisodeTrace] = None
     mode: Optional[str] = None
+    # Tool-loading summary (loaded groups, counts per kind, events); ``None``
+    # when tool loading is off.
+    tool_loading: Optional[Dict[str, Any]] = None
 
     def to_dict(self) -> Dict[str, Any]:
         payload = {
@@ -125,4 +153,6 @@ class EnvironmentValidationResult:
             payload["episode_trace"] = self.episode_trace.to_dict()
         if self.mode is not None:
             payload["mode"] = self.mode
+        if self.tool_loading is not None:
+            payload["tool_loading"] = self.tool_loading
         return payload
