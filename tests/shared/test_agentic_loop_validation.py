@@ -50,7 +50,7 @@ class _Session:
         self.executed.append(message)
         return _Step()
 
-    def finalize(self, *, expected_tools=None, total_turns=0, stop_reason="") -> _Preview:
+    def finalize(self, *, expected_tools=None, total_turns=0, stop_reason="", final_text=None, transcript=None, final=False) -> _Preview:
         return _Preview(passed=False)
 
     def close(self) -> None:

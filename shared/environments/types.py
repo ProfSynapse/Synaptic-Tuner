@@ -144,6 +144,9 @@ class EnvironmentValidationResult:
     # Tool-loading summary (loaded groups, counts per kind, events); ``None``
     # when tool loading is off.
     tool_loading: Optional[Dict[str, Any]] = None
+    # True on a preview whose final_text_* checks were skipped because the
+    # model has not replied yet: "passed" says nothing about those checks.
+    final_text_pending: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         payload = {
@@ -159,4 +162,6 @@ class EnvironmentValidationResult:
             payload["mode"] = self.mode
         if self.tool_loading is not None:
             payload["tool_loading"] = self.tool_loading
+        if self.final_text_pending:
+            payload["final_text_pending"] = True
         return payload

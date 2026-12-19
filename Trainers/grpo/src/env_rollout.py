@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 from shared.environments import EnvironmentValidator
 from shared.environments.external_executor import ExternalToolExecutor, ExternalToolExecutorConfig
 from shared.environments.tool_executor import format_tool_results_message
+from shared.environments.final_text import strip_reasoning
 from shared.environments.history import replay_prompt_history
 from shared.environments.tool_loading import ToolLoadingConfig, event_counts
 from shared.validation.parsing.response_parser import parse_response
@@ -542,7 +543,11 @@ def _run_single_episode(
             for context_message in getattr(step, "context_messages", None) or []:
                 messages.append(dict(context_message))
 
-            if stop_on_environment_pass and environment_preview.passed:
+            # A preview whose final-reply checks were skipped (no reply yet)
+            # proves nothing about them: never end or say "the task is
+            # complete" on it; wait for the model's own reply.
+            final_text_pending = bool(getattr(environment_preview, "final_text_pending", False))
+            if stop_on_environment_pass and environment_preview.passed and not final_text_pending:
                 if require_final_text_after_pass:
                     awaiting_final_text = True
                     messages.append({"role": "user", "content": final_text_prompt})
@@ -560,12 +565,26 @@ def _run_single_episode(
                     break
                 if stop_on_text_response:
                     stop_reason = "text_response"
+                    if final_text_pending:
+                        final_text_satisfied = True
                     break
 
+        # The final reply (when the episode ended on text) and every message
+        # shown to the model, for final_text_* assertions; same as SynthChat.
+        last_text = (
+            strip_reasoning(parsed.text_content).strip() if completion_text_parts and not parsed.has_tool_calls else ""
+        )
         environment_result = session.finalize(
             expected_tools=expected_tools if require_expected_tools else None,
             total_turns=len(session.steps),
             stop_reason=stop_reason,
+            final_text=last_text or None,
+            final=True,
+            transcript=[
+                str(message.get("content"))
+                for message in messages
+                if message.get("role") in {"system", "user", "tool"} and isinstance(message.get("content"), str)
+            ],
         )
     finally:
         session.close()

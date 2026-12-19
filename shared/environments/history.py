@@ -77,9 +77,17 @@ def parse_history(environment_config: Optional[Mapping[str, Any]]) -> List[Dict[
         return []
     if not isinstance(raw, list) or not raw:
         raise EnvironmentHistoryError("environment.history must be a non-empty list of turns")
+    steps = parse_steps(raw, "environment.history")
+    if steps[0]["role"] != "user":
+        raise EnvironmentHistoryError("environment.history must start with a user turn")
+    return steps
+
+
+def parse_steps(raw: Sequence[Any], where_prefix: str) -> List[Dict[str, Any]]:
+    """Parse ``user`` / ``assistant`` / ``tool_calls`` items into replay steps (see :func:`parse_history`)."""
     steps: List[Dict[str, Any]] = []
     for position, item in enumerate(raw, start=1):
-        where = f"environment.history[{position}]"
+        where = f"{where_prefix}[{position}]"
         if not isinstance(item, Mapping) or len(item) != 1 or next(iter(item)) not in _STEP_KEYS:
             raise EnvironmentHistoryError(f"{where} must have exactly one key: {', '.join(_STEP_KEYS)}")
         key, value = next(iter(item.items()))
@@ -92,8 +100,6 @@ def parse_history(environment_config: Optional[Mapping[str, Any]]) -> List[Dict[
                 steps.append({"role": "assistant", "message": {"role": "assistant", "content": value.strip()}})
             continue
         steps.append({"role": "assistant", "message": _tool_call_message(value, where, position)})
-    if steps[0]["role"] != "user":
-        raise EnvironmentHistoryError("environment.history must start with a user turn")
     return steps
 
 

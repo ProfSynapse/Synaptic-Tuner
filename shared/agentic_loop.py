@@ -15,6 +15,7 @@ from shared.environments.history import (
     TRACE_HISTORY_USER,
     replay_history_step,
 )
+from shared.environments.final_text import strip_reasoning
 from shared.environments.tool_executor import format_tool_results_message
 from shared.environments.tool_loading import tool_message_content
 
@@ -192,6 +193,10 @@ def run_environment_episode(
         else:
             messages.append({"role": "assistant", "content": stringify(response.message)})
 
+        if awaiting_final_text and native_inputs_only and _response_has_tool_calls(validation, response.message):
+            # Natively, looking further after the checks pass is allowed: the
+            # model was never told the task is done, so carry on.
+            awaiting_final_text = False
         if awaiting_final_text:
             turns[-1].final_text_turn = True
             judge_result = _run_turn_judge(
@@ -302,7 +307,10 @@ def run_environment_episode(
                     "turn_index": turn_index,
                 }
             )
-        if stop_on_environment_pass and environment_preview.passed:
+        # A preview whose final-reply checks were skipped proves nothing about
+        # them: never end or nudge on it; wait for the model's own reply.
+        final_text_pending = bool(getattr(environment_preview, "final_text_pending", False))
+        if stop_on_environment_pass and environment_preview.passed and not final_text_pending:
             if require_final_text_after_pass:
                 awaiting_final_text = True
                 completion_prompt = final_text_prompt or (
@@ -351,12 +359,20 @@ def run_environment_episode(
 
         if stop_on_text_response:
             stop_reason = "text_response"
+            if final_text_pending:
+                # The model replied on its own after the work; the final
+                # finalize judges that reply.
+                final_text_satisfied = True
             break
 
+    final_text, transcript = _final_reply_and_sources(messages, final_response, validation_ok=bool(turns) and _validation_passed(turns[-1].validation))
     environment_result = session.finalize(
         expected_tools=expected_tools if require_expected_tools else None,
         total_turns=len(turns),
         stop_reason=stop_reason,
+        final_text=final_text,
+        transcript=transcript,
+        final=True,
     )
     return AgenticEpisodeResult(
         final_response=final_response,
@@ -544,6 +560,28 @@ def _replay_history(
             kind = TRACE_HISTORY_TOOL_FEEDBACK if position == 0 else TRACE_HISTORY_TOOL_CONTEXT
             new_trace.append({"role": item["role"], "kind": kind, "content": item["content"]})
     return new_messages + messages[lead:], new_trace + trace[lead:]
+
+
+def _final_reply_and_sources(
+    messages: Sequence[Mapping[str, Any]],
+    final_response: Any,
+    *,
+    validation_ok: bool,
+) -> "tuple[Optional[str], List[str]]":
+    """The episode's final text reply (``None`` unless it ended on one) and its sources.
+
+    Sources are every system, user and tool message text the model was shown;
+    the model's own assistant turns never ground its claims.
+    """
+    sources = [
+        str(message.get("content"))
+        for message in messages
+        if message.get("role") in {"system", "user", "tool"} and isinstance(message.get("content"), str)
+    ]
+    if not validation_ok or _response_has_tool_calls(None, final_response):
+        return None, sources
+    text = strip_reasoning(_extract_text_content(final_response)).strip()
+    return (text or None), sources
 
 
 def _messages_to_trace(messages: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:

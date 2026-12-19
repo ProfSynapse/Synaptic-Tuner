@@ -262,3 +262,30 @@ def test_malformed_history_fails_before_any_model_call():
                 randomize_params=False,
             )
     assert requests_seen == []
+
+
+def test_a_proof_that_does_not_hold_fails_before_any_model_call():
+    from shared.environments.proof import ProofError
+
+    scenario = ScenarioLoader(SCENARIOS).get_scenario("tool_loading_garden_watering")
+    environment = {
+        **scenario["environment"],
+        "proof": {
+            "world": "can",
+            "solution": [
+                # Calls a watering tool before loading its group: the world does not hold.
+                {"tool_calls": [{"name": "watering_set_schedule", "arguments": {"bed": "bed-2", "time": "07:00", "minutes": 10}}]},
+                {"assistant": "Done."},
+            ],
+        },
+    }
+    with fake_openai_server([]) as (port, requests_seen, _pending):
+        generator = _generator(LMStudioClient(host="127.0.0.1", port=port, model="local-test-model"))
+        with pytest.raises(ProofError, match="can world fails"):
+            generator.generate_single(
+                scenario_key="tool_loading_garden_watering",
+                scenario={**scenario, "environment": environment},
+                max_iterations=1,
+                randomize_params=False,
+            )
+    assert requests_seen == []

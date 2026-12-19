@@ -643,6 +643,13 @@ def _build_sft_row(
     return full_row
 
 
+def _proof_world(metadata: Dict[str, Any]) -> Optional[str]:
+    environment = metadata.get("resolved_environment_config") or {}
+    proof = environment.get("proof") if isinstance(environment, dict) else None
+    world = proof.get("world") if isinstance(proof, dict) else None
+    return world if isinstance(world, str) else None
+
+
 def _build_full_sft_row(
     path: Path,
     line_index: int,
@@ -677,6 +684,11 @@ def _build_full_sft_row(
     }
     if transcript != SFT_TRANSCRIPT_TOOL_ROLE:
         row_metadata["transcript"] = transcript
+    world = _proof_world(metadata)
+    if world is not None:
+        # Matched-twin scenarios: "can" or "cannot", so the share of each can
+        # be checked and rebalanced at export.
+        row_metadata["world"] = world
 
     return _attach_judge_metadata({
         "conversations": conversations,
