@@ -8,6 +8,7 @@ Usage: Called by SynthChatGenerator._generate_agentic_episode in generator.py
        when a scenario is configured for environment-backed agentic execution.
 """
 
+import hashlib
 import json
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Mapping, Tuple
@@ -149,7 +150,12 @@ class NativeTeacher:
     Used with ``assistant_generation.mode: native`` and tool-loading
     ``delivery: tool_list``. Each request carries the episode's messages and
     the tool list in force, ``tool_choice: auto``, and nothing else: no
-    response schema, no teacher instructions, no final-text request. The
+    response schema, no teacher instructions, no final-text request.
+    ``teacher_guidance`` is the one opt-in exception: text added to the
+    system message of every request the teacher is sent (for example how
+    replies should sound before the application sends such an instruction
+    itself). It is never part of the episode's messages, its trace or its
+    training rows; the summary records its SHA-256 so rows show it was used. The
     server's separated reasoning is kept on the assistant message as
     ``reasoning_content`` (with ``reasoning_tokens`` when reported).
     Malformed native calls (arguments that are not a JSON object) are
@@ -163,6 +169,10 @@ class NativeTeacher:
         self.temperature = float(config.get("temperature", 0.7))
         self.max_tokens = int(config.get("max_tokens", 4096))
         self.resend_reasoning = bool(config.get("resend_reasoning", False))
+        guidance = config.get("teacher_guidance")
+        if guidance is not None and (not isinstance(guidance, str) or not guidance.strip()):
+            raise ValueError("assistant_generation.teacher_guidance must be a non-empty string")
+        self.teacher_guidance: Optional[str] = guidance.strip() if isinstance(guidance, str) else None
         self.invalid_calls = 0
         self.truncated_replies = 0
         self.steps = 0
@@ -197,7 +207,7 @@ class NativeTeacher:
             tools = session.tool_loading.tool_list()
             started = time.time()
             reply = self.client.native_tool_chat(
-                messages=[dict(message) for message in messages],
+                messages=self._teacher_view(messages),
                 tools=tools,
                 temperature=self.temperature,
                 max_tokens=self.max_tokens,
@@ -217,6 +227,17 @@ class NativeTeacher:
             return AgenticModelResponse(message=message, raw={"message": message}, latency_s=time.time() - started)
 
         return respond
+
+    def _teacher_view(self, messages: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+        """The messages as sent: copies, with the guidance after the first system message's text."""
+        sent = [dict(message) for message in messages]
+        if self.teacher_guidance is None:
+            return sent
+        for message in sent:
+            if message.get("role") == "system" and isinstance(message.get("content"), str):
+                message["content"] = f"{message['content']}\n\n{self.teacher_guidance}"
+                return sent
+        return [{"role": "system", "content": self.teacher_guidance}, *sent]
 
     def validate(self, message: Any) -> Dict[str, Any]:
         if self._last_finish_reason == "length":
@@ -243,12 +264,15 @@ class NativeTeacher:
         return {"passed": True, "issues": [], "tool_calls": list((message or {}).get("tool_calls") or [])}
 
     def summary(self) -> Dict[str, Any]:
-        return {
+        summary: Dict[str, Any] = {
             "steps": self.steps,
             "invalid_calls": self.invalid_calls,
             "truncated_replies": self.truncated_replies,
             "resend_reasoning": self.resend_reasoning,
         }
+        if self.teacher_guidance is not None:
+            summary["teacher_guidance_sha256"] = hashlib.sha256(self.teacher_guidance.encode("utf-8")).hexdigest()
+        return summary
 
 
 def synthchat_loop_response(

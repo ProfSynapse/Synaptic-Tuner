@@ -164,6 +164,19 @@ environment:
     Declare worked-out values (a total, a date difference, a count) in
     `allowed`. Names in prose are left to a judge.
   - `tool_not_called`: a tool that must not be used.
+  - `final_text_flags`: patterns reported for review, never a failure. Each
+    entry is `{id, pattern, ignore_case?, max_chars?}` (a Python regex;
+    `max_chars` checks only replies at most that long). A match is a
+    `final_text_flag` warning naming the id and the matched text, for
+    style checks such as emoji or stock openers:
+
+    ```yaml
+    - type: final_text_flags
+      flags:
+        - {id: emoji, pattern: "[\\U0001F300-\\U0001FAFF\\u2600-\\u27BF]"}
+        - {id: stock_opener, pattern: "^\\s*(found it|great question)\\b", ignore_case: true}
+        - {id: heading_on_short_reply, pattern: "(?m)^#{1,6} ", max_chars: 400}
+    ```
 - A correct "I can't" passes like any other episode, and its rows are kept.
   Make the twin's checks satisfiable by looking alone (`must_try`), or the
   loop stops before the reply. Rows carry `world: can|cannot` in metadata,
@@ -180,12 +193,21 @@ assistant_generation:
   temperature: 0.7
   max_tokens: 4096
   resend_reasoning: false   # default: earlier steps' reasoning is not sent back
+  teacher_guidance: |       # optional: for the teacher only, never in rows
+    Lead with the answer. No emoji.
 ```
 
 - Each request is the episode's messages plus the tool list in force, with
   `tool_choice: auto`. Nothing else is added: no response schema, no teacher
   instructions, no final-text request (after the environment passes, the
   model replies on its own). The scenario's `prompts.assistant` is not used.
+- `teacher_guidance` is the one opt-in exception: text added after the first
+  system message's text in every request the teacher is sent, for guidance
+  the application does not send itself yet (such as how replies should
+  sound). The episode's messages, trace and projected rows never contain it;
+  `metadata.environment.native_teacher.teacher_guidance_sha256` records that
+  it was used. When the application starts sending such text, put it in the
+  system message instead so rows carry it.
 - The server's separated reasoning is kept on each assistant step as
   `reasoning_content` (with `reasoning_tokens` when reported). Each step also
   records `follows`: `user` or `tool`.
