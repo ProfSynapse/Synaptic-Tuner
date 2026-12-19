@@ -42,8 +42,16 @@ TRACE_HISTORY_USER = "history_user"
 TRACE_HISTORY_ASSISTANT = "history_assistant"
 TRACE_HISTORY_TOOL_FEEDBACK = "history_tool_feedback"
 TRACE_HISTORY_TOOL_CONTEXT = "history_tool_context"
+# tool_list delivery: one native ``tool`` message per earlier tool call.
+TRACE_HISTORY_TOOL_RESULT = "history_tool_result"
 HISTORY_TRACE_KINDS = frozenset(
-    {TRACE_HISTORY_USER, TRACE_HISTORY_ASSISTANT, TRACE_HISTORY_TOOL_FEEDBACK, TRACE_HISTORY_TOOL_CONTEXT}
+    {
+        TRACE_HISTORY_USER,
+        TRACE_HISTORY_ASSISTANT,
+        TRACE_HISTORY_TOOL_FEEDBACK,
+        TRACE_HISTORY_TOOL_CONTEXT,
+        TRACE_HISTORY_TOOL_RESULT,
+    }
 )
 
 _STEP_KEYS = ("user", "assistant", "tool_calls")

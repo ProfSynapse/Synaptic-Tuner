@@ -268,3 +268,52 @@ scenarios:
         Continue the task. Call only tools you can call now; load a tool group
         first when the task needs one of its tools, and do not reload a group
         that is already loaded.
+
+  # Mid-conversation start in the tool_list format, teacher answering
+  # natively. The replayed history is native too: each earlier tool call is
+  # an assistant tool_call followed by a tool message with the same compact
+  # answer a live call gets, and the first live request's tool list already
+  # includes the planting tools the history loaded.
+  tool_loading_garden_midstream_tool_list:
+    type: tool
+    environment_mode: provided
+    tool_call_format: openai_native
+    assistant_generation:
+      mode: native
+      temperature: 0.7
+      max_tokens: 4096
+    environment:
+      loop: *garden_loop
+      tool_loading:
+        <<: *garden_tool_loading
+        expected_groups: [planting, watering]
+        best_path: {tool_calls: 3}
+        presentation:
+          delivery: tool_list
+      history:
+        - user: What is planted in bed-1 at the moment?
+        - tool_calls:
+            - {name: load_tool_group, arguments: {group: planting}}
+        - tool_calls:
+            - {name: planting_list_crops, arguments: {bed: bed-1}}
+        - assistant: Bed-1 has tomato and basil.
+      assertions:
+        - {type: group_loaded, group: watering}
+        - type: tool_called
+          tool: planting_add_crop
+          arguments: {bed: bed-2, crop: lettuce}
+        - type: tool_called
+          tool: watering_set_schedule
+          arguments: {bed: bed-2, time: "07:00", minutes: 10}
+    prompts:
+      assistant_system: |
+        You help a home gardener look after their garden. Use tools when you
+        need information or need to change something, and answer in plain
+        text otherwise.
+      user: |
+        OUTPUT ONLY the user request text.
+
+        The gardener just asked what is planted in bed-1 and got an answer.
+        Write their short, natural follow-up: they have planted lettuce in
+        bed-2, want it recorded, and want bed-2 watered every morning at 07:00
+        for 10 minutes.

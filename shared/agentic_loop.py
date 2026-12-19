@@ -11,6 +11,7 @@ from shared.environments.history import (
     TRACE_HISTORY_ASSISTANT,
     TRACE_HISTORY_TOOL_CONTEXT,
     TRACE_HISTORY_TOOL_FEEDBACK,
+    TRACE_HISTORY_TOOL_RESULT,
     TRACE_HISTORY_USER,
     replay_history_step,
 )
@@ -112,6 +113,7 @@ def run_environment_episode(
     conversation_trace = _messages_to_trace(messages)
     stringify = stringify_response or _default_stringify_response
     if history:
+        history_loading = getattr(session, "tool_loading", None)
         messages, conversation_trace = _replay_history(
             messages=messages,
             trace=conversation_trace,
@@ -119,6 +121,7 @@ def run_environment_episode(
             session=session,
             stringify=stringify,
             tool_result_format=tool_result_format,
+            native=bool(history_loading is not None and history_loading.config.tool_list_delivery),
         )
     turns: List[AgenticEpisodeTurn] = []
     final_response: Any = None
@@ -495,8 +498,15 @@ def _replay_history(
     session: EnvironmentSession,
     stringify: Callable[[Any], str],
     tool_result_format: str,
+    native: bool = False,
 ) -> "tuple[List[Dict[str, Any]], List[Dict[str, Any]]]":
-    """Insert replayed earlier turns after the leading system messages."""
+    """Insert replayed earlier turns after the leading system messages.
+
+    ``native`` (tool_list delivery): earlier tool-call turns stay native
+    assistant messages, each call followed by a ``tool`` message with its
+    ``tool_call_id`` and the same compact answer a live call gets, so the
+    history reads exactly as a deployed harness would have recorded it.
+    """
     lead = 0
     while lead < len(messages) and messages[lead].get("role") == "system":
         lead += 1
@@ -509,6 +519,23 @@ def _replay_history(
             continue
         message = dict(step["message"])
         text = stringify(message)
+        if native:
+            new_messages.append(_native_assistant_message(message))
+            new_trace.append({"role": "assistant", "kind": TRACE_HISTORY_ASSISTANT, "content": text, "raw": message})
+            if not message.get("tool_calls"):
+                continue
+            executed = session.execute_history_response(message)
+            for tool_message in _native_tool_messages(message, executed.executed_tools):
+                new_messages.append(tool_message)
+                new_trace.append(
+                    {
+                        "role": "tool",
+                        "kind": TRACE_HISTORY_TOOL_RESULT,
+                        "tool_call_id": tool_message["tool_call_id"],
+                        "content": tool_message["content"],
+                    }
+                )
+            continue
         new_messages.append({"role": "assistant", "content": text})
         new_trace.append({"role": "assistant", "kind": TRACE_HISTORY_ASSISTANT, "content": text, "raw": message})
         follow = replay_history_step(session, message, tool_result_format)
