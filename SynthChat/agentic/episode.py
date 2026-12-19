@@ -153,7 +153,9 @@ class NativeTeacher:
     server's separated reasoning is kept on the assistant message as
     ``reasoning_content`` (with ``reasoning_tokens`` when reported).
     Malformed native calls (arguments that are not a JSON object) are
-    rejected and counted, never repaired.
+    rejected and counted, never repaired. So are replies cut off at the
+    token limit (``finish_reason: length``): half a thought or half an
+    answer must never become a training target.
     """
 
     def __init__(self, client: Any, config: Mapping[str, Any]):
@@ -162,7 +164,9 @@ class NativeTeacher:
         self.max_tokens = int(config.get("max_tokens", 4096))
         self.resend_reasoning = bool(config.get("resend_reasoning", False))
         self.invalid_calls = 0
+        self.truncated_replies = 0
         self.steps = 0
+        self._last_finish_reason: Optional[str] = None
 
     @classmethod
     def from_scenario(
@@ -200,6 +204,7 @@ class NativeTeacher:
                 tool_choice="auto",
             )
             self.steps += 1
+            self._last_finish_reason = reply.get("finish_reason")
             message: Dict[str, Any] = {
                 "role": "assistant",
                 "content": reply.get("content") if isinstance(reply.get("content"), str) and reply.get("content") else None,
@@ -214,6 +219,13 @@ class NativeTeacher:
         return respond
 
     def validate(self, message: Any) -> Dict[str, Any]:
+        if self._last_finish_reason == "length":
+            self.truncated_replies += 1
+            return {
+                "passed": False,
+                "issues": [{"level": "error", "message": "native reply cut off at the token limit (finish_reason: length)"}],
+                "tool_calls": [],
+            }
         problems = []
         for call in (message or {}).get("tool_calls") or []:
             function = call.get("function") if isinstance(call, Mapping) else None
@@ -231,7 +243,12 @@ class NativeTeacher:
         return {"passed": True, "issues": [], "tool_calls": list((message or {}).get("tool_calls") or [])}
 
     def summary(self) -> Dict[str, Any]:
-        return {"steps": self.steps, "invalid_calls": self.invalid_calls, "resend_reasoning": self.resend_reasoning}
+        return {
+            "steps": self.steps,
+            "invalid_calls": self.invalid_calls,
+            "truncated_replies": self.truncated_replies,
+            "resend_reasoning": self.resend_reasoning,
+        }
 
 
 def synthchat_loop_response(
@@ -481,6 +498,8 @@ def generate_agentic_episode(
         environment_trace["native_teacher"] = native.summary()
         if native.invalid_calls:
             stage_failures.append("native_call_invalid")
+        if native.truncated_replies:
+            stage_failures.append("native_reply_truncated")
     if review_state is not None:
         environment_trace["harness_review"] = review_state.summary(review_config.replace_budget)
     return final_response, example, {

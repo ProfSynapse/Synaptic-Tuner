@@ -47,8 +47,9 @@ def fake_openai_server(replies):
             # A string is the reply's content; a dict is the whole assistant
             # message (for example native tool_calls and reasoning_content).
             message = {"role": "assistant", **reply} if isinstance(reply, dict) else {"role": "assistant", "content": reply}
+            finish = message.pop("finish_reason", None) or ("tool_calls" if message.get("tool_calls") else "stop")
             payload = {
-                "choices": [{"message": message, "finish_reason": "tool_calls" if message.get("tool_calls") else "stop"}],
+                "choices": [{"message": message, "finish_reason": finish}],
                 "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
             }
             data = json.dumps(payload).encode("utf-8")

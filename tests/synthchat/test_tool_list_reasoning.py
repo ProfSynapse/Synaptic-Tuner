@@ -130,7 +130,7 @@ def test_native_teacher_sees_exactly_the_model_inputs_and_reasoning_is_kept():
     assert steps[1]["raw"]["reasoning_content"] == ""
     assert not any(turn["kind"] == "final_text_request" for turn in trace)
     assert result.example["metadata"]["environment"]["native_teacher"] == {
-        "steps": 3, "invalid_calls": 0, "resend_reasoning": False,
+        "steps": 3, "invalid_calls": 0, "truncated_replies": 0, "resend_reasoning": False,
     }
 
 
@@ -140,6 +140,17 @@ def test_malformed_native_call_is_rejected_and_counted():
     result, _, _ = _generate(bad)
     assert "native_call_invalid" in result.stage_failures
     assert result.example["metadata"]["environment"]["native_teacher"]["invalid_calls"] == 1
+
+
+@pytest.mark.parametrize("cut_at", [0, 2])
+def test_a_reply_cut_off_at_the_token_limit_is_rejected_and_counted(cut_at):
+    replies = [dict(reply) for reply in NATIVE_REPLIES]
+    replies[cut_at] = {**replies[cut_at], "finish_reason": "length"}
+    result, _, _ = _generate(replies[: cut_at + 1])
+    assert "native_reply_truncated" in result.stage_failures
+    assert result.success is False
+    summary = result.example["metadata"]["environment"]["native_teacher"]
+    assert summary["truncated_replies"] == 1 and summary["steps"] == cut_at + 1
 
 
 # ---------------------------------------------------------------------------
