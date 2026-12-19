@@ -133,9 +133,10 @@ _TOP_LEVEL_KEYS = {
     "presentation",
 }
 _BEST_PATH_KEYS = {"tool_calls"}
-_LOADER_KEYS = {"name", "group_argument", "description", "allow_multiple", "extra_parameters"}
+_LOADER_KEYS = {"name", "group_argument", "group_description", "description", "allow_multiple", "extra_parameters"}
 _GROUP_KEYS = {"description", "tools"}
-_TOOL_KEYS = {"description", "parameters", "simulated_output", "action"}
+_TOOL_KEYS = {"description", "parameters", "simulated_output", "answers", "action"}
+_ANSWER_KEYS = {"arguments", "output", "loads"}
 _PRESENTATION_KEYS = {
     "delivery",
     "schema_style",
@@ -156,6 +157,22 @@ class ToolLoadingConfigError(ValueError):
 
 
 @dataclass(frozen=True)
+class ToolAnswer:
+    """A simulated answer used when a call's arguments include every ``arguments`` value.
+
+    ``loads`` names groups that a successful call also loads (as an
+    application's skill activation can load the tools the skill needs).
+    """
+
+    arguments: Mapping[str, Any]
+    output: str
+    loads: Tuple[str, ...] = ()
+
+    def matches(self, arguments: Mapping[str, Any]) -> bool:
+        return all(key in arguments and arguments[key] == value for key, value in self.arguments.items())
+
+
+@dataclass(frozen=True)
 class ToolSpec:
     """One scenario-supplied tool."""
 
@@ -164,6 +181,11 @@ class ToolSpec:
     parameters: Mapping[str, Any]
     simulated_output: Optional[str] = None
     action: Optional[str] = None
+    # Checked in order; the first match answers, else ``simulated_output``.
+    answers: Tuple[ToolAnswer, ...] = ()
+
+    def answer_for(self, arguments: Mapping[str, Any]) -> Optional[ToolAnswer]:
+        return next((answer for answer in self.answers if answer.matches(arguments)), None)
 
 
 @dataclass(frozen=True)
@@ -180,6 +202,8 @@ class LoaderSpec:
     description: str
     allow_multiple: bool
     extra_parameters: Mapping[str, Any]
+    # The group argument's own description in the loader's schema.
+    group_description: Optional[str] = None
 
     def parameters_schema(self) -> Dict[str, Any]:
         group_schema: Dict[str, Any] = {"type": "string", "minLength": 1}
@@ -190,7 +214,9 @@ class LoaderSpec:
                     {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1},
                 ]
             }
-        properties: Dict[str, Any] = {self.group_argument: {**group_schema, "description": "Name of the tool group to load."}}
+        properties: Dict[str, Any] = {
+            self.group_argument: {**group_schema, "description": self.group_description or "Name of the tool group to load."}
+        }
         properties.update(dict(self.extra_parameters))
         return {
             "type": "object",
@@ -278,6 +304,13 @@ class ToolLoadingConfig:
         for tool in list(starting) + list(owner):
             if tool not in tools:
                 raise ToolLoadingConfigError(f"tool '{tool}' has no schema in tool_loading.tools")
+        for spec in tools.values():
+            for index, answer in enumerate(spec.answers):
+                for name in answer.loads:
+                    if name not in groups:
+                        raise ToolLoadingConfigError(
+                            f"tool_loading.tools.{spec.name}.answers[{index}].loads names unknown group '{name}'"
+                        )
 
         expected_raw = raw.get("expected_groups")
         expected: Optional[Tuple[str, ...]] = None
@@ -328,7 +361,10 @@ class ToolLoadingConfig:
             self.presentation.loader_description_template,
             {"intro": self.loader.description, "groups": "\n".join(lines)},
         )
-        properties: Dict[str, Any] = {self.loader.group_argument: {"type": "string", "enum": list(self.groups)}}
+        group_schema: Dict[str, Any] = {"type": "string", "enum": list(self.groups)}
+        if self.loader.group_description:
+            group_schema["description"] = self.loader.group_description
+        properties: Dict[str, Any] = {self.loader.group_argument: group_schema}
         properties.update(json.loads(json.dumps(dict(self.loader.extra_parameters))))
         parameters = {
             "type": "object",
@@ -614,9 +650,38 @@ class ToolLoadingSession:
         if spec.action:
             # Runs through the executor's runtime action mapping (action hints).
             return CallGateDecision(authorized=True, group=group)
-        output = spec.simulated_output if spec.simulated_output is not None else DEFAULT_SIMULATED_OUTPUT
+        answer = spec.answer_for(args)
+        if answer is not None:
+            output = answer.output
+        else:
+            output = spec.simulated_output if spec.simulated_output is not None else DEFAULT_SIMULATED_OUTPUT
+        if answer is not None and answer.loads:
+            output = self._load_from_answer(name, answer.loads, output)
         record = ExecutedToolCall(name=name, arguments=args, status="ok", output=output, recoverable=False)
         return CallGateDecision(record=record, authorized=True, group=group)
+
+    def _load_from_answer(self, tool: str, groups: Sequence[str], output: str) -> str:
+        """Load the groups a tool's answer names, as a loader call would.
+
+        They become callable from the next turn. Each new one is a ``load``
+        event for ``tool``; one already loaded is left alone and never counted
+        as a needless load, because the model chose the tool, not the group.
+        The answer's own text is the model's result, plus each group's schemas
+        in ``tool_result`` delivery or a context message in ``message``
+        delivery; in ``tool_list`` delivery the request's tool list grows.
+        """
+        presentation = self.config.presentation
+        texts = [output]
+        for group in dict.fromkeys(groups):
+            if group in self.loaded or group in self.pending:
+                continue
+            self.pending.append(group)
+            self._record(EVENT_LOAD, tool, group, None, level=None)
+            if presentation.delivery == DELIVERY_MESSAGE:
+                self._pending_messages.append(self.config.render_loaded(group, presentation.loaded_message_template))
+            elif presentation.delivery == DELIVERY_TOOL_RESULT:
+                texts.append(self.config.render_loaded(group, presentation.loaded_template))
+        return "\n\n".join(texts)
 
     def _run_external(self, name: str, args: Dict[str, Any], group: Optional[str]) -> CallGateDecision:
         reply = self.executor.run(
@@ -824,6 +889,15 @@ def _string_list(value: Any, where: str) -> List[str]:
     return names
 
 
+def _optional_text(raw: Mapping[str, Any], key: str, where: str) -> Optional[str]:
+    value = raw.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ToolLoadingConfigError(f"{where}.{key} must be a non-empty string")
+    return value.strip()
+
+
 def _required_text(raw: Mapping[str, Any], key: str, where: str) -> str:
     value = raw.get(key)
     if not isinstance(value, str) or not value.strip():
@@ -858,6 +932,9 @@ def _parse_tools(raw: Any) -> Dict[str, ToolSpec]:
         simulated = entry.get("simulated_output")
         if simulated is not None and not isinstance(simulated, str):
             simulated = json.dumps(simulated, ensure_ascii=False)
+        answers = _parse_answers(entry.get("answers"), f"{where}.answers")
+        if answers and entry.get("action") is not None:
+            raise ToolLoadingConfigError(f"{where}: answers and action cannot both be set")
         action = entry.get("action")
         if action is not None and (not isinstance(action, str) or not action.strip()):
             raise ToolLoadingConfigError(f"{where}.action must be a non-empty string")
@@ -867,8 +944,33 @@ def _parse_tools(raw: Any) -> Dict[str, ToolSpec]:
             parameters=_check_schema(entry.get("parameters", {"type": "object", "properties": {}}), f"{where}.parameters"),
             simulated_output=simulated,
             action=action.strip().lower() if isinstance(action, str) else None,
+            answers=answers,
         )
     return tools
+
+
+def _parse_answers(raw: Any, where: str) -> Tuple[ToolAnswer, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list) or not raw:
+        raise ToolLoadingConfigError(f"{where} must be a non-empty list of answers")
+    answers: List[ToolAnswer] = []
+    for index, entry in enumerate(raw):
+        at = f"{where}[{index}]"
+        if not isinstance(entry, Mapping):
+            raise ToolLoadingConfigError(f"{at} must be a mapping")
+        _reject_unknown_keys(entry, _ANSWER_KEYS, at)
+        arguments = entry.get("arguments", {})
+        if not isinstance(arguments, Mapping):
+            raise ToolLoadingConfigError(f"{at}.arguments must map argument names to values")
+        if "output" not in entry or entry["output"] is None:
+            raise ToolLoadingConfigError(f"{at}.output is required")
+        output = entry["output"]
+        if not isinstance(output, str):
+            output = json.dumps(output, ensure_ascii=False)
+        loads = tuple(_string_list(entry["loads"], f"{at}.loads")) if entry.get("loads") is not None else ()
+        answers.append(ToolAnswer(arguments=json.loads(json.dumps(arguments)), output=output, loads=loads))
+    return tuple(answers)
 
 
 def _parse_loader(raw: Any) -> LoaderSpec:
@@ -893,6 +995,7 @@ def _parse_loader(raw: Any) -> LoaderSpec:
         name=_required_text(raw, "name", "tool_loading.loader"),
         group_argument=group_argument.strip(),
         description=str(raw.get("description") or "Load a tool group. Its tools can be called from your next turn.").strip(),
+        group_description=_optional_text(raw, "group_description", "tool_loading.loader"),
         allow_multiple=allow_multiple,
         extra_parameters=json.loads(json.dumps(dict(extra))),
     )

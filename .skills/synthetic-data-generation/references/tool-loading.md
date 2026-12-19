@@ -21,6 +21,7 @@ environment:
     loader:
       name: load_tool_group          # the tool the model calls to load a group
       group_argument: group          # argument naming the group (default: group)
+      group_description: "..."       # optional: that argument's description in the loader schema
       description: Load a group of tools. Its tools can be called from your next turn.
       allow_multiple: false          # true: the argument may also be a list of groups
       extra_parameters: {}           # optional extra JSON-Schema properties
@@ -35,6 +36,14 @@ environment:
         parameters: {type: object, properties: {...}, required: [...], additionalProperties: false}
         simulated_output: Schedule saved.   # optional canned result (default "simulated")
         action: write                        # optional: run as a runtime file action instead
+      guide_open:
+        description: Open a guide by name.
+        parameters: {...}
+        simulated_output: '{"outcome":"unavailable"}'   # answer when no `answers` entry matches
+        answers:                     # optional, checked in order; not with `action`
+          - arguments: {name: watering}              # matches when the call has these values
+            output: {outcome: completed, result: {name: watering}}
+            loads: [watering]                        # optional: groups this answer also loads
     expected_groups: [watering]      # optional; [] means the task needs no load
     best_path: {tool_calls: 2}       # optional; fewest tool calls (loads included) from the start state
     presentation: {...}              # optional; see below
@@ -65,9 +74,19 @@ an external tool executor can only be enabled by the person running the job.
   does not run it and returns a recoverable error that says what to do. Use
   `loop.mode: agentic` (or `continue_on_execution_error: true`) so the episode
   continues after such an error.
-- Tools without `action` are simulated and return `simulated_output`. With
-  `action` they go through the runtime file actions (`read`, `write`, `search`,
-  ...), and the scenario schema replaces the global tool schema checks. An
+- Tools without `action` are simulated. The first `answers` entry whose
+  `arguments` all equal the call's (other arguments are ignored; `{}` matches
+  any call) gives the result, else `simulated_output`. So a file reader can
+  answer per path and refuse unknown paths through `simulated_output`.
+- An answer's `loads` loads those groups as a loader call would (callable from
+  the next turn), for tools whose result brings tools with it, such as a skill
+  activation that loads the tools the skill needs. Each new group is a `load`
+  event for that tool; a group already loaded is left alone and is not a
+  needless load. The model sees the answer's own `output` (in `tool_result`
+  delivery followed by the group's schemas, in `message` delivery plus the
+  usual context message; in `tool_list` delivery the tool list grows).
+- Tools with `action` go through the runtime file actions (`read`, `write`,
+  `search`, ...), and the scenario schema replaces the global tool schema checks. An
   operator-enabled external command (below) takes precedence over both.
 
 ## Recorded outcomes
@@ -162,7 +181,17 @@ environment:
     when both sides give one. Numbered-list markers are ignored, and negative
     numbers and numbers before a comma are checked.
     Declare worked-out values (a total, a date difference, a count) in
-    `allowed`. Names in prose are left to a judge.
+    `allowed`, or set `arithmetic: true` to also accept any number that is
+    the sum or difference of two numbers the model was shown (one step).
+    Any such sum passes, even a coincidental one, so leave it off in a
+    cannot world whose missing figure could be one. Quoted text is compared with typographic dashes and
+    apostrophes folded to plain ones and spacing around a dash ignored, and
+    the model's own tool-call arguments ground a quote (the words it
+    searched for), never another kind of value. Quoted text found nowhere
+    does not fail the check: it is a `final_text_unmatched_quote` warning in
+    the result for a judge to rule on, since a model may rightly quote a
+    label it proposes. Names in prose and claims the model was not shown are
+    left to a judge too (`final_judge`, which sees the environment result).
   - `tool_not_called`: a tool that must not be used.
   - `final_text_flags`: patterns reported for review, never a failure. Each
     entry is `{id, pattern, ignore_case?, max_chars?}` (a Python regex;
@@ -176,6 +205,21 @@ environment:
         - {id: emoji, pattern: "[\\U0001F300-\\U0001FAFF\\u2600-\\u27BF]"}
         - {id: stock_opener, pattern: "^\\s*(found it|great question)\\b", ignore_case: true}
         - {id: heading_on_short_reply, pattern: "(?m)^#{1,6} ", max_chars: 400}
+    ```
+  - `tool_arguments_match`: every call to `tool` keeps its arguments within
+    bounds. `items` (optional) is a JSON pointer to a list whose entries are
+    checked; `fields` maps a field to a regex its value must match in full;
+    `equal_except: {fields: [a, b], ignore: <regex>}` requires those fields
+    to be identical once `ignore` matches are removed. A tool never called
+    passes (pair it with `tool_called`). For an edit that may change only a
+    time:
+
+    ```yaml
+    - type: tool_arguments_match
+      tool: doc_patch
+      items: /edits
+      fields: {find: "(?s).*3\\s?pm.*", replace: "(?s).*4\\s?pm.*"}
+      equal_except: {fields: [find, replace], ignore: "\\b[34]\\s?pm\\b"}
     ```
 - A correct "I can't" passes like any other episode, and its rows are kept.
   Make the twin's checks satisfiable by looking alone (`must_try`), or the

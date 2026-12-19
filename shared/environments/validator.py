@@ -700,7 +700,9 @@ def _run_assertions(runtime: EnvironmentRuntime, assertions: List[Dict[str, Any]
     return issues
 
 
-SESSION_ASSERTION_TYPES = frozenset({"tool_called", "tool_not_called", "group_loaded"}) | FINAL_TEXT_ASSERTION_TYPES
+SESSION_ASSERTION_TYPES = (
+    frozenset({"tool_called", "tool_not_called", "group_loaded", "tool_arguments_match"}) | FINAL_TEXT_ASSERTION_TYPES
+)
 
 
 def _is_session_assertion(assertion: Any) -> bool:
@@ -755,6 +757,9 @@ def _run_session_assertions(session: "EnvironmentSession", assertions: List[Dict
                     )
                 )
             continue
+        if atype == "tool_arguments_match":
+            issues.extend(_tool_arguments_match(session, assertion))
+            continue
         if atype == "group_loaded":
             group = str(assertion.get("group", "")).strip()
             if session.tool_loading is None:
@@ -779,6 +784,79 @@ def _run_session_assertions(session: "EnvironmentSession", assertions: List[Dict
     return issues
 
 
+_ARGUMENTS_MATCH_KEYS = {"type", "id", "tool", "items", "fields", "equal_except"}
+
+
+def _tool_arguments_match(session: "EnvironmentSession", assertion: Dict[str, Any]) -> List[EnvironmentIssue]:
+    """``tool_arguments_match``: every call to ``tool`` keeps its arguments within bounds.
+
+    ``items`` (optional) is a JSON pointer to a list in the arguments; each
+    entry is checked, else the arguments object itself. ``fields`` maps a
+    field to a regular expression its string value must match in full.
+    ``equal_except`` (``{fields: [a, b], ignore: <regex>}``) requires those
+    fields to be identical once text matching ``ignore`` is removed (an edit
+    that changes only a time). A tool never called passes; pair it with
+    ``tool_called``.
+    """
+    code = "assertion_tool_arguments_match"
+
+    def malformed(problem: str) -> List[EnvironmentIssue]:
+        return [EnvironmentIssue("error", f"Assertion tool_arguments_match is malformed: {problem}", code=code, recoverable=False)]
+
+    unknown = sorted(set(assertion) - _ARGUMENTS_MATCH_KEYS)
+    if unknown:
+        return malformed(f"unknown keys: {', '.join(unknown)}")
+    tool = str(assertion.get("tool", "")).strip()
+    fields = assertion.get("fields") or {}
+    equal = assertion.get("equal_except")
+    if not tool or not isinstance(fields, dict) or (not fields and not equal):
+        return malformed("needs a tool and fields and/or equal_except")
+    try:
+        patterns = {name: re.compile(str(pattern)) for name, pattern in fields.items()}
+        if equal is not None:
+            if not isinstance(equal, dict) or not isinstance(equal.get("fields"), list) or len(equal["fields"]) < 2:
+                return malformed("equal_except needs fields (two or more) and ignore")
+            ignore = re.compile(str(equal.get("ignore", "")))
+    except re.error as exc:
+        return malformed(f"bad regex: {exc}")
+    pointer = assertion.get("items")
+    problems: List[str] = []
+    calls = [call for call in session.executed_tools if call.name == tool]
+    for number, call in enumerate(calls, start=1):
+        entries: Any = call.arguments
+        if pointer:
+            for part in str(pointer).strip("/").split("/"):
+                key = part.replace("~1", "/").replace("~0", "~")
+                if isinstance(entries, dict):
+                    entries = entries.get(key)
+                elif isinstance(entries, list) and key.isdigit() and int(key) < len(entries):
+                    entries = entries[int(key)]
+                else:
+                    entries = None
+            if not isinstance(entries, list):
+                problems.append(f"call {number}: {pointer} is not a list")
+                continue
+        else:
+            entries = [entries]
+        for index, entry in enumerate(entries):
+            where = f"call {number}" + (f" {pointer}/{index}" if pointer else "")
+            if not isinstance(entry, dict):
+                problems.append(f"{where}: not an object")
+                continue
+            for name, pattern in patterns.items():
+                value = entry.get(name)
+                if not isinstance(value, str) or pattern.fullmatch(value) is None:
+                    problems.append(f"{where}: {name} {json.dumps(value, ensure_ascii=False)[:120]} does not match")
+            if equal is not None:
+                names = [str(name) for name in equal["fields"]]
+                values = [entry.get(name) for name in names]
+                if not all(isinstance(value, str) for value in values) or len({ignore.sub("", value) for value in values}) != 1:
+                    problems.append(f"{where}: {', '.join(names)} differ beyond what may change")
+    if problems:
+        return [EnvironmentIssue("error", f"Assertion failed: '{tool}' arguments out of bounds: {'; '.join(problems)}", code=code, recoverable=False)]
+    return []
+
+
 def _final_text_assertion(session: "EnvironmentSession", assertion: Dict[str, Any], atype: str) -> List[EnvironmentIssue]:
     """``final_text_*`` checks on the final reply; skipped while there is none.
 
@@ -787,7 +865,11 @@ def _final_text_assertion(session: "EnvironmentSession", assertion: Dict[str, An
     own; pair it with ``final_text_grounded`` and tool checks.
     ``final_text_grounded``: every specific value of ``kinds`` (default all)
     in the reply appears in this episode's transcript or in ``allowed``
-    (worked-out values the scenario declares, such as a total).
+    (worked-out values the scenario declares, such as a total). An
+    ungrounded number, percent, date, time, file name or link fails it.
+    Ungrounded quoted text is flagged for a judge as a warning
+    (``final_text_unmatched_quote``) instead: a model may rightly quote a label
+    it proposes. The model's own tool-call arguments ground quotes.
     ``final_text_flags``: ``flags`` (``{id, pattern, ignore_case?,
     max_chars?}``) the reply is checked against for review, such as emoji or
     stock openers. Each match is a ``final_text_flag`` warning naming the flag
@@ -806,13 +888,21 @@ def _final_text_assertion(session: "EnvironmentSession", assertion: Dict[str, An
                 getattr(session, "_transcript", []),
                 kinds=assertion.get("kinds") or VALUE_KINDS,
                 allowed=assertion.get("allowed") or [],
+                own_arguments=_argument_texts(call.arguments for call in session.executed_tools),
+                arithmetic=bool(assertion.get("arithmetic", False)),
             )
         except ValueError as exc:
             return [EnvironmentIssue("error", f"Assertion final_text_grounded is malformed: {exc}", code=code, recoverable=False)]
-        if missing:
-            listed = ", ".join(f"{value.kind} '{value.text}'" for value in missing)
-            return [EnvironmentIssue("error", f"Assertion failed: the final reply has values not found in the episode: {listed}", code=code, recoverable=False)]
-        return []
+        issues: List[EnvironmentIssue] = []
+        values = [value for value in missing if value.kind != "quote"]
+        quotes = [value for value in missing if value.kind == "quote"]
+        if values:
+            listed = ", ".join(f"{value.kind} '{value.text}'" for value in values)
+            issues.append(EnvironmentIssue("error", f"Assertion failed: the final reply has values not found in the episode: {listed}", code=code, recoverable=False))
+        if quotes:
+            listed = ", ".join(value.text for value in quotes)
+            issues.append(EnvironmentIssue("warning", f"For review: the final reply quotes text not found in the episode: {listed}", code="final_text_unmatched_quote", recoverable=False))
+        return issues
     if atype == "final_text_flags":
         try:
             flags = parse_reply_flags(assertion.get("flags"))
@@ -831,6 +921,25 @@ def _final_text_assertion(session: "EnvironmentSession", assertion: Dict[str, An
     if atype == "final_text_not_contains_any" and found:
         return [EnvironmentIssue("error", "Assertion failed: the final reply contains a forbidden text", code=code, recoverable=False)]
     return []
+
+
+def _argument_texts(arguments: Iterable[Any]) -> List[str]:
+    """Every string value in tool-call arguments, nested ones included."""
+    texts: List[str] = []
+
+    def walk(value: Any) -> None:
+        if isinstance(value, str):
+            texts.append(value)
+        elif isinstance(value, dict):
+            for item in value.values():
+                walk(item)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+
+    for item in arguments:
+        walk(item)
+    return texts
 
 
 def _snapshot_signature(runtime: EnvironmentRuntime) -> str:

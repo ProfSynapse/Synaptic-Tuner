@@ -5,14 +5,17 @@ dates, times, quoted text, file names, URLs) that do not appear anywhere in the
 episode's own messages and tool results, nor in the scenario's declared
 worked-out values. Formats are normalised before comparing (``1,200`` and
 ``1200``, ``7:00`` and ``07:00``, ``May 3`` and ``2026-05-03`` share a form), and
-each failure names the value. Names in prose are not checked here; leave them
-to a judge.
+each failure names the value. Quoted text is compared with typographic
+dashes and apostrophes folded to plain ones, and the model's own tool-call
+arguments ground a quote (the words it searched for) but no other kind of
+value. Names in prose are not checked here; leave them to a judge.
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from typing import Iterable, List, Optional, Sequence, Set, Tuple
 
 VALUE_KINDS: Tuple[str, ...] = ("url", "filename", "quote", "date", "time", "percent", "number")
@@ -83,6 +86,28 @@ def _number(text: str) -> str:
     return str(int(value)) if value == int(value) else repr(value).rstrip("0").rstrip(".")
 
 
+# Typographic dashes and apostrophes a writer may use for plain ones.
+_TYPOGRAPHIC = str.maketrans({
+    "\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-", "\u2014": "-", "\u2015": "-", "\u2212": "-",
+    "\u2018": "'", "\u2019": "'", "\u02bc": "'",
+})
+_DASH_SPACING = re.compile(r"\s*-\s*")
+
+
+def _fold_text(text: str) -> str:
+    """Text as quotes are compared: case- and space-insensitive, typographic dashes
+    and apostrophes made plain, and spacing around a dash ignored ("only — the"
+    matches "only - the" and "only-the")."""
+    folded = " ".join((text or "").translate(_TYPOGRAPHIC).split()).lower()
+    return _DASH_SPACING.sub("-", folded)
+
+
+def _quote_normal(text: str) -> str:
+    """Quoted text as compared, without the sentence punctuation a writer puts inside
+    the quotation marks ("Garden plans." quotes "Garden plans")."""
+    return _fold_text(text).strip(" .,;:!?")
+
+
 def _time(hour: str, minute: str, meridiem: Optional[str]) -> str:
     h = int(hour)
     if meridiem:
@@ -130,11 +155,11 @@ def extract_values(
         take("filename", match, match.group(0).lower())
     masked = _mask(text, spans)
     for match in _PATTERNS["quote"].finditer(masked):
-        quoted = match.group(1) or match.group(2)
+        quoted = _quote_normal(match.group(1) or match.group(2))
         if mask_quotes:
-            take("quote", match, " ".join(quoted.split()).lower())
+            take("quote", match, quoted)
         elif "quote" in wanted:
-            values.append(Value("quote", match.group(0), " ".join(quoted.split()).lower()))
+            values.append(Value("quote", match.group(0), quoted))
     masked = _mask(text, spans)
     for match in _PATTERNS["datetime_iso"].finditer(masked):
         year, month, day, hour, minute = match.groups()
@@ -196,17 +221,34 @@ def ungrounded_values(
     *,
     kinds: Iterable[str] = VALUE_KINDS,
     allowed: Iterable[str] = (),
+    own_arguments: Sequence[str] = (),
+    arithmetic: bool = False,
 ) -> List[Value]:
-    """Values in ``reply`` that ``sources`` and ``allowed`` do not ground."""
+    """Values in ``reply`` that ``sources`` and ``allowed`` do not ground.
+
+    ``own_arguments`` are the text values of the model's own tool calls. They
+    ground quoted text only: a model may quote what it searched for, but a
+    number or date it passed to a tool is still its own claim.
+    ``arithmetic``: a number is also grounded when it is the sum or the
+    difference of two grounded numbers (the room left under a limit, a line
+    reduced by an overshoot). One step only, so a chain of made-up figures
+    still fails.
+    """
     kinds = list(kinds)
     unknown = sorted(set(kinds) - set(VALUE_KINDS))
     if unknown:
         raise ValueError(f"unknown value kinds: {', '.join(unknown)} (allowed: {', '.join(VALUE_KINDS)})")
     grounded = _grounding_set(list(sources) + [str(item) for item in allowed])
-    haystack = " ".join(" ".join((text or "").split()).lower() for text in list(sources) + [str(a) for a in allowed])
+    texts = list(sources) + [str(item) for item in allowed]
+    haystack = " ".join(" ".join((text or "").split()).lower() for text in texts)
+    quote_haystack = " ".join(_fold_text(text) for text in texts + [str(item) for item in own_arguments])
+    one_step = _one_step_results(grounded) if arithmetic else set()
     missing: List[Value] = []
     for value in extract_values(reply or "", kinds):
-        if value.kind in {"quote", "filename", "url"}:
+        if value.kind == "quote":
+            if value.normal in quote_haystack:
+                continue
+        elif value.kind in {"filename", "url"}:
             if value.normal in haystack:
                 continue
         elif value.kind == "date":
@@ -219,8 +261,28 @@ def ungrounded_values(
             continue
         elif value.kind == "number" and ("percent", value.normal) in grounded:
             continue
+        elif value.kind == "number" and _decimal(value.normal) in one_step:
+            continue
         missing.append(value)
     return missing
+
+
+def _decimal(text: str) -> Optional[Decimal]:
+    try:
+        return Decimal(text)
+    except InvalidOperation:
+        return None
+
+
+def _one_step_results(grounded: Set[Tuple[str, str]]) -> Set[Decimal]:
+    """Every sum and positive difference of two grounded numbers (percents included)."""
+    numbers = sorted({d for kind, normal in grounded if kind in {"number", "percent"} for d in [_decimal(normal)] if d is not None})
+    results: Set[Decimal] = set()
+    for index, first in enumerate(numbers):
+        for second in numbers[index:]:
+            results.add((first + second).normalize())
+            results.add(abs(first - second).normalize())
+    return {result for result in results if result != 0}
 
 
 _THINK_BLOCK = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
