@@ -207,7 +207,11 @@ assistant_generation:
   sound). The episode's messages, trace and projected rows never contain it;
   `metadata.environment.native_teacher.teacher_guidance_sha256` records that
   it was used. When the application starts sending such text, put it in the
-  system message instead so rows carry it.
+  system message instead so rows carry it. The teacher's own reasoning can
+  still refer to it ("the guidance says to..."; one step in 43 did in a
+  local sample), which would teach a model to cite instructions it is never
+  given: project with `--sft-reasoning-leak-pattern` (for example
+  `"\\bguidance\\b"`) so such targets are rejected.
 - The server's separated reasoning is kept on each assistant step as
   `reasoning_content` (with `reasoning_tokens` when reported). Each step also
   records `follows`: `user` or `tool`.
