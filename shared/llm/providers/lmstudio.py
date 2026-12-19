@@ -1,12 +1,18 @@
 """LM Studio provider implementation."""
 
 import json
+import re
 import requests
 from typing import Dict, Any, List
 
 from ..base import BaseLLMClient
 from ..exceptions import LLMConnectionError, LLMResponseError
 from ..usage import LLMCompletionV1, LLMStructuredV1, usage_from_openai_block
+
+
+# A leading reasoning block that thinking models emit in ``content`` when the
+# server is not set to separate reasoning from the answer.
+_LEADING_REASONING_RE = re.compile(r"^\s*<think>.*?</think>\s*", re.DOTALL)
 
 
 # WSL troubleshooting message
@@ -112,8 +118,9 @@ class LMStudioClient(BaseLLMClient):
         Note: LM Studio may not support response_format parameter.
         We add JSON instructions to the system prompt instead.
         """
-        # Inject JSON schema instructions into messages
-        enhanced_messages = messages.copy()
+        # Inject JSON schema instructions into copies of the messages; the
+        # caller's dicts are reused across retries and must not change.
+        enhanced_messages = [dict(msg) for msg in messages]
 
         # Add JSON instruction to first system message or create one
         json_instruction = f"\n\nYou must respond with valid JSON matching this schema:\n{json.dumps(schema, indent=2)}\n\nRespond ONLY with valid JSON, no other text."
@@ -152,7 +159,7 @@ class LMStudioClient(BaseLLMClient):
                 raise LLMResponseError("Empty response from LM Studio")
 
             # Try to extract JSON if wrapped in markdown or other text
-            content = content.strip()
+            content = _LEADING_REASONING_RE.sub("", content, count=1).strip()
 
             # Strip LM Studio channel tags if present
             # Example: <|start|>assistant<|channel|>commentary to=functions.send_message <|constrain|>json<|message|>{...}
