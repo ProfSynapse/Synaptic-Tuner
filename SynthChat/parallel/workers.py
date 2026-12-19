@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 from shared.environments import EnvironmentValidator
+from shared.environments.external_executor import ExternalToolExecutor, ExternalToolExecutorConfig
 
 from ..utils.logger import get_logger
 from ..engine import ImprovementEngine
@@ -31,6 +32,11 @@ def serialize_environment_options(environment_validator: Optional[EnvironmentVal
         "timeout_seconds": environment_validator.timeout_seconds,
         "tool_schema_path": str(environment_validator.tool_schema_path),
         "execution_config_path": str(environment_validator.execution_config_path),
+        "external_executor": (
+            None
+            if getattr(environment_validator, "external_executor", None) is None
+            else environment_validator.external_executor.config.to_dict()
+        ),
     }
 
 
@@ -46,6 +52,11 @@ def create_environment_validator_from_options(options: Dict) -> Optional[Environ
         timeout_seconds=float((options or {}).get("timeout_seconds", 120.0)),
         tool_schema_path=(options or {}).get("tool_schema_path"),
         execution_config_path=(options or {}).get("execution_config_path"),
+        external_executor=(
+            None
+            if not (options or {}).get("external_executor")
+            else ExternalToolExecutor(ExternalToolExecutorConfig.from_mapping(options["external_executor"]))
+        ),
     )
 
 

@@ -102,6 +102,7 @@ ENV_GRPO_CONFIG_SCHEMA = {
         "final_text_prompt": None,
         "continue_on_execution_error": None,
         "tool_result_format": None,
+        "external_tool_executor": None,
         "token_faithful": None,
         "context_token_policy": None,
         "runtime": {

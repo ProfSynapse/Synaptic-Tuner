@@ -178,8 +178,17 @@ supplies a command that receives each call and returns the result.
   from scenario or generated environment content; such keys are rejected.
 * **No shell.** `argv` is a list. The call travels as one JSON object on stdin;
   model-produced data never reaches the command line.
-* **Limits.** Wall-clock timeout, stdout and stderr byte caps (the process is
-  killed when a cap is exceeded), bounded error text.
+* **Limits.** Wall-clock timeout, stdout and stderr byte caps, bounded error
+  text. The whole call, including cleanup, ends within the timeout plus a fixed
+  2-second allowance, even when the command leaves processes running.
+* **Leftover processes.** Everything the command starts is stopped when the call
+  ends. POSIX: the command leads its own process group, its exit is detected
+  without reaping it (Linux `waitid(WNOWAIT)`, macOS kqueue), and the group is
+  signalled only while the leader is unreaped, so a reused group id is never
+  signalled. Windows: a kill-on-close Job Object, which also reaches children
+  of a parent that has already exited. A clean exit with leftovers returns the
+  reply written before exit; if leftovers cannot be stopped and still hold the
+  pipes, the call fails.
 * **Protocol.** Request `{"protocol": "synaptic-tool-call/v1", "tool", "arguments",
   "group", "loaded_groups"}`; response `{"status": "ok"|"error", "output",
   "error", "classification"}`. `classification: wrong_arguments` lets the

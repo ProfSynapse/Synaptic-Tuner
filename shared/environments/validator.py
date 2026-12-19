@@ -12,6 +12,7 @@ from .base import EnvironmentRuntime
 from .e2b_runtime import E2BEnvironmentRuntime
 from .fixture_parser import merge_environment_fixture, parse_environment_fixture
 from .local_runtime import LocalEnvironmentRuntime
+from .external_executor import ExternalToolExecutor, ExternalToolExecutorError, reject_executor_keys
 from .tool_executor import execute_response_tool_calls
 from .tool_loading import ToolLoadingSession
 from .types import (
@@ -45,7 +46,11 @@ class EnvironmentValidator:
         timeout_seconds: float = 120.0,
         tool_schema_path: Optional[str] = None,
         execution_config_path: Optional[str] = None,
+        external_executor: Optional[ExternalToolExecutor] = None,
     ):
+        """``external_executor`` is the operator's opt-in command for scenario
+        tool calls (see external_executor.py). It is only ever passed here by
+        the person running the job, never read from environment configs."""
         backend_normalized = (backend or "local").strip().lower()
         if backend_normalized not in {"local", "e2b"}:
             raise ValueError(f"Unsupported environment backend: {backend}")
@@ -59,6 +64,7 @@ class EnvironmentValidator:
             Path(execution_config_path) if execution_config_path else DEFAULT_EXECUTION_CONFIG_PATH
         )
 
+        self.external_executor = external_executor
         self.tool_schema = _load_yaml_file(self.tool_schema_path)
         self.execution_config = _load_execution_config(self.execution_config_path)
 
@@ -154,10 +160,13 @@ class EnvironmentSession:
             _merge_dicts(global_action_hints, override_action_hints),
             inline_action_hints,
         )
+        # Scenario and generated environments may never configure command execution.
+        reject_executor_keys(config)
         # Raises ToolLoadingConfigError (naming the bad key) on a malformed block.
         self.tool_loading = ToolLoadingSession.from_environment_config(config)
         if self.tool_loading is not None:
             self.action_hints = _merge_dicts(self.action_hints, self.tool_loading.config.action_hints())
+            self.tool_loading.executor = getattr(self.validator, "external_executor", None)
 
         override_key_hints = execution_overrides.get("key_hints")
         if not isinstance(override_key_hints, dict):
@@ -230,6 +239,9 @@ class EnvironmentSession:
                     else max(0, self.max_steps - len(self.executed_tools))),
                 call_gate=None if self.tool_loading is None else self.tool_loading.gate,
             )
+        except ExternalToolExecutorError:
+            # The operator's command failed: stop loudly, never score it as the model's mistake.
+            raise
         except Exception as exc:
             if getattr(self.validator, "safe_errors", False):
                 raise

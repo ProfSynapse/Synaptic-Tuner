@@ -21,6 +21,7 @@ from typing import Dict, Optional
 
 from shared.llm import create_client
 from shared.environments import EnvironmentValidator
+from shared.environments.external_executor import ExternalToolExecutor, ExternalToolExecutorConfig
 from .utils.yaml_loader import load_yaml
 
 from .modes.generate import generate_mode
@@ -89,8 +90,16 @@ def create_environment_validator(settings: Dict, args) -> Optional[EnvironmentVa
         backend = env_settings.get("backend", "local" if env_enabled else "none")
     backend = backend.lower()
 
+    # Operator opt-in only: the command that runs scenario tool calls comes
+    # from this CLI flag, never from scenario or generated content.
+    executor_config_path = getattr(args, "tool_executor_config", None)
     if backend == "none":
+        if executor_config_path:
+            raise SystemExit("--tool-executor-config needs an environment backend (--env-backend local or e2b)")
         return None
+    external_executor = (
+        ExternalToolExecutor(ExternalToolExecutorConfig.load(executor_config_path)) if executor_config_path else None
+    )
 
     template = args.env_template if args.env_template is not None else env_settings.get("template")
     timeout_seconds = (
@@ -115,6 +124,7 @@ def create_environment_validator(settings: Dict, args) -> Optional[EnvironmentVa
         timeout_seconds=float(timeout_seconds),
         tool_schema_path=tool_schema_path,
         execution_config_path=execution_config_path,
+        external_executor=external_executor,
     )
 
 
@@ -183,6 +193,15 @@ def main():
         "--env-exec-config",
         default=None,
         help="Path to environment execution rules YAML",
+    )
+    generate_parser.add_argument(
+        "--tool-executor-config",
+        default=None,
+        help=(
+            "Operator YAML with an 'external_tool_executor' mapping (argv list, limits). Enables an "
+            "external command that runs calls to scenario-supplied tools in tool-loading episodes. "
+            "Scenario and generated content can never enable this."
+        ),
     )
 
     # Improve command

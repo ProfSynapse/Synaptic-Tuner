@@ -1,0 +1,12 @@
+# Operator config for an external tool executor. Pass it on the command line
+# (SynthChat: --tool-executor-config) or copy the mapping into the env-GRPO
+# training config as env_training.external_tool_executor. Never put it in a
+# scenario: environment configs that mention an executor are rejected.
+external_tool_executor:
+  argv: [python, examples/tool_executor/garden_checker.py]   # a list; no shell is used
+  timeout_seconds: 10
+  max_output_bytes: 100000
+  max_stderr_bytes: 16000
+  # cwd: path/to/app            # optional working directory
+  # tools: [watering_set_schedule]   # optional: only these tools go to the command
+  # env_passthrough: [MY_APP_CONFIG] # variable names the command may see (values never stored here)

@@ -384,6 +384,10 @@ class ToolLoadingSession:
         self.turn_index = 0
         self._turn_event_start = 0
         self._pending_messages: List[str] = []
+        # Optional operator-enabled command that runs authorized calls to
+        # scenario tools (ExternalToolExecutor). Set by the environment
+        # session from the validator, never from environment config.
+        self.executor: Any = None
 
     @classmethod
     def from_environment_config(cls, environment_config: Optional[Mapping[str, Any]]) -> Optional["ToolLoadingSession"]:
@@ -461,12 +465,32 @@ class ToolLoadingSession:
             message = self.config.message("wrong_arguments", {"tool": name, "problems": problems})
             return self._blocked(name, args, EVENT_WRONG_ARGUMENTS, message, group=group, status="error")
 
+        if self.executor is not None and self.executor.handles(name):
+            return self._run_external(name, args, group)
         if spec.action:
             # Runs through the executor's runtime action mapping (action hints).
             return CallGateDecision(authorized=True, group=group)
         output = spec.simulated_output if spec.simulated_output is not None else DEFAULT_SIMULATED_OUTPUT
         record = ExecutedToolCall(name=name, arguments=args, status="ok", output=output, recoverable=False)
         return CallGateDecision(record=record, authorized=True, group=group)
+
+    def _run_external(self, name: str, args: Dict[str, Any], group: Optional[str]) -> CallGateDecision:
+        reply = self.executor.run(
+            tool=name,
+            arguments=args,
+            group=group,
+            loaded_groups=list(self.loaded),
+            turn_index=self.turn_index,
+        )
+        if reply.status == "ok":
+            record = ExecutedToolCall(name=name, arguments=args, status="ok", output=reply.output or "", recoverable=False)
+            return CallGateDecision(record=record, authorized=True, group=group)
+        if reply.classification == EVENT_WRONG_ARGUMENTS:
+            issue = self._record(EVENT_WRONG_ARGUMENTS, name, group, reply.error, level="error")
+        else:
+            issue = EnvironmentIssue("error", reply.error, code=ISSUE_CODE_PREFIX + "tool_error", recoverable=True)
+        record = ExecutedToolCall(name=name, arguments=args, status="error", error=reply.error, recoverable=True)
+        return CallGateDecision(record=record, issues=[issue], authorized=True, group=group)
 
     def _handle_loader(self, name: str, args: Dict[str, Any]) -> CallGateDecision:
         loader = self.config.loader

@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 logger = logging.getLogger(__name__)
 
 from shared.environments import EnvironmentValidator
+from shared.environments.external_executor import ExternalToolExecutor, ExternalToolExecutorConfig
 from shared.environments.tool_executor import format_tool_results_message
 from shared.environments.tool_loading import event_counts
 from shared.validation.parsing.response_parser import parse_response
@@ -289,6 +290,16 @@ def build_rollout_func(
         generate_rollout_completions = getattr(openenv_module, "generate_rollout_completions")
     faithful = _resolve_faithful_mode(env_training_cfg, runtime_support)
     template_kwargs = dict(chat_template_kwargs or {})
+    # Operator opt-in (training config only): an external command that runs
+    # calls to scenario-supplied tools. Validated once, before any rollout.
+    executor_cfg = env_training_cfg.get("external_tool_executor")
+    external_executor = (
+        None
+        if executor_cfg is None
+        else ExternalToolExecutor(
+            ExternalToolExecutorConfig.from_mapping(executor_cfg, source="env_training.external_tool_executor")
+        )
+    )
 
     def rollout_func(prompts: List[str], trainer) -> Dict[str, List[Any]]:
         results: List[EpisodeRolloutResult] = []
@@ -304,6 +315,7 @@ def build_rollout_func(
                     env_training_cfg=env_training_cfg,
                     faithful=faithful,
                     chat_template_kwargs=template_kwargs,
+                    external_executor=external_executor,
                 )
             )
 
@@ -354,12 +366,17 @@ def _run_single_episode(
     env_training_cfg: Dict[str, Any],
     faithful: bool = False,
     chat_template_kwargs: Optional[Mapping[str, Any]] = None,
+    external_executor: Optional[ExternalToolExecutor] = None,
 ) -> EpisodeRolloutResult:
     tokenizer = trainer.processing_class
     template_kwargs = dict(chat_template_kwargs or {})
     stop_token_ids = _stop_token_ids(trainer, tokenizer)
     env_backend = str(env_training_cfg.get("env_backend") or "local")
-    validator = EnvironmentValidator(backend=env_backend)
+    validator = (
+        EnvironmentValidator(backend=env_backend)
+        if external_executor is None
+        else EnvironmentValidator(backend=env_backend, external_executor=external_executor)
+    )
     messages = [dict(msg) for msg in spec.prompt_messages]
     system_prompt = _first_system_prompt(messages)
     session = validator.start_session(

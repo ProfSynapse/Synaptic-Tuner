@@ -82,6 +82,7 @@ python -m SynthChat.run generate [options]
 | `--env-api-key` | E2B API key override | `E2B_API_KEY` env var |
 | `--env-tool-schema` | Path to custom tool schema YAML | From settings / default |
 | `--env-exec-config` | Path to custom execution-rules YAML | From settings / default |
+| `--tool-executor-config` | Operator YAML enabling an external command for scenario tool calls in tool-loading episodes (see `tool-loading.md`) | Disabled |
 
 **Examples:**
 
