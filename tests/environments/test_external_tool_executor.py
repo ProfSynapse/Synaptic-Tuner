@@ -396,3 +396,172 @@ def test_example_checker_drives_the_example_scenario():
         assert result.tool_loading["counts"]["wrong_arguments"] == 1
     finally:
         session.close()
+
+
+# ---------------------------------------------------------------------------
+# Lingering child processes: the whole call stays within the limit
+# ---------------------------------------------------------------------------
+
+# Time the executor may add after the configured timeout for cleanup (kill,
+# reap, drain). Tests allow a little more for slow CI machines.
+CLEANUP_MARGIN = 6.0
+
+LINGERING_PARENT = """
+import json, os, subprocess, sys, time
+sys.stdin.buffer.read()
+pid_file = {pid_file!r}
+child = subprocess.Popen(
+    [sys.executable, "-c", "import os, time; open(%r, 'w').write(str(os.getpid())); time.sleep(20)" % pid_file],
+    stdout={child_stdout},
+)
+while not os.path.exists(pid_file) or not open(pid_file).read():
+    time.sleep(0.01)
+print(json.dumps({{"status": "ok", "output": "hi"}}), flush=True)
+{after}
+"""
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        import psutil
+    except ImportError:
+        import os
+
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        return True
+    try:
+        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return False
+
+
+def _wait_dead(pid: int, seconds: float = 5.0) -> bool:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if not _pid_alive(pid):
+            return True
+        time.sleep(0.05)
+    return not _pid_alive(pid)
+
+
+@pytest.mark.parametrize("holder", ["stdout", "stderr"])
+def test_clean_exit_returns_promptly_and_stops_a_child_holding_output(tmp_path, holder):
+    pid_file = tmp_path / "child.pid"
+    body = LINGERING_PARENT.format(
+        pid_file=str(pid_file),
+        child_stdout="None" if holder == "stdout" else "subprocess.DEVNULL",
+        after="",
+    )
+    executor = _executor(tmp_path, body, timeout_seconds=10)
+    started = time.monotonic()
+    reply = _run(executor)
+    elapsed = time.monotonic() - started
+    assert (reply.status, reply.output) == ("ok", "hi")
+    assert elapsed < 8, f"call took {elapsed:.1f}s; a child holding {holder} must not extend it"
+    assert _wait_dead(int(pid_file.read_text())), "the child left running by the command was not stopped"
+
+
+def test_timeout_with_a_lingering_child_is_bounded_and_stops_everything(tmp_path):
+    pid_file = tmp_path / "child.pid"
+    body = LINGERING_PARENT.format(pid_file=str(pid_file), child_stdout="None", after="time.sleep(20)")
+    executor = _executor(tmp_path, body, timeout_seconds=2)
+    started = time.monotonic()
+    with pytest.raises(ExternalToolExecutorError, match="timed out after 2s"):
+        _run(executor)
+    elapsed = time.monotonic() - started
+    assert elapsed < 2 + CLEANUP_MARGIN, f"call took {elapsed:.1f}s"
+    assert _wait_dead(int(pid_file.read_text()))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell background job")
+def test_background_shell_job_does_not_extend_the_call():
+    command = 'cat >/dev/null; echo \'{"status":"ok","output":"hi"}\'; sleep 25 &'
+    executor = ExternalToolExecutor(
+        ExternalToolExecutorConfig.from_mapping({"argv": ["/bin/sh", "-c", command], "timeout_seconds": 3})
+    )
+    started = time.monotonic()
+    reply = _run(executor)
+    elapsed = time.monotonic() - started
+    assert (reply.status, reply.output) == ("ok", "hi")
+    assert elapsed < 3 + CLEANUP_MARGIN, f"call took {elapsed:.1f}s"
+
+
+def _kill_pid(pid: int) -> None:
+    try:
+        import psutil
+
+        psutil.Process(pid).kill()
+    except Exception:  # noqa: BLE001 - best effort cleanup of the test's own child
+        try:
+            import os
+            import signal
+
+            os.kill(pid, signal.SIGKILL if hasattr(signal, "SIGKILL") else signal.SIGTERM)
+        except OSError:
+            pass
+
+
+def test_children_that_cannot_be_stopped_fail_loudly_within_the_bound(tmp_path, monkeypatch):
+    """Where nothing can stop leftover processes, the call still ends on time and fails."""
+    from shared.environments import external_executor as module
+
+    monkeypatch.setattr(module._ProcessTree, "stop_all", lambda self, deadline: None)
+    pid_file = tmp_path / "child.pid"
+    body = LINGERING_PARENT.format(pid_file=str(pid_file), child_stdout="None", after="")
+    executor = _executor(tmp_path, body, timeout_seconds=10)
+    started = time.monotonic()
+    try:
+        with pytest.raises(ExternalToolExecutorError, match="still hold its output and could not be stopped"):
+            _run(executor)
+        assert time.monotonic() - started < CLEANUP_MARGIN
+    finally:
+        _kill_pid(int(pid_file.read_text()))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX fallback without non-reaping exit detection")
+def test_posix_fallback_signals_the_group_only_while_the_leader_runs(tmp_path, monkeypatch):
+    import os
+    import select
+
+    monkeypatch.delattr(os, "waitid", raising=False)
+    monkeypatch.delattr(select, "kqueue", raising=False)
+    # Timeout: the leader is still running, so the group is signalled and the child stops.
+    pid_file = tmp_path / "timeout.pid"
+    body = LINGERING_PARENT.format(pid_file=str(pid_file), child_stdout="None", after="time.sleep(20)")
+    with pytest.raises(ExternalToolExecutorError, match="timed out"):
+        _run(_executor(tmp_path, body, timeout_seconds=2))
+    assert _wait_dead(int(pid_file.read_text()))
+    # Clean exit: the leader was reaped, so its group id is never signalled;
+    # the child holding stdout makes the call fail instead of hanging.
+    pid_file = tmp_path / "exit.pid"
+    body = LINGERING_PARENT.format(pid_file=str(pid_file), child_stdout="None", after="")
+    started = time.monotonic()
+    try:
+        with pytest.raises(ExternalToolExecutorError, match="could not be stopped"):
+            _run(_executor(tmp_path, body, timeout_seconds=10))
+        assert time.monotonic() - started < CLEANUP_MARGIN
+        assert _pid_alive(int(pid_file.read_text()))
+    finally:
+        _kill_pid(int(pid_file.read_text()))
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Job Object fallback")
+def test_windows_without_a_job_object_stays_bounded(tmp_path, monkeypatch):
+    from shared.environments import external_executor as module
+
+    monkeypatch.setattr(module._WindowsJob, "attach", classmethod(lambda cls, pid: None))
+    pid_file = tmp_path / "child.pid"
+    body = LINGERING_PARENT.format(pid_file=str(pid_file), child_stdout="None", after="")
+    started = time.monotonic()
+    try:
+        # taskkill /T cannot find children of an exited parent: fail, on time.
+        with pytest.raises(ExternalToolExecutorError, match="could not be stopped"):
+            _run(_executor(tmp_path, body, timeout_seconds=10))
+        assert time.monotonic() - started < CLEANUP_MARGIN
+    finally:
+        _kill_pid(int(pid_file.read_text()))

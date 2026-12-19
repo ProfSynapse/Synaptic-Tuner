@@ -164,7 +164,12 @@ The command prints one JSON object: `{"status": "ok", "output": "..."}` or
 the issue code is `tool_loading.tool_error`). Errors are recoverable and shown
 to the model. A non-zero exit, timeout, oversized output or malformed reply
 raises `ExternalToolExecutorError` and stops the job: it is never scored as the
-model's mistake. The child gets only a small platform baseline of environment
+model's mistake. A call never takes longer than `timeout_seconds` plus a fixed
+2-second cleanup allowance. Each call should start, answer and exit: anything
+the command leaves running is stopped when the call ends (its process group on
+Linux and macOS, a Job Object on Windows), and the reply it wrote before
+exiting is used. Where leftover processes cannot be stopped and still hold the
+output pipes, the call fails instead of waiting. The child gets only a small platform baseline of environment
 variables plus `env_passthrough`. Environment configs (scenario or generated)
 that mention an executor are rejected. Example:
 [garden_checker.py](../../../examples/tool_executor/garden_checker.py),
