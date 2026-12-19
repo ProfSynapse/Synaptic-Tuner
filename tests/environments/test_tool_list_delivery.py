@@ -91,6 +91,21 @@ def test_starting_list_is_starting_tools_then_loader_with_catalogue_description(
         session.close()
 
 
+def test_loader_group_argument_can_carry_its_own_description_in_key_order():
+    block = _block()
+    block["loader"]["group_description"] = "The group to load, exactly as listed."
+    loader = ToolLoadingConfig.from_mapping(block).tool_list_loader()
+    group = loader.parameters["properties"]["group"]
+    assert group == {"type": "string", "enum": ["web", "documents"], "description": "The group to load, exactly as listed."}
+    assert list(group) == ["type", "enum", "description"]
+    assert json.dumps(loader.parameters, separators=(",", ":")).startswith(
+        '{"type":"object","properties":{"group":{"type":"string","enum":["web","documents"],"description":"The group to load, exactly as listed."}}'
+    )
+    block["loader"]["group_description"] = "  "
+    with pytest.raises(ToolLoadingConfigError, match="group_description must be a non-empty string"):
+        ToolLoadingConfig.from_mapping(block)
+
+
 def test_tool_list_rejects_multi_group_loads():
     block = _block()
     block["loader"]["allow_multiple"] = True

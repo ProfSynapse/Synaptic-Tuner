@@ -133,7 +133,7 @@ _TOP_LEVEL_KEYS = {
     "presentation",
 }
 _BEST_PATH_KEYS = {"tool_calls"}
-_LOADER_KEYS = {"name", "group_argument", "description", "allow_multiple", "extra_parameters"}
+_LOADER_KEYS = {"name", "group_argument", "group_description", "description", "allow_multiple", "extra_parameters"}
 _GROUP_KEYS = {"description", "tools"}
 _TOOL_KEYS = {"description", "parameters", "simulated_output", "action"}
 _PRESENTATION_KEYS = {
@@ -180,6 +180,8 @@ class LoaderSpec:
     description: str
     allow_multiple: bool
     extra_parameters: Mapping[str, Any]
+    # The group argument's own description in the loader's schema.
+    group_description: Optional[str] = None
 
     def parameters_schema(self) -> Dict[str, Any]:
         group_schema: Dict[str, Any] = {"type": "string", "minLength": 1}
@@ -190,7 +192,9 @@ class LoaderSpec:
                     {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1},
                 ]
             }
-        properties: Dict[str, Any] = {self.group_argument: {**group_schema, "description": "Name of the tool group to load."}}
+        properties: Dict[str, Any] = {
+            self.group_argument: {**group_schema, "description": self.group_description or "Name of the tool group to load."}
+        }
         properties.update(dict(self.extra_parameters))
         return {
             "type": "object",
@@ -328,7 +332,10 @@ class ToolLoadingConfig:
             self.presentation.loader_description_template,
             {"intro": self.loader.description, "groups": "\n".join(lines)},
         )
-        properties: Dict[str, Any] = {self.loader.group_argument: {"type": "string", "enum": list(self.groups)}}
+        group_schema: Dict[str, Any] = {"type": "string", "enum": list(self.groups)}
+        if self.loader.group_description:
+            group_schema["description"] = self.loader.group_description
+        properties: Dict[str, Any] = {self.loader.group_argument: group_schema}
         properties.update(json.loads(json.dumps(dict(self.loader.extra_parameters))))
         parameters = {
             "type": "object",
@@ -824,6 +831,15 @@ def _string_list(value: Any, where: str) -> List[str]:
     return names
 
 
+def _optional_text(raw: Mapping[str, Any], key: str, where: str) -> Optional[str]:
+    value = raw.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ToolLoadingConfigError(f"{where}.{key} must be a non-empty string")
+    return value.strip()
+
+
 def _required_text(raw: Mapping[str, Any], key: str, where: str) -> str:
     value = raw.get(key)
     if not isinstance(value, str) or not value.strip():
@@ -893,6 +909,7 @@ def _parse_loader(raw: Any) -> LoaderSpec:
         name=_required_text(raw, "name", "tool_loading.loader"),
         group_argument=group_argument.strip(),
         description=str(raw.get("description") or "Load a tool group. Its tools can be called from your next turn.").strip(),
+        group_description=_optional_text(raw, "group_description", "tool_loading.loader"),
         allow_multiple=allow_multiple,
         extra_parameters=json.loads(json.dumps(dict(extra))),
     )
