@@ -19,7 +19,8 @@ schemas, mappings, and quality policy in caller configuration.
      `references/settings-config.md`.
    - Author or revise scenarios: `references/scenario-authoring.md`.
    - Start episodes with a few tools and a catalogue of tool groups the model
-     loads on demand: `references/tool-loading.md`.
+     loads on demand, cold or mid-conversation, scored against a best path:
+     `references/tool-loading.md`.
    - Author or revise rubrics: `references/rubric-authoring.md`.
    - Understand generation quality gates, repair loops, privacy, and config-first
      architecture: `references/generation-workflow.md`.

@@ -15,6 +15,13 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+from shared.environments.history import (
+    HISTORY_TRACE_KINDS,
+    TRACE_HISTORY_ASSISTANT,
+    TRACE_HISTORY_TOOL_CONTEXT,
+    TRACE_HISTORY_TOOL_FEEDBACK,
+    TRACE_HISTORY_USER,
+)
 from shared.utilities import load_yaml
 from shared.validation import FilterStats, RolloutFilterSet
 from shared.flywheel.judge import judge_metadata_from_row
@@ -71,7 +78,7 @@ def _trace_prompt_messages(
             continue
         if kind in {"judge_feedback", "validation_feedback", "final_text_request"}:
             continue
-        if prompt_context == "user_only" and kind != "prompt_message":
+        if prompt_context == "user_only" and kind not in {"prompt_message", TRACE_HISTORY_USER}:
             continue
         messages.append({"role": role, "content": content})
     return messages
@@ -247,7 +254,35 @@ def _init_tool_loading_stats(stats: Optional[Dict[str, int]]) -> None:
 def _count(stats: Optional[Dict[str, int]], key: str, amount: int = 1) -> None:
     if stats is not None:
         stats[key] = stats.get(key, 0) + amount
-_ROLLOUT_USER_KINDS = {"tool_feedback", "tool_context", "final_text_request"}
+_ROLLOUT_USER_KINDS = {
+    "tool_feedback",
+    "tool_context",
+    "final_text_request",
+    TRACE_HISTORY_TOOL_FEEDBACK,
+    TRACE_HISTORY_TOOL_CONTEXT,
+}
+
+
+def _has_history(row: Dict[str, Any]) -> bool:
+    """True for a mid-conversation episode (scripted earlier turns replayed first)."""
+    trace = row.get("conversation_trace") or []
+    return isinstance(trace, list) and any(
+        isinstance(turn, dict) and turn.get("kind") in HISTORY_TRACE_KINDS for turn in trace
+    )
+
+
+def _history_message(turn: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """An earlier (replayed) assistant turn as context: structured, never a target."""
+    raw = turn.get("raw") or {}
+    content = raw.get("content")
+    content = content if isinstance(content, str) and content else None
+    tool_calls = [call for call in (raw.get("tool_calls") or []) if isinstance(call, dict)]
+    if content is None and not tool_calls:
+        return None
+    message: Dict[str, Any] = {"role": "assistant", "content": content}
+    if tool_calls:
+        message["tool_calls"] = tool_calls
+    return message
 
 
 def _trace_assistant_content(turn: Dict[str, Any]) -> Optional[str]:
@@ -323,9 +358,17 @@ def _trace_conversation(
             has_assistant = True
             continue
 
+        # Replayed earlier turns of a mid-conversation episode: context only,
+        # never in assistant_positions, so never a training target.
+        if kind == TRACE_HISTORY_ASSISTANT:
+            message = _history_message(turn)
+            if message is not None:
+                conversations.append(message)
+            continue
+
         # Tool results surface in the trace as user turns tagged
         # kind == "tool_feedback"; re-tag them as canonical tool-role messages.
-        if kind == "tool_feedback":
+        if kind in {"tool_feedback", TRACE_HISTORY_TOOL_FEEDBACK}:
             content = _trace_message_content(turn)
             if content is None:
                 continue
@@ -388,6 +431,11 @@ def _rollout_trace_conversation(trace: List[Any]) -> Tuple[List[Dict[str, Any]],
                 assistant_positions[turn["turn_index"]] = len(conversations)
             conversations.append(message)
             has_assistant = True
+            continue
+        if kind == TRACE_HISTORY_ASSISTANT:
+            message = _history_message(turn)
+            if message is not None:
+                conversations.append(message)
             continue
         content = turn.get("content")
         if not isinstance(content, str) or not content:
@@ -538,6 +586,7 @@ def _build_sft_row(
     transcript: str = SFT_TRANSCRIPT_TOOL_ROLE,
     tool_loading_stats: Optional[Dict[str, int]] = None,
     keep_tool_loading_mistakes: bool = False,
+    history_stats: Optional[Dict[str, int]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Project a successful rollout into a full multi-turn SFT row.
 
@@ -549,11 +598,17 @@ def _build_sft_row(
     A tool-loading episode with any mistaken turn is dropped here (counted as
     ``dropped_episodes``) unless ``keep_tool_loading_mistakes``: depending on
     the trainer's mask a full row may supervise every assistant turn. Use the
-    per-turn projection for such episodes.
+    per-turn projection for such episodes. A mid-conversation episode is
+    always dropped here (counted in ``history_stats`` as
+    ``sft_dropped_episodes``): its scripted
+    earlier assistant turns must never be supervised.
     """
     _init_tool_loading_stats(tool_loading_stats)
     full_row = _build_full_sft_row(path, line_index, row, filter_set, stats, transcript)
     if full_row is None:
+        return None
+    if _has_history(row):
+        _count(history_stats, "sft_dropped_episodes")
         return None
     trace = row.get("conversation_trace") or []
     if not keep_tool_loading_mistakes and _tool_loading_mistake_turns(trace):
@@ -669,10 +724,15 @@ def _build_kto_row(
     row: Dict[str, Any],
     filter_set: Optional[RolloutFilterSet] = None,
     stats: Optional[FilterStats] = None,
+    history_stats: Optional[Dict[str, int]] = None,
 ) -> Optional[Dict[str, Any]]:
     metadata = row.get("metadata") or {}
     label = _kto_label(metadata)
     if label is None:
+        return None
+    if _has_history(row):
+        # The first user/assistant messages would be the scripted history's.
+        _count(history_stats, "kto_dropped_episodes")
         return None
 
     conversations = row.get("conversations") or []
@@ -724,9 +784,16 @@ def _build_grpo_row(
     row: Dict[str, Any],
     filter_set: Optional[RolloutFilterSet] = None,
     stats: Optional[FilterStats] = None,
+    history_stats: Optional[Dict[str, int]] = None,
 ) -> Optional[Dict[str, Any]]:
     metadata = row.get("metadata") or {}
     if not _is_quality_positive(metadata):
+        return None
+
+    if _has_history(row):
+        # The first user message would be the scripted history's, and the
+        # first executed tool is a live one; use --grpo-projection tool_turns.
+        _count(history_stats, "grpo_dropped_episodes")
         return None
 
     if not _passes_filters(row, "grpo", filter_set, stats):
@@ -947,10 +1014,11 @@ def main() -> int:
     sft_rows: List[Dict[str, Any]] = []
     dpo_rows: List[Dict[str, Any]] = []
     tool_loading_stats: Dict[str, int] = {"skipped_turns": 0, "dropped_episodes": 0, "dropped_tool_list_episodes": 0}
+    history_stats: Dict[str, int] = {"sft_dropped_episodes": 0, "kto_dropped_episodes": 0, "grpo_dropped_episodes": 0}
 
     for path, line_index, row in _iter_records(input_paths):
         canonical_rows.append(_build_canonical_row(path, row))
-        kto_row = _build_kto_row(path, line_index, row, filter_set, filter_stats)
+        kto_row = _build_kto_row(path, line_index, row, filter_set, filter_stats, history_stats)
         if kto_row is not None:
             kto_rows.append(kto_row)
         if args.sft_output and args.sft_projection == "per_turn":
@@ -966,6 +1034,7 @@ def main() -> int:
                 path, line_index, row, filter_set, filter_stats, args.sft_transcript,
                 tool_loading_stats=tool_loading_stats,
                 keep_tool_loading_mistakes=args.sft_keep_tool_loading_mistakes,
+                history_stats=history_stats,
             )
             if sft_row is not None:
                 sft_rows.append(sft_row)
@@ -978,7 +1047,7 @@ def main() -> int:
                 )
             )
         else:
-            grpo_row = _build_grpo_row(path, line_index, row, filter_set, filter_stats)
+            grpo_row = _build_grpo_row(path, line_index, row, filter_set, filter_stats, history_stats)
             if grpo_row is not None:
                 grpo_rows.append(grpo_row)
 
@@ -995,6 +1064,9 @@ def main() -> int:
         "grpo_count": grpo_count,
         "grpo_projection": args.grpo_projection,
         "grpo_prompt_context": args.grpo_prompt_context,
+        # Mid-conversation episodes these projections cannot represent.
+        "kto_history_episodes_dropped": history_stats["kto_dropped_episodes"],
+        "grpo_history_episodes_dropped": history_stats["grpo_dropped_episodes"],
     }
     if args.sft_output:
         sft_count = _write_jsonl(Path(args.sft_output), sft_rows)
@@ -1006,6 +1078,7 @@ def main() -> int:
         summary["sft_tool_loading_episodes_dropped"] = tool_loading_stats["dropped_episodes"]
         if tool_loading_stats["dropped_tool_list_episodes"]:
             summary["sft_tool_list_episodes_dropped"] = tool_loading_stats["dropped_tool_list_episodes"]
+        summary["sft_history_episodes_dropped"] = history_stats["sft_dropped_episodes"]
     if args.dpo_output:
         summary["dpo_output"] = str(Path(args.dpo_output))
         summary["dpo_count"] = _write_jsonl(Path(args.dpo_output), dpo_rows)

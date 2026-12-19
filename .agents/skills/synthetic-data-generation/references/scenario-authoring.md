@@ -104,7 +104,10 @@ being trained.
 To start an episode with a few tools plus a catalogue of tool groups that the
 model loads on demand (scenario-supplied schemas, a loader tool, recorded
 wrong-group / needless-load / call-before-load / wrong-argument outcomes), add a
-`tool_loading` block: see [tool-loading.md](tool-loading.md).
+`tool_loading` block: see [tool-loading.md](tool-loading.md). The same page
+covers mid-conversation starts (`environment.history`, scripted earlier turns
+replayed before the first live turn) and best-path scoring
+(`tool_loading.best_path`).
 
 For multi-turn environment-backed scenarios, configure the loop explicitly:
 

@@ -18,11 +18,13 @@ from .harness_review import HarnessReviewConfig, build_harnessed_respond, build_
 try:
     from shared.agentic_judge import AgenticTurnJudge
     from shared.agentic_loop import AgenticModelResponse, run_environment_episode
+    from shared.environments.history import parse_history
     from Evaluator.schema_validator import validate_assistant_response
 except ImportError:
     AgenticTurnJudge = None
     AgenticModelResponse = None
     run_environment_episode = None
+    parse_history = None
     validate_assistant_response = None
 
 
@@ -339,6 +341,7 @@ def generate_agentic_episode(
             continue_on_validation_error=continue_on_validation_error,
             max_validation_retries=max_validation_retries,
             validation_feedback_prompt=validation_feedback_prompt,
+            history=parse_history(resolved_environment_config),
         )
     finally:
         session.close()

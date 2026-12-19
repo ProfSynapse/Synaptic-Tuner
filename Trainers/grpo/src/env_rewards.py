@@ -31,10 +31,16 @@ def build_env_reward_function(reward_cfg: Dict[str, Any]) -> Callable[..., List[
     invalid_wrapper_arg_penalty = float(reward_cfg.get("invalid_wrapper_arg_penalty", 0.0))
     tool_status_rewards = _float_map(reward_cfg.get("tool_status_rewards") or {})
     environment_issue_penalties = _float_map(reward_cfg.get("environment_issue_penalties") or {})
-    # Per tool-loading event kind (wrong_group, needless_load, call_before_load,
-    # wrong_arguments, unknown_group, unknown_tool, load): subtracted once per
-    # event. A negative value rewards the event instead.
+    # Per tool-loading count (event kinds wrong_group, needless_load,
+    # call_before_load, wrong_arguments, unknown_group, unknown_tool, load,
+    # plus missing_load and excess_tool_calls against the scenario's best
+    # path): subtracted once per count. A negative value rewards it instead.
     tool_loading_penalties = _float_map(reward_cfg.get("tool_loading_penalties") or {})
+    # Optional ceiling on the total tool-loading deduction per episode, so
+    # small per-mistake penalties never outweigh the outcome reward.
+    tool_loading_penalty_cap = _optional_float(reward_cfg.get("tool_loading_penalty_cap"))
+    if tool_loading_penalty_cap is not None and tool_loading_penalty_cap < 0:
+        raise ValueError("rewards.tool_loading_penalty_cap must be 0 or more")
     max_progress_reward = _optional_float(reward_cfg.get("max_progress_reward"))
     wrapper_name = str(reward_cfg.get("wrapper_name") or "").strip()
     wrapper_cli_field = str(reward_cfg.get("wrapper_cli_field") or "tool").strip()
@@ -104,8 +110,13 @@ def build_env_reward_function(reward_cfg: Dict[str, Any]) -> Callable[..., List[
 
             counts = tool_loading_counts[index] if index < len(tool_loading_counts) else None
             if isinstance(counts, dict):
-                for kind, count in counts.items():
-                    reward -= tool_loading_penalties.get(str(kind).lower(), 0.0) * float(count or 0)
+                deduction = sum(
+                    tool_loading_penalties.get(str(kind).lower(), 0.0) * float(count or 0)
+                    for kind, count in counts.items()
+                )
+                if tool_loading_penalty_cap is not None:
+                    deduction = min(deduction, tool_loading_penalty_cap)
+                reward -= deduction
 
             if final_text_ok:
                 progress_reward += final_text_satisfied_reward

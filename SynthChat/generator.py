@@ -36,6 +36,7 @@ from .targets import (
     _apply_stage_review_result,
 )
 from .workspace.renderer import render_workspace_prompt
+from shared.environments.history import parse_history
 from shared.environments.tool_loading import ToolLoadingConfig
 from .schemas.environment_schema import (
     _build_canonical_environment_schema,
@@ -742,6 +743,9 @@ class SynthChatGenerator:
             tool_catalogue = tool_loading_config.render_catalogue()
         if tool_catalogue is not None:
             template_vars["tool_catalogue"] = tool_catalogue
+        # Mid-conversation starts: check the scripted earlier turns before any
+        # model call; the episode runner replays them (EnvironmentHistoryError).
+        parse_history(resolved_environment_config)
 
         # Stage 1: Assistant's system prompt
         # Priority: assistant_system > system (legacy) > system: true (generate)

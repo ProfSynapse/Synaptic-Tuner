@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 from shared.environments import EnvironmentValidator
 from shared.environments.external_executor import ExternalToolExecutor, ExternalToolExecutorConfig
 from shared.environments.tool_executor import format_tool_results_message
+from shared.environments.history import replay_prompt_history
 from shared.environments.tool_loading import ToolLoadingConfig, event_counts
 from shared.validation.parsing.response_parser import parse_response
 
@@ -443,6 +444,10 @@ def _run_single_episode(
     last_assistant_index = -1
 
     try:
+        # Mid-conversation prompts carry earlier turns: replay their tool calls
+        # so the environment starts where the prompt says it is (raises when
+        # the prompt's tool results differ from the environment's).
+        replay_prompt_history(session, messages, tool_result_format)
         for turn_index in range(1, max_turns + 1):
             if turn_segments:
                 # Prefix-stable: earlier turns are never re-rendered. The next

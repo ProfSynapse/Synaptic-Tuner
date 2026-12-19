@@ -134,6 +134,7 @@ ENV_GRPO_CONFIG_SCHEMA = {
         "tool_status_rewards": None,
         "environment_issue_penalties": None,
         "tool_loading_penalties": None,
+        "tool_loading_penalty_cap": None,
         "wrapper_name": None,
         "wrapper_cli_field": None,
         "placeholder_patterns": None,
