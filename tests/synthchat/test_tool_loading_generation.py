@@ -186,3 +186,71 @@ def test_generated_environment_cannot_enable_command_execution():
                 max_iterations=1,
                 randomize_params=False,
             )
+
+
+def test_lmstudio_provider_drives_the_mid_conversation_example():
+    replies = [
+        "Thanks! I've just planted lettuce in bed-2. Can you record that and water bed-2 every morning at 07:00 for 10 minutes?",
+        _assistant_call("planting_add_crop", {"bed": "bed-2", "crop": "lettuce"}, "call_1"),
+        _assistant_call("load_tool_group", {"group": "watering"}, "call_2"),
+        _assistant_call("watering_set_schedule", {"bed": "bed-2", "time": "07:00", "minutes": 10}, "call_3"),
+        json.dumps({"content": "Recorded the lettuce and bed-2 is now watered daily at 07:00.", "tool_calls": None}),
+    ]
+    with fake_openai_server(replies) as (port, requests_seen, pending):
+        generator = _generator(LMStudioClient(host="127.0.0.1", port=port, model="local-test-model"))
+        scenario = ScenarioLoader(SCENARIOS).get_scenario("tool_loading_garden_midstream")
+        result = generator.generate_single(
+            scenario_key="tool_loading_garden_midstream",
+            scenario=scenario,
+            max_iterations=1,
+            randomize_params=False,
+        )
+
+    assert pending == []
+    assert result.success is True and result.stage_failures == []
+    environment = result.example["metadata"]["environment"]
+    assert environment["passed"] is True
+    summary = environment["tool_loading"]
+    assert summary["start_loaded_groups"] == ["planting"]
+    assert summary["loaded_groups"] == ["planting", "watering"]
+    assert summary["counts"]["load"] == 1 and summary["counts"]["needless_load"] == 0
+    assert summary["efficiency"]["required_loads"] == ["watering"]
+    assert summary["efficiency"]["score"] == 1.0
+    assert environment["episode_trace"]["total_tool_calls"] == 3
+
+    conversations = result.example["conversations"]
+    assert [message["role"] for message in conversations[:8]] == [
+        "system", "user", "assistant", "user", "assistant", "user", "assistant", "user",
+    ]
+    assert conversations[1]["content"] == "What is planted in bed-1 at the moment?"
+    assert "planting_add_crop" in conversations[3]["content"]  # real schemas from the replayed load
+    assert conversations[7]["content"].startswith("Thanks! I've just planted lettuce")
+
+    # The first live turn already lists the planting tools loaded earlier, and
+    # the teacher sees the earlier exchange.
+    structured = [r["body"]["messages"] for r in requests_seen[1:]]
+    first_prompt = structured[0][-1]["content"]
+    assert (
+        "Allowed concrete tools for this task: load_tool_group, garden_list_beds, "
+        "planting_list_crops, planting_add_crop." in first_prompt
+    )
+    teacher_context = json.dumps(structured[0])
+    assert "Bed-1 has tomato and basil." in teacher_context
+
+    kinds = [entry["kind"] for entry in result.example["conversation_trace"]]
+    assert kinds.count("history_assistant") == 3 and kinds.count("assistant_response") == 4
+
+
+def test_malformed_history_fails_before_any_model_call():
+    with fake_openai_server([]) as (port, requests_seen, _pending):
+        generator = _generator(LMStudioClient(host="127.0.0.1", port=port, model="local-test-model"))
+        scenario = ScenarioLoader(SCENARIOS).get_scenario("tool_loading_garden_midstream")
+        environment = {**scenario["environment"], "history": [{"assistant": "Hello."}]}
+        with pytest.raises(ValueError, match="must start with a user turn"):
+            generator.generate_single(
+                scenario_key="tool_loading_garden_midstream",
+                scenario={**scenario, "environment": environment},
+                max_iterations=1,
+                randomize_params=False,
+            )
+    assert requests_seen == []

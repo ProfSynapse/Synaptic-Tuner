@@ -6,8 +6,9 @@ group the task needs, and then use the loaded tools. The same block drives
 SynthChat generation and env-GRPO rollouts. Without the block nothing changes.
 
 Worked example: [tool_loading_example.yaml](../../../SynthChat/scenarios/tool_loading_example.yaml)
-(made-up garden tools). Design notes:
-[episode-tool-loading-plan.md](../../../docs/plans/episode-tool-loading-plan.md).
+(made-up garden tools; a cold start and a mid-conversation start). Design notes:
+[episode-tool-loading-plan.md](../../../docs/plans/episode-tool-loading-plan.md) and
+[tool-loading-midstream-plan.md](../../../docs/plans/tool-loading-midstream-plan.md).
 
 ## Block
 
@@ -35,7 +36,9 @@ environment:
         simulated_output: Schedule saved.   # optional canned result (default "simulated")
         action: write                        # optional: run as a runtime file action instead
     expected_groups: [watering]      # optional; [] means the task needs no load
+    best_path: {tool_calls: 2}       # optional; fewest tool calls (loads included) from the start state
     presentation: {...}              # optional; see below
+  history: [...]                     # optional; earlier turns for a mid-conversation start (below)
   assertions:
     - {type: group_loaded, group: watering}
     - {type: tool_called, tool: watering_set_schedule, arguments: {bed: bed-2}}
@@ -83,12 +86,73 @@ Where they show up:
 - Row metadata: `metadata.environment.tool_loading` with `loaded_groups`,
   `expected_groups`, `counts` per kind and `events`; each step in
   `episode_trace.steps[*].tool_loading_events`. Issue codes are
-  `tool_loading.<kind>`.
-- In-loop judge prompts: `{tool_loading_json}` (summary so far), plus
-  `{environment_step_json}`.
-- env-GRPO: the rollout adds a `tool_loading_counts` column, and
-  `rewards.tool_loading_penalties` in the GRPO config subtracts a value per
-  event (for example `{wrong_group: 0.2, needless_load: 0.1, call_before_load: 0.3, wrong_arguments: 0.3}`).
+  `tool_loading.<kind>`. Mid-conversation episodes add `start_loaded_groups`
+  and `history_events` (never counted). With `expected_groups` or
+  `best_path` the summary adds `efficiency` (below).
+- In-loop judge prompts: `{tool_loading_json}` (summary so far, including
+  `efficiency`), plus `{environment_step_json}`.
+- env-GRPO: the rollout adds a `tool_loading_counts` column with every event
+  kind plus `missing_load` and `excess_tool_calls`.
+  `rewards.tool_loading_penalties` subtracts a value per count (for example
+  `{wrong_group: 0.2, needless_load: 0.1, call_before_load: 0.3, wrong_arguments: 0.3, excess_tool_calls: 0.05}`),
+  and `rewards.tool_loading_penalty_cap` limits the total deduction per
+  episode so small penalties never outweigh the outcome reward.
+
+## Best path and efficiency
+
+`best_path.tool_calls` is the fewest tool calls, loads included, that finish
+the task from the episode's start state. Count only live turns: groups loaded
+in the history are already there. The summary's `efficiency` block reports:
+
+| Field | Meaning |
+|---|---|
+| `required_loads` | `expected_groups` not already loaded at the start |
+| `missing_loads` | required groups never loaded (count `missing_load`) |
+| `extra_loads` | `wrong_group` + `needless_load` events (reloading a group loaded earlier is a needless load) |
+| `blocked_calls` | calls that did not run: before load, wrong arguments, unknown names |
+| `tool_calls` / `best_tool_calls` | live tool calls vs the best path |
+| `excess_tool_calls` | calls beyond the best path (count `excess_tool_calls`) |
+| `score` | 1.0 at or under the best path, else `best / actual` |
+
+## Mid-conversation starts
+
+Most examples should start cold: only the loader and `starting_tools`, so the
+model learns to find the tools a task needs. A smaller share should start
+part-way through a conversation, with some groups already loaded and a new
+request that may need more. Put the earlier turns in `environment.history`:
+
+```yaml
+environment:
+  history:
+    - user: What is planted in bed-1 at the moment?
+    - tool_calls:
+        - {name: load_tool_group, arguments: {group: planting}}
+    - tool_calls:
+        - {name: planting_list_crops, arguments: {bed: bed-1}}
+    - assistant: Bed-1 has tomato and basil.
+```
+
+- Each item has one key: `user` (text), `assistant` (text) or `tool_calls`
+  (one assistant turn calling the listed tools). It must start with `user`.
+- The history is replayed through the real environment before the first live
+  turn, so the earlier tool results are the real ones (including the loaded
+  schemas) and the runtime and loaded groups are where the history leaves
+  them. It goes between the system prompt and the generated request.
+- Every replayed turn must run cleanly; a call before its group is loaded,
+  wrong arguments or a group loaded twice fails the example before any model
+  call (`EnvironmentHistoryError`). History loads are never judged against
+  `expected_groups`.
+- History turns are never scored: they are kept out of the counts, live tool
+  calls, `tool_called` assertions and `best_path`.
+- Write the scenario's `user` prompt as a follow-up to the history.
+
+Set the mix with generation targets, for example
+[targets_tool_loading_mix_example.json](../../../SynthChat/config/targets_tool_loading_mix_example.json)
+(7 cold : 3 mid-conversation):
+
+```bash
+python -m SynthChat.run generate --targets-file SynthChat/config/targets_tool_loading_mix_example.json ...
+```
 
 ## System prompt
 
@@ -288,6 +352,17 @@ turn's `tool_loading_events`, and the projection uses them:
 - The summary reports `sft_tool_loading_mistake_turns_skipped` and
   `sft_tool_loading_episodes_dropped`. `--sft-keep-tool-loading-mistakes`
   turns this off. Episodes without tool loading are projected as before.
+
+Mid-conversation episodes: the history is context in every row and never a
+target. Per-turn rows and `--grpo-projection tool_turns` keep it; full SFT
+rows, KTO rows and the default GRPO projection cannot keep it out of their
+targets, so they drop the episode and the summary counts it
+(`sft_history_episodes_dropped`, `kto_history_episodes_dropped`,
+`grpo_history_episodes_dropped`). env-GRPO builds the prompt from the trace:
+the history with earlier tool calls rendered as text, the same text SFT rows
+show, then the new request. The rollout replays those tool calls through the
+environment and stops with an error if a tool result in the prompt differs
+from what the environment returns now.
 
 Set the loop's `final_text_prompt`, `tool_result_format`,
 `stop_on_environment_pass` and `require_final_text_after_pass` explicitly in

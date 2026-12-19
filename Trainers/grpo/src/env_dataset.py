@@ -15,6 +15,12 @@ from typing import Any, Dict, Iterable, List, Optional
 
 from datasets import Dataset, load_dataset
 
+from shared.environments.history import (
+    HISTORY_TRACE_KINDS,
+    TRACE_HISTORY_ASSISTANT,
+)
+from shared.sft_preprocessing import sanitize_messages_for_chat_template
+
 
 def load_env_rollout_dataset(
     *,
@@ -93,7 +99,11 @@ def format_dataset_for_env_grpo_with_options(
     def _format(example: Dict[str, Any]) -> Dict[str, Any]:
         metadata = example.get("metadata") or {}
         conversations = example.get("conversations") or []
-        initial_messages = _extract_initial_messages(conversations)
+        trace = example.get("conversation_trace")
+        if _has_history(trace):
+            initial_messages = _extract_initial_messages_with_history(trace)
+        else:
+            initial_messages = _extract_initial_messages(conversations)
         initial_messages = _apply_prompt_augmentation(initial_messages, prompt_augmentation)
         task_context = metadata.get("task_context") or {}
         environment_config = _resolve_environment_config(metadata) or {}
@@ -158,6 +168,39 @@ def _extract_initial_messages(conversations: Any) -> List[Dict[str, Any]]:
                 "content": item.get("content", ""),
             }
         )
+    return prompt_messages
+
+
+def _has_history(trace: Any) -> bool:
+    return isinstance(trace, list) and any(
+        isinstance(turn, dict) and turn.get("kind") in HISTORY_TRACE_KINDS for turn in trace
+    )
+
+
+def _extract_initial_messages_with_history(trace: List[Any]) -> List[Dict[str, Any]]:
+    """Prompt for a mid-conversation episode: everything before the first live turn.
+
+    Earlier assistant tool calls are rendered as text exactly as SFT rows
+    render them (the text a trained model writes), so the rollout can replay
+    them through the environment like live completions before the first live
+    turn.
+    """
+    prompt_messages: List[Dict[str, Any]] = []
+    for turn in trace:
+        if not isinstance(turn, dict):
+            continue
+        kind = turn.get("kind")
+        if kind == "assistant_response":
+            break
+        if kind == TRACE_HISTORY_ASSISTANT:
+            raw = turn.get("raw") or {}
+            message: Dict[str, Any] = {"role": "assistant", "content": raw.get("content")}
+            if raw.get("tool_calls"):
+                message["tool_calls"] = raw["tool_calls"]
+            prompt_messages.append(sanitize_messages_for_chat_template([message])[0])
+            continue
+        if kind in HISTORY_TRACE_KINDS or kind == "prompt_message":
+            prompt_messages.append({"role": turn.get("role"), "content": turn.get("content", "")})
     return prompt_messages
 
 

@@ -606,12 +606,21 @@ SynthChat did when it generated the episode.
 For scenarios with on-demand tool loading
 (`.skills/synthetic-data-generation/references/tool-loading.md`), the rollout
 adds a `tool_loading_counts` column and the reward reads penalties per event
-kind:
+kind, plus `missing_load` and `excess_tool_calls` (calls beyond the scenario's
+`best_path`). `tool_loading_penalty_cap` limits the total tool-loading
+deduction per episode, so small per-mistake penalties stay below the outcome
+reward:
 
 ```yaml
 rewards:
-  tool_loading_penalties: {wrong_group: 0.2, needless_load: 0.1, call_before_load: 0.3, wrong_arguments: 0.3}
+  tool_loading_penalties: {wrong_group: 0.2, needless_load: 0.1, call_before_load: 0.3, wrong_arguments: 0.3, excess_tool_calls: 0.05}
+  tool_loading_penalty_cap: 0.5
 ```
+
+Mid-conversation episodes (scenario `environment.history`) need no extra
+config: the prompt carries the earlier turns, and the rollout replays their
+tool calls before the first live turn, failing loudly if the prompt and the
+environment disagree.
 
 Related keys (not under `env_training`):
 

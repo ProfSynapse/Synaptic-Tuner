@@ -154,6 +154,13 @@ per-turn row gets a `tools` column: JSON text holding exactly the tool list in
 force at that row's target turn. `full` drops such episodes when the list
 changed during the episode and reports `sft_tool_list_episodes_dropped`.
 
+Mid-conversation episodes (scripted earlier turns in `environment.history`,
+traced as `history_*`) keep the history as context and never train it:
+`per_turn` SFT rows and `--grpo-projection tool_turns` keep the episode;
+`full` SFT rows, KTO rows and the default GRPO projection drop it and the
+summary counts `sft_history_episodes_dropped`, `kto_history_episodes_dropped`
+and `grpo_history_episodes_dropped`.
+
 ### DPO pairs from harness review (`--dpo-output`)
 
 For rollouts collected with `harness_review`, each REPLACE decision becomes a

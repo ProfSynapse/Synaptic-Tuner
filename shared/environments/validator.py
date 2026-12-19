@@ -13,6 +13,7 @@ from .e2b_runtime import E2BEnvironmentRuntime
 from .fixture_parser import merge_environment_fixture, parse_environment_fixture
 from .local_runtime import LocalEnvironmentRuntime
 from .external_executor import ExternalToolExecutor, ExternalToolExecutorError, reject_executor_keys
+from .history import EnvironmentHistoryError
 from .tool_executor import execute_response_tool_calls
 from .tool_loading import ToolLoadingSession
 from .types import (
@@ -128,6 +129,10 @@ class EnvironmentSession:
     issues: List[EnvironmentIssue] = field(init=False, default_factory=list)
     executed_tools: List[ExecutedToolCall] = field(init=False, default_factory=list)
     steps: List[EnvironmentStepResult] = field(init=False, default_factory=list)
+    # Scripted earlier turns replayed before the first live turn (mid-conversation
+    # starts). They change runtime and loaded-tool state but are kept out of
+    # ``steps``, ``executed_tools`` and ``issues``, so nothing live counts them.
+    history_steps: List[EnvironmentStepResult] = field(init=False, default_factory=list)
     closed: bool = field(init=False, default=False)
 
     def __post_init__(self) -> None:
@@ -210,14 +215,39 @@ class EnvironmentSession:
 
     def execute_response(self, response: Any) -> EnvironmentStepResult:
         """Execute one assistant response against the persistent runtime."""
+        step = self._run_step(response, turn_index=len(self.steps) + 1, history=False)
+        self.issues.extend(step.issues)
+        self.executed_tools.extend(step.executed_tools)
+        self.steps.append(step)
+        return step
+
+    def execute_history_response(self, response: Any) -> EnvironmentStepResult:
+        """Replay one scripted earlier assistant turn before the first live turn.
+
+        The turn must run cleanly: any issue (a call before its group is
+        loaded, wrong arguments, a group loaded twice, ...) raises
+        :class:`EnvironmentHistoryError`, because a broken history would show
+        the model a conversation the environment never produced.
+        """
+        if self.steps:
+            raise RuntimeError("earlier turns must be replayed before the first live turn")
+        step = self._run_step(response, turn_index=0, history=True)
+        if step.issues:
+            problems = "; ".join(issue.message for issue in step.issues)
+            raise EnvironmentHistoryError(
+                f"environment.history step {len(self.history_steps) + 1} did not replay cleanly: {problems}"
+            )
+        self.history_steps.append(step)
+        return step
+
+    def _run_step(self, response: Any, *, turn_index: int, history: bool) -> EnvironmentStepResult:
         if self.closed:
             raise RuntimeError("Environment session is closed")
 
         step_issues: List[EnvironmentIssue] = []
         before_signature = self._state_signature()
-        turn_index = len(self.steps) + 1
         if self.tool_loading is not None:
-            self.tool_loading.begin_turn(turn_index)
+            self.tool_loading.begin_turn(turn_index, history=history)
         try:
             executions, exec_issues = execute_response_tool_calls(
                 runtime=self.runtime,
@@ -253,8 +283,6 @@ class EnvironmentSession:
             tool_loading_events, context_messages = self.tool_loading.end_turn()
 
         step_issues.extend(exec_issues)
-        self.issues.extend(step_issues)
-        self.executed_tools.extend(executions)
         after_signature = self._state_signature()
         state_changed = before_signature != after_signature
         has_errors = any(issue.level.lower() == "error" for issue in step_issues)
@@ -273,7 +301,6 @@ class EnvironmentSession:
             tool_loading_events=tool_loading_events,
             context_messages=context_messages,
         )
-        self.steps.append(step)
         return step
 
     def _state_signature(self) -> str:
@@ -344,7 +371,9 @@ class EnvironmentSession:
             assertions_run=assertions_run,
             snapshot=snapshot,
             episode_trace=trace,
-            tool_loading=None if self.tool_loading is None else self.tool_loading.summary(),
+            tool_loading=(
+                None if self.tool_loading is None else self.tool_loading.summary(tool_calls=len(self.executed_tools))
+            ),
         )
 
     def close(self) -> None:

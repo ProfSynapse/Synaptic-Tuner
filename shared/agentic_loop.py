@@ -7,6 +7,13 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 from shared.agentic_judge import AgenticJudgeResult
 from shared.environments import EnvironmentSession
+from shared.environments.history import (
+    TRACE_HISTORY_ASSISTANT,
+    TRACE_HISTORY_TOOL_CONTEXT,
+    TRACE_HISTORY_TOOL_FEEDBACK,
+    TRACE_HISTORY_USER,
+    replay_history_step,
+)
 from shared.environments.tool_executor import format_tool_results_message
 from shared.environments.tool_loading import tool_message_content
 
@@ -75,6 +82,7 @@ def run_environment_episode(
     continue_on_validation_error: bool = False,
     max_validation_retries: int = 2,
     validation_feedback_prompt: Optional[str] = None,
+    history: Sequence[Mapping[str, Any]] = (),
 ) -> AgenticEpisodeResult:
     """Run a multi-turn environment episode with shared loop semantics.
 
@@ -84,16 +92,30 @@ def run_environment_episode(
     episode. The rejected turn and the feedback stay in the conversation so the
     model can correct its own message; the feedback is traced as
     ``validation_feedback``.
+
+    ``history`` (from :func:`shared.environments.history.parse_history`) is
+    replayed through ``session`` first and placed after the leading system
+    messages, so the episode starts part-way through a conversation. Its
+    trace entries use the ``history_*`` kinds and are never training targets.
     """
     messages = [dict(message) for message in initial_messages]
     validation_retries = 0
     conversation_trace = _messages_to_trace(messages)
+    stringify = stringify_response or _default_stringify_response
+    if history:
+        messages, conversation_trace = _replay_history(
+            messages=messages,
+            trace=conversation_trace,
+            history=history,
+            session=session,
+            stringify=stringify,
+            tool_result_format=tool_result_format,
+        )
     turns: List[AgenticEpisodeTurn] = []
     final_response: Any = None
     final_raw: Optional[Dict[str, Any]] = None
     total_latency_s = 0.0
     stop_reason = "max_turns_reached"
-    stringify = stringify_response or _default_stringify_response
     judge_trace: List[Dict[str, Any]] = []
     awaiting_final_text = False
     final_text_satisfied = False
@@ -416,6 +438,38 @@ def _response_has_tool_calls(validation: Any, response_message: Any) -> bool:
     if isinstance(response_message, dict):
         return bool(response_message.get("tool_calls"))
     return False
+
+
+def _replay_history(
+    *,
+    messages: List[Dict[str, Any]],
+    trace: List[Dict[str, Any]],
+    history: Sequence[Mapping[str, Any]],
+    session: EnvironmentSession,
+    stringify: Callable[[Any], str],
+    tool_result_format: str,
+) -> "tuple[List[Dict[str, Any]], List[Dict[str, Any]]]":
+    """Insert replayed earlier turns after the leading system messages."""
+    lead = 0
+    while lead < len(messages) and messages[lead].get("role") == "system":
+        lead += 1
+    new_messages = messages[:lead]
+    new_trace = trace[:lead]
+    for step in history:
+        if step["role"] == "user":
+            new_messages.append({"role": "user", "content": step["content"]})
+            new_trace.append({"role": "user", "kind": TRACE_HISTORY_USER, "content": step["content"]})
+            continue
+        message = dict(step["message"])
+        text = stringify(message)
+        new_messages.append({"role": "assistant", "content": text})
+        new_trace.append({"role": "assistant", "kind": TRACE_HISTORY_ASSISTANT, "content": text, "raw": message})
+        follow = replay_history_step(session, message, tool_result_format)
+        for position, item in enumerate(follow):
+            new_messages.append(item)
+            kind = TRACE_HISTORY_TOOL_FEEDBACK if position == 0 else TRACE_HISTORY_TOOL_CONTEXT
+            new_trace.append({"role": item["role"], "kind": kind, "content": item["content"]})
+    return new_messages + messages[lead:], new_trace + trace[lead:]
 
 
 def _messages_to_trace(messages: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:

@@ -55,6 +55,13 @@ BLOCKING_KINDS = frozenset({EVENT_CALL_BEFORE_LOAD, EVENT_WRONG_ARGUMENTS, EVENT
 # Kinds where the load still happened but was a poor choice.
 WARNING_KINDS = frozenset({EVENT_WRONG_GROUP, EVENT_NEEDLESS_LOAD})
 
+# Extra per-episode counts derived at the end of an episode, next to the event
+# counts: groups the task needed but the model never loaded, and tool calls
+# beyond the scenario's best path. Rewards can weight them like event kinds.
+COUNT_MISSING_LOAD = "missing_load"
+COUNT_EXCESS_TOOL_CALLS = "excess_tool_calls"
+COUNT_KEYS: Tuple[str, ...] = (*EVENT_KINDS, COUNT_MISSING_LOAD, COUNT_EXCESS_TOOL_CALLS)
+
 DELIVERY_TOOL_RESULT = "tool_result"
 DELIVERY_MESSAGE = "message"
 # The request carries a real tool list: starting tools plus the loader (whose
@@ -122,8 +129,10 @@ _TOP_LEVEL_KEYS = {
     "groups",
     "tools",
     "expected_groups",
+    "best_path",
     "presentation",
 }
+_BEST_PATH_KEYS = {"tool_calls"}
 _LOADER_KEYS = {"name", "group_argument", "description", "allow_multiple", "extra_parameters"}
 _GROUP_KEYS = {"description", "tools"}
 _TOOL_KEYS = {"description", "parameters", "simulated_output", "action"}
@@ -217,6 +226,9 @@ class ToolLoadingConfig:
     tools: Mapping[str, ToolSpec]
     expected_groups: Optional[Tuple[str, ...]]
     presentation: Presentation
+    # Tool calls (loads included) in the scenario's best path, counted from
+    # the first live turn. ``None`` when the scenario does not state one.
+    best_path_tool_calls: Optional[int] = None
 
     # -- construction -----------------------------------------------------
 
@@ -287,6 +299,7 @@ class ToolLoadingConfig:
             tools=tools,
             expected_groups=expected,
             presentation=presentation,
+            best_path_tool_calls=_parse_best_path(raw.get("best_path")),
         )
 
     # -- lookups ----------------------------------------------------------
@@ -411,6 +424,7 @@ class ToolLoadingEvent:
     tool: str
     group: Optional[str] = None
     message: Optional[str] = None
+    history: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         payload: Dict[str, Any] = {"kind": self.kind, "turn_index": self.turn_index, "tool": self.tool}
@@ -418,6 +432,8 @@ class ToolLoadingEvent:
             payload["group"] = self.group
         if self.message is not None:
             payload["message"] = self.message
+        if self.history:
+            payload["history"] = True
         return payload
 
 
@@ -427,6 +443,11 @@ class ToolLoadingSession:
     ``begin_turn`` / ``end_turn`` bracket one assistant response. Loads made in
     a turn are pending until ``end_turn`` commits them, so loaded tools are
     callable from the next turn.
+
+    A mid-conversation episode first replays scripted earlier turns
+    (``begin_turn(0, history=True)``). Their loads set the start state, are
+    never judged against ``expected_groups`` and are kept in
+    ``history_events``, apart from the scored ``events``.
     """
 
     def __init__(self, config: ToolLoadingConfig):
@@ -434,6 +455,10 @@ class ToolLoadingSession:
         self.loaded: List[str] = []
         self.pending: List[str] = []
         self.events: List[ToolLoadingEvent] = []
+        self.history_events: List[ToolLoadingEvent] = []
+        # Groups already loaded when the first live turn starts.
+        self.start_loaded: List[str] = []
+        self.in_history = False
         self.turn_index = 0
         self._turn_event_start = 0
         self._pending_messages: List[str] = []
@@ -449,7 +474,10 @@ class ToolLoadingSession:
 
     # -- turn bracketing ----------------------------------------------------
 
-    def begin_turn(self, turn_index: int) -> None:
+    def begin_turn(self, turn_index: int, *, history: bool = False) -> None:
+        if history and self.events:
+            raise RuntimeError("earlier turns must be replayed before the first live turn")
+        self.in_history = history
         self.turn_index = turn_index
         self._turn_event_start = len(self.events)
         self.pending = []
@@ -461,6 +489,9 @@ class ToolLoadingSession:
             if group not in self.loaded:
                 self.loaded.append(group)
         self.pending = []
+        if self.in_history:
+            self.start_loaded = list(self.loaded)
+            self.in_history = False
         context = [{"role": "user", "content": text} for text in self._pending_messages]
         self._pending_messages = []
         turn_events = [event.to_dict() for event in self.events[self._turn_event_start:]]
@@ -490,16 +521,53 @@ class ToolLoadingSession:
     def signature(self) -> str:
         return json.dumps(sorted(self.loaded))
 
-    def summary(self) -> Dict[str, Any]:
+    def summary(self, tool_calls: Optional[int] = None) -> Dict[str, Any]:
+        """Episode summary. ``tool_calls`` is the number of live tool calls."""
         counts = {kind: 0 for kind in EVENT_KINDS}
         for event in self.events:
             counts[event.kind] += 1
-        return {
+        summary: Dict[str, Any] = {
             "loaded_groups": list(self.loaded),
             "expected_groups": None if self.config.expected_groups is None else list(self.config.expected_groups),
             "counts": counts,
             "events": [event.to_dict() for event in self.events],
         }
+        if self.history_events or self.start_loaded:
+            summary["start_loaded_groups"] = list(self.start_loaded)
+            summary["history_events"] = [event.to_dict() for event in self.history_events]
+        efficiency = self._efficiency(counts, tool_calls)
+        if efficiency is not None:
+            summary["efficiency"] = efficiency
+        return summary
+
+    def _efficiency(self, counts: Mapping[str, int], tool_calls: Optional[int]) -> Optional[Dict[str, Any]]:
+        """How close the live turns came to the scenario's best path.
+
+        Needs ``expected_groups`` or ``best_path``. Groups loaded before the
+        first live turn are never required again: loading one is a needless
+        load, and the best path does not count it.
+        """
+        expected = self.config.expected_groups
+        best = self.config.best_path_tool_calls
+        if expected is None and best is None:
+            return None
+        efficiency: Dict[str, Any] = {
+            "extra_loads": counts[EVENT_WRONG_GROUP] + counts[EVENT_NEEDLESS_LOAD],
+            "blocked_calls": sum(counts[kind] for kind in BLOCKING_KINDS),
+        }
+        if expected is not None:
+            required = [group for group in expected if group not in self.start_loaded]
+            efficiency["required_loads"] = required
+            efficiency["missing_loads"] = [group for group in required if group not in self.loaded]
+        if best is not None and tool_calls is not None:
+            efficiency["tool_calls"] = tool_calls
+            efficiency["best_tool_calls"] = best
+            efficiency["excess_tool_calls"] = max(0, tool_calls - best)
+            if tool_calls <= best:
+                efficiency["score"] = 1.0
+            else:
+                efficiency["score"] = round(best / tool_calls, 4)
+        return efficiency
 
     # -- the gate -------------------------------------------------------------
 
@@ -627,6 +695,10 @@ class ToolLoadingSession:
             self.pending.append(group)
             if redundant:
                 issues.append(self._record(EVENT_NEEDLESS_LOAD, name, group, f'Every tool in group "{group}" was already available.', level="warning"))
+            elif self.in_history:
+                # Earlier turns set the start state; they are not judged
+                # against what the live task needs.
+                self._record(EVENT_LOAD, name, group, None, level=None)
             elif expected is not None and len(expected) == 0:
                 issues.append(self._record(EVENT_NEEDLESS_LOAD, name, group, f'Group "{group}" was not needed for this task.', level="warning"))
             elif expected is not None and group not in expected:
@@ -711,7 +783,10 @@ class ToolLoadingSession:
         *,
         level: Optional[str],
     ) -> Optional[EnvironmentIssue]:
-        self.events.append(ToolLoadingEvent(kind=kind, turn_index=self.turn_index, tool=tool, group=group, message=message))
+        event = ToolLoadingEvent(
+            kind=kind, turn_index=self.turn_index, tool=tool, group=group, message=message, history=self.in_history
+        )
+        (self.history_events if self.in_history else self.events).append(event)
         if level is None:
             return None
         return EnvironmentIssue(level, message or kind, code=ISSUE_CODE_PREFIX + kind, recoverable=True)
@@ -846,6 +921,20 @@ def _parse_groups(raw: Any) -> Dict[str, ToolGroup]:
             raise ToolLoadingConfigError(f"{where}.tools must name at least one tool")
         groups[name.strip()] = ToolGroup(name=name.strip(), description=description, tools=tuple(tools))
     return groups
+
+
+def _parse_best_path(raw: Any) -> Optional[int]:
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise ToolLoadingConfigError("tool_loading.best_path must be a mapping")
+    _reject_unknown_keys(raw, _BEST_PATH_KEYS, "tool_loading.best_path")
+    calls = raw.get("tool_calls")
+    if isinstance(calls, bool) or not isinstance(calls, int) or calls < 0:
+        raise ToolLoadingConfigError(
+            "tool_loading.best_path.tool_calls must be a whole number of tool calls (0 or more), loads included"
+        )
+    return calls
 
 
 def _parse_presentation(raw: Any) -> Presentation:
@@ -1053,10 +1142,21 @@ def _pointer_part(name: Any) -> str:
 
 
 def event_counts(summary: Optional[Mapping[str, Any]]) -> Dict[str, int]:
-    """Counts per event kind from a result summary (zeros when absent)."""
-    counts = {kind: 0 for kind in EVENT_KINDS}
-    if isinstance(summary, Mapping) and isinstance(summary.get("counts"), Mapping):
+    """Counts per :data:`COUNT_KEYS` entry from a result summary (zeros when absent).
+
+    Event kinds come from ``counts``; ``missing_load`` and
+    ``excess_tool_calls`` from ``efficiency`` when the scenario states
+    ``expected_groups`` or ``best_path``.
+    """
+    counts = {key: 0 for key in COUNT_KEYS}
+    if not isinstance(summary, Mapping):
+        return counts
+    if isinstance(summary.get("counts"), Mapping):
         for kind, value in summary["counts"].items():
             if kind in counts:
                 counts[kind] = int(value or 0)
+    efficiency = summary.get("efficiency")
+    if isinstance(efficiency, Mapping):
+        counts[COUNT_MISSING_LOAD] = len(efficiency.get("missing_loads") or [])
+        counts[COUNT_EXCESS_TOOL_CALLS] = int(efficiency.get("excess_tool_calls") or 0)
     return counts

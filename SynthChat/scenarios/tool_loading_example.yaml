@@ -5,6 +5,16 @@
 # use the loaded tool from its next turn. See
 # .skills/synthetic-data-generation/references/tool-loading.md for every key.
 #
+# Two kinds of start:
+# - cold (tool_loading_garden_watering): nothing loaded yet; most examples
+#   should be like this, to teach finding the tools a task needs.
+# - mid-conversation (tool_loading_garden_midstream): scripted earlier turns
+#   already loaded a group; the new request needs that group plus one more.
+# best_path states the fewest tool calls (loads included) the task needs from
+# that start, so the summary can score how efficiently the model got there.
+# Set the mix with a targets file, for example
+# SynthChat/config/targets_tool_loading_mix_example.json (7 cold : 3 mid).
+#
 # Tools here are simulated (canned `simulated_output`). An application can
 # check calls with its own rules through an operator-enabled external tool
 # executor instead; scenarios cannot enable that themselves.
@@ -111,6 +121,7 @@ scenarios:
       tool_loading:
         <<: *garden_tool_loading
         expected_groups: [watering]
+        best_path: {tool_calls: 2}  # load watering, set the schedule
       assertions:
         - {type: group_loaded, group: watering}
         - type: tool_called
@@ -167,3 +178,55 @@ scenarios:
       assistant: |
         Continue the task. Call only tools in this request's tool list; load a
         tool group first when the task needs one of its tools.
+
+  # Mid-conversation start. The history is replayed through the environment
+  # before the first live turn, so planting is already loaded and its real
+  # schemas are in the earlier tool results. The new request needs planting
+  # (no reload) and watering (load it). History turns are never scored or
+  # trained; per-turn SFT rows keep them as context.
+  tool_loading_garden_midstream:
+    type: tool
+    environment_mode: provided
+    tool_call_format: openai_native
+    assistant_generation:
+      schema: use_tools_response
+    environment:
+      loop: *garden_loop
+      tool_loading:
+        <<: *garden_tool_loading
+        expected_groups: [planting, watering]
+        # Record the crop, load watering, set the schedule.
+        best_path: {tool_calls: 3}
+      history:
+        - user: What is planted in bed-1 at the moment?
+        - tool_calls:
+            - {name: load_tool_group, arguments: {group: planting}}
+        - tool_calls:
+            - {name: planting_list_crops, arguments: {bed: bed-1}}
+        - assistant: Bed-1 has tomato and basil.
+      assertions:
+        - {type: group_loaded, group: watering}
+        - type: tool_called
+          tool: planting_add_crop
+          arguments: {bed: bed-2, crop: lettuce}
+        - type: tool_called
+          tool: watering_set_schedule
+          arguments: {bed: bed-2, time: "07:00", minutes: 10}
+    prompts:
+      assistant_system: |
+        You help a home gardener look after their garden. Use tools when you
+        need information or need to change something, and answer in plain
+        text otherwise.
+
+        {tool_catalogue}
+      user: |
+        OUTPUT ONLY the user request text.
+
+        The gardener just asked what is planted in bed-1 and got an answer.
+        Write their short, natural follow-up: they have planted lettuce in
+        bed-2, want it recorded, and want bed-2 watered every morning at 07:00
+        for 10 minutes.
+      assistant: |
+        Continue the task. Call only tools you can call now; load a tool group
+        first when the task needs one of its tools, and do not reload a group
+        that is already loaded.

@@ -11,6 +11,7 @@ import yaml
 
 from shared.environments import EnvironmentValidator
 from shared.environments.tool_loading import (
+    COUNT_KEYS,
     EVENT_KINDS,
     ToolLoadingConfig,
     ToolLoadingConfigError,
@@ -398,8 +399,14 @@ def test_result_records_are_usable_by_rewards_and_judges(validator):
         assert payload["tool_loading"]["counts"]["call_before_load"] == 1
         assert payload["tool_loading"]["counts"]["wrong_group"] == 1
         assert [event["kind"] for event in payload["tool_loading"]["events"]] == ["call_before_load", "wrong_group"]
-        assert event_counts(payload["tool_loading"]) == payload["tool_loading"]["counts"]
-        assert event_counts(None) == {kind: 0 for kind in EVENT_KINDS}
+        # Event counts plus the derived counts: watering was needed but never loaded.
+        assert event_counts(payload["tool_loading"]) == {
+            **payload["tool_loading"]["counts"],
+            "missing_load": 1,
+            "excess_tool_calls": 0,
+        }
+        assert event_counts(None) == {key: 0 for key in COUNT_KEYS}
+        assert set(COUNT_KEYS) == {*EVENT_KINDS, "missing_load", "excess_tool_calls"}
         steps = payload["episode_trace"]["steps"]
         assert steps[0]["tool_loading_events"][0]["kind"] == "call_before_load"
     finally:
