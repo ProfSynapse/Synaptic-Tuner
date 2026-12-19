@@ -228,6 +228,9 @@ def test_projection_tags_rows_with_their_world():
         ("Due May 3, 2027.", ['{"due": "2026-05-03"}'], ["May 3, 2027"]),
         ("Due May 3, 2026.", ["Due on May 3."], []),
         ("Due May 3.", ['{"due": "2026-05-03"}'], []),
+        ('It was in "Garden plans." last week.', ['{"conversationTitle": "Garden plans"}'], []),
+        ('It says "Deadline: to be agreed with the market office."', ["Deadline: to be agreed with the market office\nOwner"], []),
+        ('It was in "Garden ideas."', ['{"conversationTitle": "Garden plans"}'], ['"Garden ideas."']),
     ],
 )
 def test_common_formats_are_grounded_correctly(reply, sources, invented):
