@@ -164,6 +164,21 @@ environment:
     Declare worked-out values (a total, a date difference, a count) in
     `allowed`. Names in prose are left to a judge.
   - `tool_not_called`: a tool that must not be used.
+  - `tool_arguments_match`: every call to `tool` keeps its arguments within
+    bounds. `items` (optional) is a JSON pointer to a list whose entries are
+    checked; `fields` maps a field to a regex its value must match in full;
+    `equal_except: {fields: [a, b], ignore: <regex>}` requires those fields
+    to be identical once `ignore` matches are removed. A tool never called
+    passes (pair it with `tool_called`). For an edit that may change only a
+    time:
+
+    ```yaml
+    - type: tool_arguments_match
+      tool: doc_patch
+      items: /edits
+      fields: {find: "(?s).*3\\s?pm.*", replace: "(?s).*4\\s?pm.*"}
+      equal_except: {fields: [find, replace], ignore: "\\b[34]\\s?pm\\b"}
+    ```
 - A correct "I can't" passes like any other episode, and its rows are kept.
   Make the twin's checks satisfiable by looking alone (`must_try`), or the
   loop stops before the reply. Rows carry `world: can|cannot` in metadata,

@@ -700,7 +700,9 @@ def _run_assertions(runtime: EnvironmentRuntime, assertions: List[Dict[str, Any]
     return issues
 
 
-SESSION_ASSERTION_TYPES = frozenset({"tool_called", "tool_not_called", "group_loaded"}) | FINAL_TEXT_ASSERTION_TYPES
+SESSION_ASSERTION_TYPES = (
+    frozenset({"tool_called", "tool_not_called", "group_loaded", "tool_arguments_match"}) | FINAL_TEXT_ASSERTION_TYPES
+)
 
 
 def _is_session_assertion(assertion: Any) -> bool:
@@ -755,6 +757,9 @@ def _run_session_assertions(session: "EnvironmentSession", assertions: List[Dict
                     )
                 )
             continue
+        if atype == "tool_arguments_match":
+            issues.extend(_tool_arguments_match(session, assertion))
+            continue
         if atype == "group_loaded":
             group = str(assertion.get("group", "")).strip()
             if session.tool_loading is None:
@@ -777,6 +782,79 @@ def _run_session_assertions(session: "EnvironmentSession", assertions: List[Dict
                     )
                 )
     return issues
+
+
+_ARGUMENTS_MATCH_KEYS = {"type", "id", "tool", "items", "fields", "equal_except"}
+
+
+def _tool_arguments_match(session: "EnvironmentSession", assertion: Dict[str, Any]) -> List[EnvironmentIssue]:
+    """``tool_arguments_match``: every call to ``tool`` keeps its arguments within bounds.
+
+    ``items`` (optional) is a JSON pointer to a list in the arguments; each
+    entry is checked, else the arguments object itself. ``fields`` maps a
+    field to a regular expression its string value must match in full.
+    ``equal_except`` (``{fields: [a, b], ignore: <regex>}``) requires those
+    fields to be identical once text matching ``ignore`` is removed (an edit
+    that changes only a time). A tool never called passes; pair it with
+    ``tool_called``.
+    """
+    code = "assertion_tool_arguments_match"
+
+    def malformed(problem: str) -> List[EnvironmentIssue]:
+        return [EnvironmentIssue("error", f"Assertion tool_arguments_match is malformed: {problem}", code=code, recoverable=False)]
+
+    unknown = sorted(set(assertion) - _ARGUMENTS_MATCH_KEYS)
+    if unknown:
+        return malformed(f"unknown keys: {', '.join(unknown)}")
+    tool = str(assertion.get("tool", "")).strip()
+    fields = assertion.get("fields") or {}
+    equal = assertion.get("equal_except")
+    if not tool or not isinstance(fields, dict) or (not fields and not equal):
+        return malformed("needs a tool and fields and/or equal_except")
+    try:
+        patterns = {name: re.compile(str(pattern)) for name, pattern in fields.items()}
+        if equal is not None:
+            if not isinstance(equal, dict) or not isinstance(equal.get("fields"), list) or len(equal["fields"]) < 2:
+                return malformed("equal_except needs fields (two or more) and ignore")
+            ignore = re.compile(str(equal.get("ignore", "")))
+    except re.error as exc:
+        return malformed(f"bad regex: {exc}")
+    pointer = assertion.get("items")
+    problems: List[str] = []
+    calls = [call for call in session.executed_tools if call.name == tool]
+    for number, call in enumerate(calls, start=1):
+        entries: Any = call.arguments
+        if pointer:
+            for part in str(pointer).strip("/").split("/"):
+                key = part.replace("~1", "/").replace("~0", "~")
+                if isinstance(entries, dict):
+                    entries = entries.get(key)
+                elif isinstance(entries, list) and key.isdigit() and int(key) < len(entries):
+                    entries = entries[int(key)]
+                else:
+                    entries = None
+            if not isinstance(entries, list):
+                problems.append(f"call {number}: {pointer} is not a list")
+                continue
+        else:
+            entries = [entries]
+        for index, entry in enumerate(entries):
+            where = f"call {number}" + (f" {pointer}/{index}" if pointer else "")
+            if not isinstance(entry, dict):
+                problems.append(f"{where}: not an object")
+                continue
+            for name, pattern in patterns.items():
+                value = entry.get(name)
+                if not isinstance(value, str) or pattern.fullmatch(value) is None:
+                    problems.append(f"{where}: {name} {json.dumps(value, ensure_ascii=False)[:120]} does not match")
+            if equal is not None:
+                names = [str(name) for name in equal["fields"]]
+                values = [entry.get(name) for name in names]
+                if not all(isinstance(value, str) for value in values) or len({ignore.sub("", value) for value in values}) != 1:
+                    problems.append(f"{where}: {', '.join(names)} differ beyond what may change")
+    if problems:
+        return [EnvironmentIssue("error", f"Assertion failed: '{tool}' arguments out of bounds: {'; '.join(problems)}", code=code, recoverable=False)]
+    return []
 
 
 def _final_text_assertion(session: "EnvironmentSession", assertion: Dict[str, Any], atype: str) -> List[EnvironmentIssue]:
