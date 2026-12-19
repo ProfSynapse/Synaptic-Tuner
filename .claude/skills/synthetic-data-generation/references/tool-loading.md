@@ -61,7 +61,8 @@ an external tool executor can only be enabled by the person running the job.
   continues after such an error.
 - Tools without `action` are simulated and return `simulated_output`. With
   `action` they go through the runtime file actions (`read`, `write`, `search`,
-  ...), and the scenario schema replaces the global tool schema checks.
+  ...), and the scenario schema replaces the global tool schema checks. An
+  operator-enabled external command (below) takes precedence over both.
 
 ## Recorded outcomes
 
@@ -125,6 +126,49 @@ presentation:
 
 Placeholders are replaced literally, so JSON braces in templates are safe.
 Defaults live in `shared/environments/tool_loading.py`.
+
+## Checking calls with an application's own rules (operator opt-in)
+
+By default scenario tools are simulated. To have an application check each
+call, the person running the job points an external command at the tools:
+
+```yaml
+# executor.yaml (operator file, never part of a scenario)
+external_tool_executor:
+  argv: [python, path/to/checker.py]   # list; no shell is used
+  timeout_seconds: 10
+  max_output_bytes: 100000
+  max_stderr_bytes: 16000
+  cwd: path/to/app                     # optional
+  tools: [watering_set_schedule]       # optional subset; default: every scenario tool
+  env_passthrough: [MY_APP_CONFIG]     # variable names the command may see
+```
+
+- SynthChat: `python -m SynthChat.run generate ... --env-backend local --tool-executor-config executor.yaml`.
+- env-GRPO: copy the mapping under `env_training.external_tool_executor` in the
+  training config.
+
+Only calls that pass the gate (tool loaded, arguments valid against the
+scenario schema) reach the command; the loader never does. Each call starts the
+command once and sends one JSON request on stdin:
+
+```json
+{"protocol": "synaptic-tool-call/v1", "tool": "watering_set_schedule",
+ "arguments": {"bed": "bed-2", "time": "07:00", "minutes": 10},
+ "group": "watering", "loaded_groups": ["watering"], "turn_index": 2}
+```
+
+The command prints one JSON object: `{"status": "ok", "output": "..."}` or
+`{"status": "error", "error": "...", "classification": "wrong_arguments"}`
+(`classification` optional; it counts as a `wrong_arguments` event, otherwise
+the issue code is `tool_loading.tool_error`). Errors are recoverable and shown
+to the model. A non-zero exit, timeout, oversized output or malformed reply
+raises `ExternalToolExecutorError` and stops the job: it is never scored as the
+model's mistake. The child gets only a small platform baseline of environment
+variables plus `env_passthrough`. Environment configs (scenario or generated)
+that mention an executor are rejected. Example:
+[garden_checker.py](../../../examples/tool_executor/garden_checker.py),
+[executor.yaml](../../../examples/tool_executor/executor.yaml).
 
 ## Model-written environments
 
