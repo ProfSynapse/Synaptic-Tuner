@@ -807,6 +807,7 @@ def _final_text_assertion(session: "EnvironmentSession", assertion: Dict[str, An
                 kinds=assertion.get("kinds") or VALUE_KINDS,
                 allowed=assertion.get("allowed") or [],
                 own_arguments=_argument_texts(call.arguments for call in session.executed_tools),
+                arithmetic=bool(assertion.get("arithmetic", False)),
             )
         except ValueError as exc:
             return [EnvironmentIssue("error", f"Assertion final_text_grounded is malformed: {exc}", code=code, recoverable=False)]
