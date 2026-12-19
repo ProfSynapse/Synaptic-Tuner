@@ -194,6 +194,12 @@ environment:
 - History turns are never scored: they are kept out of the counts, live tool
   calls, `tool_called` assertions and `best_path`.
 - Write the scenario's `user` prompt as a follow-up to the history.
+- With `delivery: tool_list` the history is native: each earlier tool call is
+  an assistant `tool_calls` message followed by one `tool` message per call
+  (traced as `history_tool_result`) carrying the same compact answer a live
+  call gets, and the first live request's tool list already includes the
+  groups the history loaded. History assistant turns carry no reasoning.
+  Example: `tool_loading_garden_midstream_tool_list` (native teacher).
 
 Set the mix with generation targets, for example
 [targets_tool_loading_mix_example.json](../../../SynthChat/config/targets_tool_loading_mix_example.json)

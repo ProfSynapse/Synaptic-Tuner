@@ -23,6 +23,7 @@ from shared.environments.history import (
     TRACE_HISTORY_ASSISTANT,
     TRACE_HISTORY_TOOL_CONTEXT,
     TRACE_HISTORY_TOOL_FEEDBACK,
+    TRACE_HISTORY_TOOL_RESULT,
     TRACE_HISTORY_USER,
 )
 from shared.utilities import load_yaml
@@ -502,8 +503,14 @@ def _native_trace_conversation(trace: List[Any]) -> Tuple[List[Dict[str, Any]], 
             conversations.append(message)
             has_assistant = True
             continue
-        if kind == "tool_result":
+        if kind in {"tool_result", TRACE_HISTORY_TOOL_RESULT}:
             conversations.append({"role": "tool", "tool_call_id": turn.get("tool_call_id"), "content": turn.get("content")})
+            continue
+        if kind == TRACE_HISTORY_ASSISTANT:
+            # Earlier turns of a mid-conversation start: context, never a target.
+            message = _history_message(turn)
+            if message is not None:
+                conversations.append(message)
             continue
         role = turn.get("role")
         content = turn.get("content")
