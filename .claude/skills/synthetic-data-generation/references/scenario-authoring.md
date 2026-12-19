@@ -47,6 +47,20 @@ For new or production-bound scenarios:
 Judge-less scenarios are allowed for narrow plumbing checks, but they should be
 treated as temporary smoke-test scaffolding rather than the standard setup.
 
+Stage and final judge prompts (`final_judge.judge.prompt`) fill these
+variables: `{scenario_key}`, `{user_text}`, `{assistant_response_json}`,
+`{environment_result_json}`, `{conversation_trace_json}`,
+`{hard_requirements_json}`, `{quality_rubric_json}`, `{task_context_json}`,
+`{payload_json}`, plus two compact ones for multi-step episodes:
+
+- `{transcript}`: the conversation as plain blocks in order (`[system]`,
+  `[earlier user]`, `[user]`, `[assistant thinking]`, `[assistant calls] name
+  {arguments}`, `[tool result]`, `[assistant]`), text kept whole but without
+  the per-step tool lists that make `{conversation_trace_json}` long. Prefer it
+  for a local judge with a small context.
+- `{environment_issues_json}`: only the environment result's issues, including
+  warnings left for the judge (such as `final_text_unmatched_quote`).
+
 ---
 
 ## Format Rule
