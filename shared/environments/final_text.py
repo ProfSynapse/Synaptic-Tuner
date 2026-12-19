@@ -81,6 +81,12 @@ def _number(text: str) -> str:
     return str(int(value)) if value == int(value) else repr(value).rstrip("0").rstrip(".")
 
 
+def _quote_normal(text: str) -> str:
+    """Quoted text compared case- and space-insensitively, without the sentence punctuation
+    a writer puts inside the quotation marks ("Garden plans." quotes "Garden plans")."""
+    return " ".join(text.split()).lower().strip(" .,;:!?")
+
+
 def _time(hour: str, minute: str, meridiem: Optional[str]) -> str:
     h = int(hour)
     if meridiem:
@@ -128,11 +134,11 @@ def extract_values(
         take("filename", match, match.group(0).lower())
     masked = _mask(text, spans)
     for match in _PATTERNS["quote"].finditer(masked):
-        quoted = match.group(1) or match.group(2)
+        quoted = _quote_normal(match.group(1) or match.group(2))
         if mask_quotes:
-            take("quote", match, " ".join(quoted.split()).lower())
+            take("quote", match, quoted)
         elif "quote" in wanted:
-            values.append(Value("quote", match.group(0), " ".join(quoted.split()).lower()))
+            values.append(Value("quote", match.group(0), quoted))
     masked = _mask(text, spans)
     for match in _PATTERNS["datetime_iso"].finditer(masked):
         year, month, day, hour, minute = match.groups()
