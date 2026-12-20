@@ -54,6 +54,12 @@ def run_stage_review(
             failed = sum(1 for result in gate_results if not result.passed)
             logger.info(f"[{scenario_key}] {stage_name} gates done (failed={failed}/{len(gate_results)})")
 
+    # Some judgments require a completed artifact. Keep the gate failures
+    # and leave judge unset instead of scoring a partial transcript.
+    if not review["passed"] and stage_config.get("skip_judge_on_gate_failure") is True:
+        review["judge_skipped"] = "failed_gate"
+        return review
+
     judge_result = run_configured_stage_judge(
         stage_name=stage_name,
         judge_config=judge_cfg,

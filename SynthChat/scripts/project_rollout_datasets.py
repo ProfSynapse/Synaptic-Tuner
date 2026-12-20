@@ -535,12 +535,41 @@ def _review_message(message: Any) -> Optional[Dict[str, Any]]:
     return normalized
 
 
-def _native_prefix(review, trace):
+def _context_only_lookup(turn, entry, results):
+    """An external selector may attest that this exact batch was harmless.
+
+    Tool semantics and success checks belong to the caller. Bind its ordered
+    tool names to the trace and require a result for every call. Never target
+    the flagged step, even with an attestation.
+    """
+    names = turn.get("context_only_tools")
+    if not isinstance(names, list) or not names or turn.get("rejected") != [] or turn.get("failure"):
+        return False
+    raw = entry.get("raw") or {}
+    calls = raw.get("tool_calls")
+    if raw.get("content") or not isinstance(calls, list) or len(calls) != len(names):
+        return False
+    ids = []
+    for name, call in zip(names, calls):
+        if not isinstance(name, str) or not name or not isinstance(call, dict):
+            return False
+        func = call.get("function")
+        if not isinstance(func, dict) or func.get("name") != name:
+            return False
+        uid = call.get("id")
+        if not isinstance(uid, str) or not uid or uid in ids:
+            return False
+        ids.append(uid)
+    return len(results) == len(ids) and ids == [r.get("tool_call_id") for r in results if r.get("content")]
+
+
+def _native_targets(review, trace):
     """Restrict both projections to decisions before the first uncertain context."""
     turns = review.get("turns")
     if review.get("failed") is not False or not isinstance(turns, list):
         return {}
-    indices = [t.get("turn_index") for t in trace if t.get("kind") == "assistant_response"]
+    entries = [t for t in trace if t.get("kind") == "assistant_response"]
+    indices = [t.get("turn_index") for t in entries]
     if indices != list(range(1, len(turns) + 1)):
         return {}
     mistakes = _tool_loading_mistake_turns(trace)
@@ -551,6 +580,11 @@ def _native_prefix(review, trace):
             break
         decision = turn.get("decision")
         rejects = turn.get("rejected")
+        if decision == "FLAG":
+            results = [t for t in trace if t.get("turn_index") == i and t.get("kind") == "tool_result"]
+            if _context_only_lookup(turn, entries[i - 1], results):
+                continue
+            break
         if decision not in ("PASS", "REPLACE") or not isinstance(rejects, list):
             break
         if (decision == "REPLACE") != bool(rejects) or len(rejects) > 2:
@@ -599,7 +633,7 @@ def _build_dpo_rows(
     rows: List[Dict[str, Any]] = []
     if review.get("mode") == "native_retry":
         tools = _tool_lists_by_turn(trace)
-        for index, turn in _native_prefix(review, trace).items():
+        for index, turn in _native_targets(review, trace).items():
             if turn["decision"] != "REPLACE" or index not in assistant_positions:
                 continue
             position = assistant_positions[index]
@@ -899,7 +933,7 @@ def _build_sft_turn_rows(
     trace = row.get("conversation_trace") or []
     conversations, assistant_positions, _, _ = _trace_conversation(trace, transcript)
     review = (((row.get("metadata") or {}).get("environment") or {}).get("harness_review")) or {}
-    reviewed = _native_prefix(review, trace) if review.get("mode") == "native_retry" else None
+    reviewed = _native_targets(review, trace) if review.get("mode") == "native_retry" else None
     skip_turns = set(review.get("reviewer_voice_turns") or [])
     mistake_turns = set() if keep_tool_loading_mistakes else _tool_loading_mistake_turns(trace)
     tool_lists = _tool_lists_by_turn(trace)

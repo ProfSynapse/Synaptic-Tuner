@@ -397,3 +397,53 @@ def test_native_review_bounded_corrections(limit):
 
     with pytest.raises(ValueError, match="max_corrections"):
         review_schema({**REVIEW["harness_review"], "max_corrections": limit})
+
+
+def test_context_only_flag_keeps_subsequent_targets_and_original_context():
+    first, edit, final = NATIVE_REPLIES
+    result, _, pending = _generate(
+        [first, '{"decision":"flag"}', WRONG, RETRY, edit, ACCEPT, final, ACCEPT], **REVIEW,
+    )
+    assert not pending and result.success
+    row = _row(result)
+    turn = row["metadata"]["environment"]["harness_review"]["turns"][0]
+    trace = row["conversation_trace"]
+    entry = next(t for t in trace if t["kind"] == "assistant_response")
+    tool = next(t for t in trace if t["kind"] == "tool_result")
+    name = entry["raw"]["tool_calls"][0]["function"]["name"]
+
+    def targets():
+        return proj._build_sft_turn_rows(Path("r"), 0, row)
+
+    assert targets() == []
+    turn["context_only_tools"] = [name]
+    assert [r["metadata"]["turn_index"] for r in targets()] == [2, 3]
+    assert name in json.dumps(targets()[0]["conversations"])
+    assert len(proj._build_dpo_rows(Path("r"), 0, row)) == 1
+    for obj, key, value in [
+        (turn, "context_only_tools", ["other"]),
+        (turn, "rejected", [{"reason": "verify"}]),
+        (entry["raw"], "content", "unverified"),
+        (tool, "tool_call_id", "missing"),
+        (tool, "content", ""),
+    ]:
+        old = obj.get(key)
+        obj[key] = value
+        assert targets() == []
+        assert proj._build_dpo_rows(Path("r"), 0, row) == []
+        obj[key] = old
+
+
+def test_failed_completion_gate_skips_judging_a_stopped_episode():
+    result, _, pending = _generate(
+        [NATIVE_REPLIES[0], '{}'], **REVIEW,
+        final_judge={
+            "skip_judge_on_gate_failure": True,
+            "gates": [{"type": "field_equals", "field": "final_text_satisfied", "value": True}],
+            "judge": {"enabled": True, "prompt": "Judge the completed job."},
+        },
+    )
+    assert not pending and not result.success
+    review = result.example["metadata"]["stage_reviews"]["final"]
+    assert review["passed"] is False and review["judge"] is None
+    assert review["judge_skipped"] == "failed_gate"

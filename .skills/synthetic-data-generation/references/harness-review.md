@@ -136,7 +136,18 @@ Inspect `metadata.environment.harness_review.turns` for PASS, REPLACE, FLAG
 or FAILED and each rejected action. Keep raw records private. For supervised
 candidates use `--sft-projection per_turn --sft-reasoning-required never`
 and train only the last assistant turn. Check the final outcome independently.
-The first flag or tool-loading mistake cuts off that and later targets.
+By default the first flag or tool-loading mistake cuts off that and later targets.
+An external selector can opt in on a private projection copy. After verifying that
+a FLAG concerns only successful, harmless read-only lookups, set that turn's
+`context_only_tools` to its exact ordered list of tool names. The projector
+checks names and result IDs, excludes the flagged turn as a target and allows
+later approved steps with the original context. Never set this from model text.
+The caller must check tool semantics, errors and downstream dependencies.
+Mixed writes, corrections, assistant text and uncertain outcomes must stay blocked.
+
+For jobs requiring a complete answer, set `final_judge.skip_judge_on_gate_failure: true`
+and add a `field_equals` gate requiring `final_text_satisfied` to be true.
+A failed gate leaves the judge unset and records `judge_skipped: failed_gate`.
 `--dpo-output` pairs the initial rejected action and its approved correction
 in the same context, omitting separate reasoning on both sides. Inspect
 corrections for indirect hints and reject any dependent on coaching.
