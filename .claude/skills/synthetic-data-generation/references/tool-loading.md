@@ -262,7 +262,9 @@ assistant_generation:
 - Malformed native calls (arguments that are not a JSON object) are rejected,
   counted in `metadata.environment.native_teacher.invalid_calls`, and fail the
   example (`native_call_invalid`). Nothing is repaired.
-- `harness_review` is not supported with native mode yet.
+- Optional pre-execution review uses `harness_review.mode: native_retry`
+  together with `judge.in_loop`. See [harness review](harness-review.md).
+  The structured student/reviewer mode remains separate.
 
 Projection (`--sft-projection per_turn`) for these episodes:
 

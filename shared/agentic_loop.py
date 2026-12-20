@@ -20,6 +20,10 @@ from shared.environments.tool_executor import format_tool_results_message
 from shared.environments.tool_loading import tool_message_content
 
 
+class ReviewStopped(Exception):
+    """No approved response. End the episode before recording or running a proposal."""
+
+
 @dataclass
 class AgenticModelResponse:
     """Normalized model response for one agentic turn."""
@@ -144,7 +148,12 @@ def run_environment_episode(
     for turn_index in range(1, max_turns + 1):
         view = messages if teacher_only_message is None else [*messages, teacher_only_message]
         follows = str(view[-1].get("role")) if view else None
-        response = respond(view, turn_index)
+        try:
+            response = respond(view, turn_index)
+        except ReviewStopped:
+            stop_reason = "review_stopped"
+            final_response = final_raw = None
+            break
         total_latency_s += float(response.latency_s or 0.0)
         final_response = response.message
         final_raw = response.raw

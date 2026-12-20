@@ -1102,6 +1102,10 @@ class SynthChatGenerator:
             and loop_cfg.get("enabled")
         )
 
+        harness = scenario.get("harness_review")
+        if isinstance(harness, dict) and harness.get("mode") == "native_retry" and harness.get("enabled"):
+            if not use_agentic_loop:
+                raise ValueError("native_retry requires an enabled environment loop")
         if use_agentic_loop:
             assistant_msg, example, environment_trace = self._generate_agentic_episode(
                 scenario_key=scenario_key,

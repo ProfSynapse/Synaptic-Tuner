@@ -119,6 +119,10 @@ def build_turn_judge(
     )
 
     def run_judge(turn_payload: Dict[str, Any]):
+        if "proposal" in turn_payload:
+            # Only this substitution is available during native review. Reference
+            # answers and earlier attempts do not enter the review prompt.
+            return judge.judge({"proposal_json": json.dumps(turn_payload["proposal"], ensure_ascii=False)})
         template_vars = build_turn_judge_template_vars(
             scenario_key=scenario_key,
             scenario=scenario,
@@ -376,6 +380,16 @@ def generate_agentic_episode(
     in_loop_judge_cfg = judge_cfg.get("in_loop") if isinstance(judge_cfg.get("in_loop"), dict) else {}
     judge_feedback_visible_to_model = bool(in_loop_judge_cfg.get("feedback_visible_to_model", False))
     judge_stop_on_hard_failure = bool(in_loop_judge_cfg.get("stop_on_hard_failure", False))
+    harness_cfg = scenario.get("harness_review")
+    harness_enabled = isinstance(harness_cfg, dict) and harness_cfg.get("enabled")
+    native_review = None
+    pre_review = harness_enabled and harness_cfg.get("mode") == "native_retry"
+    if pre_review:
+        from .native_review import NativeReview, review_schema
+
+        if "{proposal_json}" not in str(in_loop_judge_cfg.get("prompt") or ""):
+            raise ValueError("native_retry needs {proposal_json} in the in-loop judge prompt")
+        in_loop_judge_cfg = {**in_loop_judge_cfg, "output_schema": review_schema(harness_cfg)}
     turn_judge = build_turn_judge(
         scenario_key=scenario_key,
         scenario=scenario,
@@ -433,10 +447,15 @@ def generate_agentic_episode(
         validate = native.validate
     review_state = None
     review_config = None
-    harness_cfg = scenario.get("harness_review")
-    if native is not None and isinstance(harness_cfg, dict) and harness_cfg.get("enabled"):
-        raise ValueError("assistant_generation.mode 'native' does not support harness_review yet")
-    if isinstance(harness_cfg, dict) and harness_cfg.get("enabled"):
+    if pre_review:
+        if native is None or turn_judge is None:
+            raise ValueError("native_retry requires a native teacher and enabled judge.in_loop")
+        native_review = NativeReview(harness_cfg, turn_judge, tool_specs_now, native.validate)
+        respond = native_review.wrap(respond)
+        turn_judge = None  # Already reviewed. Do not send feedback after execution.
+    elif native is not None and harness_enabled:
+        raise ValueError("assistant_generation.mode 'native' requires harness_review.mode native_retry")
+    elif harness_enabled:
         respond, review_state, review_config = _build_review_respond(
             harness_cfg=harness_cfg,
             scenario_key=scenario_key,
@@ -524,6 +543,14 @@ def generate_agentic_episode(
             stage_failures.append("native_call_invalid")
         if native.truncated_replies:
             stage_failures.append("native_reply_truncated")
+    if native_review is not None:
+        environment_trace["harness_review"] = native_review.summary()
+        teacher = environment_trace["native_teacher"]
+        teacher["requests"] = teacher["steps"]
+        teacher["steps"] = len(episode.turns)
+        if native_review.failed:
+            stage_failures.append("harness_review")
+            environment_trace["passed"] = False
     if review_state is not None:
         environment_trace["harness_review"] = review_state.summary(review_config.replace_budget)
     return final_response, example, {
