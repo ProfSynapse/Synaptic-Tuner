@@ -24,14 +24,14 @@ from test_judge_tries import NATIVE_REPLIES, NATIVE_SCENARIO, RUBRIC, SCENARIOS,
 from test_tool_loading_generation import fake_openai_server  # noqa: E402
 
 from SynthChat.generator import ScenarioLoader  # noqa: E402
-from SynthChat.scripts import project_rollout_datasets  # noqa: E402
+from SynthChat.scripts import find_failed_example_rows, project_rollout_datasets  # noqa: E402
 
 # The last step stops in the middle of its thought.
 CUT = {"content": "Done", "reasoning_content": "HALFTHOUGHT and th", "finish_reason": "length"}
 EXPORTS = ("kto", "grpo", "sft", "dpo")
 
 
-def _generate(tmp_path, monkeypatch, replies, final_judge=None):
+def _generate(tmp_path, monkeypatch, replies, final_judge=None, examples=1):
     """A whole ``generate`` run through the CLI. Returns the output file."""
     (tmp_path / "garden_reply.yaml").write_text(yaml.safe_dump(RUBRIC), encoding="utf-8")
     scenario = ScenarioLoader(SCENARIOS).get_scenario(NATIVE_SCENARIO)
@@ -39,7 +39,7 @@ def _generate(tmp_path, monkeypatch, replies, final_judge=None):
         scenario = {**scenario, "final_judge": final_judge}
     (tmp_path / "scenarios").mkdir()
     (tmp_path / "scenarios" / "one.yaml").write_text(yaml.safe_dump({"scenarios": {"garden": scenario}}), encoding="utf-8")
-    (tmp_path / "targets.json").write_text('{"garden": 1}', encoding="utf-8")
+    (tmp_path / "targets.json").write_text(json.dumps({"garden": examples}), encoding="utf-8")
     output = tmp_path / "run.jsonl"
     with fake_openai_server(replies) as (port, _, pending):
         _cli(monkeypatch, output, tmp_path, tmp_path / "targets.json", port=port)
@@ -90,3 +90,68 @@ def test_a_good_example_is_exported_as_before(tmp_path, monkeypatch, capsys):
         {"kto": 1, "grpo": 2, "sft": 3, "dpo": 0},
         {"kto": 1, "grpo": 2, "sft": 3, "dpo": 0},
     ]
+
+
+# ---------------------------------------------------------------------------
+# Files that were exported before
+# ---------------------------------------------------------------------------
+
+
+def _find(monkeypatch, capsys, *flags):
+    monkeypatch.setattr(sys, "argv", ["find", *flags])
+    capsys.readouterr()
+    code = find_failed_example_rows.main()
+    return code, json.loads(capsys.readouterr().out)
+
+
+def test_the_rows_an_earlier_export_took_from_a_failed_example_can_be_found(tmp_path, monkeypatch, capsys):
+    output = _generate(tmp_path, monkeypatch, [USER, *NATIVE_REPLIES[:2], CUT, USER, *NATIVE_REPLIES], examples=2)
+    flags = ("--sft-projection", "per_turn", "--grpo-projection", "tool_turns")
+    files = [flag for name in ("sft", "grpo", "kto") for flag in ("--export", str(tmp_path / f"{name}.jsonl"))]
+    sft, grpo, kto = files[1::2]
+
+    code, report = _find(monkeypatch, capsys, "--rollouts", str(output))
+    cut = {"run.jsonl:0": {"failed_stages": ["native_reply_truncated", "response"], "replies_cut_off": 1}}
+    assert code == 1 and report == {"failed_examples_once_exported_as_good": cut}
+
+    # As the export was: an example counted as good when its environment passed and no review failed.
+    with monkeypatch.context() as earlier:
+        earlier.setattr(
+            project_rollout_datasets, "_is_quality_positive",
+            lambda metadata: bool((metadata.get("environment") or {}).get("passed")) and not project_rollout_datasets._stage_failures(metadata),
+        )
+        _export(output, monkeypatch, capsys, *flags)
+    for rollouts in (output, tmp_path / "canonical.jsonl"):
+        code, report = _find(monkeypatch, capsys, "--rollouts", str(rollouts), *files)
+        assert code == 1 and report["failed_examples_once_exported_as_good"] == cut
+        assert report["exports"][sft] == {
+            "rows": 6,
+            "rows_from_failed_examples": ["run.jsonl:0:turn1", "run.jsonl:0:turn2", "run.jsonl:0:turn3"],
+            "last_thought_stops_mid_sentence": ["run.jsonl:0:turn3"],
+        }
+        assert report["exports"][grpo]["rows_from_failed_examples"] == ["run.jsonl:0:turn:2", "run.jsonl:0:turn:4"]
+        assert report["exports"][kto] == {"rows": 1, "rows_from_failed_examples": [], "last_thought_stops_mid_sentence": []}
+    # Without the examples only the hint is left.
+    code, report = _find(monkeypatch, capsys, "--export", sft)
+    assert code == 0 and report == {"exports": {sft: {"rows": 6, "last_thought_stops_mid_sentence": ["run.jsonl:0:turn3"]}}}
+
+    # The export as it is now leaves nothing to find.
+    _export(output, monkeypatch, capsys, *flags)
+    code, report = _find(monkeypatch, capsys, "--rollouts", str(output), *files)
+    assert code == 0 and [found["rows_from_failed_examples"] for found in report["exports"].values()] == [[], [], []]
+    assert report["exports"][sft]["rows"] == 3
+
+
+@pytest.mark.parametrize(
+    ("thought", "stops"),
+    [
+        ("I need the watering group.", False), ("Is it bed-2?", False), ('It says "done."', False), ("Then: `set_schedule`", False),
+        ("Steps:\n1. Load it.\n2. Set it.\n", False), ("Laden, dann setzen …", False), ("**Plan:** load it.**", False),
+        ("HALFTHOUGHT and th", True), ("Load it, then", True), ("The time is 07", True),
+    ],
+)
+def test_a_thought_that_stops_mid_sentence_is_told_from_a_finished_one(thought, stops):
+    for message in ({"role": "assistant", "content": "Done.", "reasoning_content": thought}, {"role": "assistant", "content": f"<think>{thought}</think>Done."}):
+        found = find_failed_example_rows.last_thought({"conversations": [{"role": "user", "content": "x"}, message]})
+        assert found == thought and (not find_failed_example_rows._ENDS_A_SENTENCE.search(found.strip())) is stops
+    assert find_failed_example_rows.last_thought({"conversations": [{"role": "assistant", "content": "Done."}]}) is None
