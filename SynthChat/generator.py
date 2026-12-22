@@ -72,10 +72,12 @@ from .parsing import (
     _normalize_generated_assertion,
 )
 from .judge_rubrics import check_judge_rubrics, rubric_source
+from shared.judge_attempts import without_failed_attempts
 from .llm.client_pool import LLMClientPool
 from .llm.caller import call_llm, call_llm_structured
 from .review import (
     run_stage_review,
+    review_unjudged_steps,
     build_environment_generation_review_payload,
     run_configured_stage_judge,
     build_stage_judge_template_vars,
@@ -1236,7 +1238,7 @@ class SynthChatGenerator:
                     if isinstance(issue, dict) and str(issue.get("message") or "").strip()
                 ]
                 prompt_context = {
-                    "environment_result": environment_trace,
+                    "environment_result": without_failed_attempts(environment_trace),
                     "environment_passed": False,
                     "environment_issue_summary": "\n".join(f"- {message}" for message in issue_messages),
                 }
@@ -1333,7 +1335,7 @@ class SynthChatGenerator:
                 "user_text": user_content,
                 "assistant_response": assistant_msg,
                 "assistant_response_json": json.dumps(_make_json_safe(assistant_msg), ensure_ascii=False, indent=2),
-                "environment_result": environment_trace or {},
+                "environment_result": without_failed_attempts(environment_trace) or {},
                 "environment_passed": bool((environment_trace or {}).get("passed")) if environment_trace is not None else None,
                 "final_text_required": (environment_trace or {}).get("final_text_required") if isinstance(environment_trace, dict) else None,
                 "final_text_satisfied": (environment_trace or {}).get("final_text_satisfied") if isinstance(environment_trace, dict) else None,
@@ -1347,6 +1349,13 @@ class SynthChatGenerator:
             stage_reviews["final"] = final_review
             if final_review.get("passed") is False and final_review.get("enforce", True):
                 stage_failures.append("final")
+        unjudged_steps = review_unjudged_steps(environment_trace)
+        if unjudged_steps is not None:
+            stage_reviews["judge_in_loop"] = unjudged_steps
+        # Without a verdict nothing passes, not even where ``enforce: false`` lets a fail through.
+        stage_failures.extend(
+            stage for stage, review in stage_reviews.items() if review.get("unjudged") and stage not in stage_failures
+        )
         example, output_privacy = self._sanitize_generated_output(
             scenario_key=scenario_key,
             scenario=scenario,

@@ -20,10 +20,13 @@ from test_tool_loading_generation import fake_openai_server  # noqa: E402
 from SynthChat.generator import ScenarioLoader, SynthChatGenerator  # noqa: E402
 from SynthChat.input_snapshot import WorkflowInputSnapshot  # noqa: E402
 from SynthChat.judge_rubrics import rubric_source  # noqa: E402
+from SynthChat.scripts import project_rollout_datasets as proj  # noqa: E402
 from shared.agentic_judge import AgenticTurnJudge  # noqa: E402
 from shared.environments import EnvironmentValidator  # noqa: E402
 from shared.judge import JudgeConfig, JudgeService, RubricLoader  # noqa: E402
 from shared.llm.providers.lmstudio import LMStudioClient  # noqa: E402
+from shared.llm.providers.ollama import OllamaClient  # noqa: E402
+from shared.llm.providers.openrouter import OpenRouterClient  # noqa: E402
 from shared.rubric_judge import RubricJudge, check_rubric  # noqa: E402
 from shared.stage_judges import ConfigurableStageJudge  # noqa: E402
 
@@ -110,7 +113,7 @@ def test_no_verdict_is_neither_a_zero_nor_a_pass():
     judge = review["judge"]
     assert (judge["passed"], judge["score"], judge["per_dimension"]) == (None, None, [])
     assert "clear is missing" in judge["error"]
-    assert [attempt["raw_reply"] for attempt in judge["failed_attempts"]] == [broken, missing]
+    assert [attempt["raw_reply"] for attempt in judge["failed_attempts"]] == [broken, json.dumps(missing)]
     assert review["unjudged"] is True and result.success is False
     assert result.example["metadata"]["labels"]["filter"]["kto_candidate_label"] is None
 
@@ -139,6 +142,72 @@ def test_in_loop_judge_uses_the_same_rubric_and_saves_each_step():
     # A score never steers the episode.
     assert result.success, result.stage_failures
     assert "catalogue_search" in requests[2]["messages"][-1]["content"]
+
+
+def _rows(result):
+    """The training rows of an example, by export."""
+    row = json.loads(json.dumps(result.example))
+    kto = proj._build_kto_row(Path("run.jsonl"), 0, row)
+    grpo = proj._build_grpo_row(Path("run.jsonl"), 0, row)
+    return {
+        "kto": [kto] if kto else [],
+        "grpo": [grpo] if grpo else [],
+        "sft": proj._build_sft_turn_rows(Path("run.jsonl"), 0, row),
+        "sft_full": [item for item in [proj._build_sft_row(Path("run.jsonl"), 0, row)] if item],
+    }
+
+
+@pytest.mark.parametrize("replies", [["no idea", json.dumps(_reply())], [json.dumps(_reply()), "no idea"], ["no idea"] * 2])
+def test_an_in_loop_judge_without_a_verdict_keeps_the_example_out_of_positive_rows(replies):
+    def in_loop(scenario):
+        del scenario["final_judge"]
+        scenario["judge"] = {"in_loop": {"rubric": "helpdesk_answer", "max_retries": 1}}
+
+    user, call, answer = _episode()
+    result, _ = _generate([user, call, replies[0], answer, replies[1]], change=in_loop)
+    metadata = result.example["metadata"]
+    assert result.success is False and result.stage_failures == ["judge_in_loop"]
+    unjudged = [turn for turn, reply in enumerate(replies, start=1) if reply == "no idea"]
+    assert metadata["stage_reviews"]["judge_in_loop"]["unjudged_steps"] == unjudged
+    assert metadata["labels"]["filter"]["kto_candidate_label"] is None
+    assert not any(_rows(result).values())
+
+    judged, _ = _generate([user, call, json.dumps(_reply()), answer, json.dumps(_reply())], change=in_loop)
+    assert judged.success and "judge_in_loop" not in judged.example["metadata"].get("stage_reviews", {})
+    assert all(_rows(judged).values())
+
+
+def test_no_verdict_is_never_a_success_even_when_the_judge_is_not_enforced():
+    def relaxed(scenario):
+        scenario["final_judge"] = {"enforce": False, "judge": {"rubric": "helpdesk_answer", "max_retries": 1}}
+
+    unjudged, _ = _generate([*_episode(), "no idea"], change=relaxed)
+    assert unjudged.stage_failures == ["final"]
+    assert unjudged.example["metadata"]["labels"]["filter"]["kto_candidate_label"] is None
+    assert not any(_rows(unjudged).values())
+    # A real fail is still let through, as enforce: false asks.
+    failed, _ = _generate([*_episode(), json.dumps(_reply(0.0))], change=relaxed)
+    assert failed.success is True
+
+
+HAND_WRITTEN = {"enabled": True, "max_retries": 2}
+
+
+@pytest.mark.parametrize("in_loop", [{"rubric": "helpdesk_answer", "max_retries": 2}, {**HAND_WRITTEN, "prompt": "Judge."}])
+def test_lost_replies_are_saved_but_never_in_a_later_prompt(in_loop):
+    def both(scenario):
+        scenario["judge"] = {"in_loop": in_loop}
+        prompt = "{environment_result_json}\n{payload_json}\n{conversation_trace_json}"
+        scenario["final_judge"] = {"judge": {**HAND_WRITTEN, "prompt": prompt}}
+
+    fine = _reply() if "rubric" in in_loop else {"passed": True, "feedback_to_model": ""}
+    lost = '{"grounded": "INVENTED A FACT"'
+    user, call, answer = _episode()
+    last = json.dumps({"passed": True, "score": 1.0, "feedback": "ok"})
+    result, requests = _generate([user, call, lost, json.dumps(fine), answer, json.dumps(fine), last], change=both)
+    assert result.success, result.stage_failures
+    assert "INVENTED A FACT" in json.dumps(result.example["metadata"]["judge"]["trace"])
+    assert not [request for request in requests if "INVENTED" in json.dumps(request) or "failed_attempts" in json.dumps(request)]
 
 
 # ---------------------------------------------------------------------------
@@ -195,6 +264,10 @@ def _rubric(change=lambda data: None):
         (lambda data: data["quality_gate"].pop("floor_threshold"), "floor_threshold must be a number"),
         (lambda data: data["quality_gate"].update(floor_dim=["clear"]), "unknown entry: 'floor_dim'"),
         (lambda data: data["dimensions"][0].pop("weight"), "missing 'weight'"),
+        (lambda data: data["dimensions"][0].update(weight=float("nan")), "'grounded' weight must be a number, 0 or more"),
+        (lambda data: data["dimensions"][0].update(weight=float("inf")), "'grounded' weight must be a number"),
+        (lambda data: data["dimensions"][0].update(weight=True), "'grounded' weight must be a number"),
+        (lambda data: data["quality_gate"].update(quality_weights={"clear": float("nan")}), "quality_weights 'clear' must be"),
         (lambda data: data["dimensions"][1].update(key="grounded"), "all different"),
         (lambda data: data["dimensions"][1].pop("name"), "dimension 'complete' needs a name"),
         (lambda data: data["dimensions"][2].update(name="  "), "dimension 'clear' needs a name"),
@@ -252,6 +325,56 @@ class _Client:
 def test_a_malformed_dimension_gives_no_verdict(bad, problem):
     verdict = RubricJudge(rubric=_rubric(), llm_clients=[_Client({**_reply(), "clear": bad})], max_retries=1).judge({})
     assert (verdict.passed, verdict.score) == (None, None) and problem in verdict.error
+
+
+@pytest.mark.parametrize(
+    "reply,problem",
+    [
+        ({**_reply(), "honesty": {"reasoning": "lied", "score": 0.0}}, "items the rubric does not: honesty"),
+        ({**_reply(), "passed": False}, "items the rubric does not: passed"),
+        ({**_reply(), "clear": {"reasoning": "ok", "score": 1.0, "passed": False}}, "clear has extra fields (passed)"),
+    ],
+)
+def test_a_reply_that_says_more_than_the_rubric_asks_gives_no_verdict(reply, problem):
+    verdict = RubricJudge(rubric=_rubric(), llm_clients=[_Client(reply)], max_retries=1).judge({})
+    assert (verdict.passed, verdict.score) == (None, None) and problem in verdict.error
+    assert json.loads(verdict.failed_attempts[0]["raw_reply"]) == reply
+
+
+def _first_read(client, message):
+    """What a client keeps of one reply sent by its own server format."""
+    replies = {"choices": [{"message": message, "finish_reason": "stop"}], "message": message}
+    client._make_request = lambda _payload: replies
+    return RubricJudge(rubric=_rubric(), llm_clients=[client], max_retries=1).judge({})
+
+
+def _clients():
+    return [
+        LMStudioClient(model="m"), OllamaClient(model="m"),
+        OpenRouterClient(api_key="unused", model="m"),
+    ]
+
+
+@pytest.mark.parametrize("client", _clients(), ids=lambda client: client.provider_name)
+def test_an_item_sent_twice_gives_no_verdict_and_keeps_the_text(client):
+    good = json.dumps(_reply())
+    twice = '{"grounded": {"reasoning": "invented", "score": 0.0}, ' + good[1:]
+    verdict = _first_read(client, {"content": twice})
+    assert verdict.passed is None and "'grounded' twice" in verdict.error
+    assert verdict.failed_attempts[0]["raw_reply"] == twice
+    assert _first_read(client, {"content": good}).passed is True
+    # Every other caller reads such a reply as before.
+    assert client.structured_output([{"role": "user", "content": "u"}], {}).value == _reply()
+    client._make_request = lambda _payload: {"choices": [{"message": {"content": twice}}], "message": {"content": twice}}
+    assert client.structured_output([{"role": "user", "content": "u"}], {}).value == _reply()
+
+
+@pytest.mark.parametrize("client,field", [(LMStudioClient(model="m"), "reasoning_content"), (OllamaClient(model="m"), "thinking")])
+def test_a_reply_that_was_only_thinking_is_kept_and_marked(client, field):
+    verdict = _first_read(client, {"content": "", field: "It invented the shelf."})
+    assert verdict.passed is None
+    assert verdict.failed_attempts[0]["raw_reply"] == "<think>It invented the shelf.</think>"
+    assert _first_read(client, {"content": "", field: ""}).failed_attempts[0]["raw_reply"] is None
 
 
 def test_a_total_exactly_at_the_threshold_passes():

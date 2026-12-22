@@ -274,7 +274,7 @@ class UnslothClient(BaseLLMClient):
                 else:
                     json_str = response
 
-            value = json.loads(json_str)
+            value = self._parse_structured(json_str, enforce_schema=bool(kwargs.get("enforce_schema")))
             if not isinstance(value, dict):
                 raise LLMResponseError("Structured output is not a JSON object", raw_response=response)
             return LLMStructuredV1(value, completion.usage)
