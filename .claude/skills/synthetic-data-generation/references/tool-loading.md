@@ -287,22 +287,36 @@ assistant_generation:
   even on the same server. Without the block nothing is sent.
 - After `limit_tokens` tokens the server writes `closing` and ends the thought. The model
   answers from there. The reply is saved as the server sent it, closing line included.
-- The server doesn't report that it did this. A step counts as ended by the limit when its
-  thinking ends with `closing`, so use a line that the model wouldn't write by itself.
-  Each step has `thinking_ended_by_limit` in its trace entry's `raw`, and
-  `metadata.environment.native_teacher.thinking` has the settings, the number of such
-  steps and any `limit_problems`.
-- Such a step is never a training target, since its last words are not the model's own.
-  Per-turn SFT rows leave out that step and keep the others
-  (`sft_thinking_limit_turns_skipped`). Every other export has the whole episode in one
-  row, which would teach the cut-off thinking with it, so it leaves out the episode
+- The server doesn't report that it did this. A step counts as ended by the limit when
+  `closing` is anywhere in its thinking, so use a line that the model wouldn't write by
+  itself. `closing` can't hold a chat marker such as `</think>`: the server adds the end
+  tag itself and stops writing your line where one begins.
+- A step whose thinking is longer than the limit without the closing line is marked too.
+  Either the server ignores the limit, or the reply had several thoughts that each stayed
+  below it: some servers join them into one field, and nobody can tell them apart
+  afterwards. The example doesn't fail for it. A few tokens over are allowed, since a
+  text counted again can take more tokens than the model used.
+- Each step has `thinking_ended_by_limit`, and `thinking_over_limit` when that is so, in
+  its trace entry's `raw`. `metadata.environment.native_teacher.thinking` has the
+  settings, `steps_ended_by_limit`, `steps_over_limit` and any `problems`. Steps over the
+  limit and none ended by it means that the server ignores the limit.
+- A marked step is never a training target: the last words of a cut-off thought are not
+  the model's own, and a longer thought is not what the limit asks for. Per-turn SFT
+  rows leave out that step and keep the others (`sft_thinking_limit_turns_skipped`).
+  Later rows keep it as context without its thinking, also with
+  `--sft-include-earlier-reasoning`. Every other export has the whole episode in one
+  row, which would teach that thinking with it, so it leaves out the episode
   (`thinking_limit_episodes`).
-- Any other provider is refused before the first model call. The server itself ignores the
-  limit without saying so when the model's chat template has no thinking, or when it is
-  too old to know the setting. Thinking that is longer than the limit without the closing
-  line therefore fails the example (`native_thinking_limit_not_applied`), and so does a
-  closing line in the reply itself, which means that the server doesn't separate the
-  thinking (`--reasoning-format`). A model that never thinks isn't noticed here.
+- Any other provider is refused before the first model call. The server itself ignores
+  these settings without saying so when the model's chat template has no thinking, or
+  when it is too old to know them. Two signs of that fail the example
+  (`native_thinking_settings_ignored`): a reply with thinking under `enabled: false`,
+  and a closing line in the reply itself, which means that the server doesn't separate
+  the thinking (`--reasoning-format`). A failed example is in no training export. A
+  model that never thinks isn't noticed here.
+- The client follows a redirect from the server and uses `HTTP_PROXY` when it is set, as
+  the LM Studio client does. On a server that holds several models, `model` names the
+  one that counts the tokens.
 
 Projection (`--sft-projection per_turn`) for these episodes:
 

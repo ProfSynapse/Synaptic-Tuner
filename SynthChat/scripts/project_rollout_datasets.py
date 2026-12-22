@@ -18,7 +18,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from SynthChat.agentic.thinking import ended_by_limit
+from SynthChat.agentic.thinking import left_out_by_limit
 from SynthChat.try_rows import failed_tries, had_feedback, is_unjudged, left_out_reasons, try_info, try_link
 from shared.environments.history import (
     HISTORY_TRACE_KINDS,
@@ -783,10 +783,14 @@ def _captured_reasoning(trace: List[Any]) -> Dict[int, Dict[str, Any]]:
     return captured
 
 
-def _strip_earlier_reasoning(conversations: List[Dict[str, Any]], position: int) -> List[Dict[str, Any]]:
+def _strip_earlier_reasoning(
+    conversations: List[Dict[str, Any]], position: int, only: Optional[set] = None
+) -> List[Dict[str, Any]]:
+    """The row up to ``position`` without the reasoning of earlier steps, or of those at ``only`` when given."""
     rows = []
     for index, message in enumerate(conversations[: position + 1]):
-        if index < position and message.get("role") == "assistant" and "reasoning_content" in message:
+        wanted = only is None or index in only
+        if index < position and wanted and message.get("role") == "assistant" and "reasoning_content" in message:
             message = {key: value for key, value in message.items() if key != "reasoning_content"}
         rows.append(message)
     return rows
@@ -849,7 +853,8 @@ def _build_sft_turn_rows(
     accepted or rejected by ``reasoning`` (see :class:`ReasoningOptions`),
     and row metadata records ``reasoning_empty``, ``step_follows`` and
     ``reasoning_tokens``. Rejected targets stay as context, and so does a step
-    whose thinking the limit ended: its last words are not the model's own.
+    whose thinking the limit ended or that is longer than the limit: without
+    its thinking, also where ``reasoning.include_earlier`` keeps the others'.
     """
     _init_tool_loading_stats(tool_loading_stats)
     reasoning = reasoning or ReasoningOptions()
@@ -861,7 +866,8 @@ def _build_sft_turn_rows(
     review = (((row.get("metadata") or {}).get("environment") or {}).get("harness_review")) or {}
     skip_turns = set(review.get("reviewer_voice_turns") or [])
     mistake_turns = set() if keep_tool_loading_mistakes else _tool_loading_mistake_turns(trace)
-    limited_turns = ended_by_limit(trace)
+    limited_turns = left_out_by_limit(trace)
+    limited_positions = {assistant_positions[turn] for turn in limited_turns if turn in assistant_positions}
     tool_lists = _tool_lists_by_turn(trace)
     captured = _captured_reasoning(trace)
     rows: List[Dict[str, Any]] = []
@@ -884,7 +890,7 @@ def _build_sft_turn_rows(
         if captured and not reasoning.include_earlier:
             turn_row["conversations"] = _strip_earlier_reasoning(conversations, position)
         else:
-            turn_row["conversations"] = conversations[: position + 1]
+            turn_row["conversations"] = _strip_earlier_reasoning(conversations, position, only=limited_positions)
         if turn_index in tool_lists:
             # Exactly the list in force at this turn, never the episode's final list.
             turn_row["tools"] = _tools_column(tool_lists[turn_index])
@@ -1253,7 +1259,7 @@ def main() -> int:
             if not args.include_failed_tries:
                 failed_tries_left_out += 1
                 continue
-            if ended_by_limit(earlier.get("conversation_trace")):
+            if left_out_by_limit(earlier.get("conversation_trace")):
                 continue
             kto_row = _build_kto_row(path, line_index, earlier, filter_set, filter_stats, history_stats)
             if kto_row is not None:
@@ -1272,7 +1278,7 @@ def main() -> int:
         starts = [(rows, len(rows)) for rows in (kto_rows, sft_rows, dpo_rows, grpo_rows)]
         # Such an episode only gives per-turn SFT rows, for its other steps. The
         # other rows stand for the whole answer.
-        limited = bool(ended_by_limit(row.get("conversation_trace")))
+        limited = bool(left_out_by_limit(row.get("conversation_trace")))
         if limited:
             _count(tool_loading_stats, "thinking_limit_episodes")
         kto_row = None if limited else _build_kto_row(path, line_index, row, filter_set, filter_stats, history_stats)

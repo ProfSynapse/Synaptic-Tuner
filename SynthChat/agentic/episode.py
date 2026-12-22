@@ -192,8 +192,8 @@ class NativeTeacher:
     rejected and counted, never repaired. So are replies cut off at the
     token limit (``finish_reason: length``): half a thought or half an
     answer must never become a training target. ``thinking`` (see thinking.py)
-    is sent with every request; a reply that shows that the server ignores its
-    limit is rejected and counted too.
+    is sent with every request; a reply that shows that the server ignores it
+    is rejected and counted too.
     """
 
     def __init__(self, client: Any, config: Mapping[str, Any]):
@@ -288,7 +288,7 @@ class NativeTeacher:
             }
         ignored = None if self.thinking is None else self.thinking.problem(message)
         if ignored:
-            issue = {"level": "error", "message": f"the thinking limit did not work: {ignored}"}
+            issue = {"level": "error", "message": f"the server ignores assistant_generation.thinking: {ignored}"}
             return {"passed": False, "issues": [issue], "tool_calls": []}
         problems = []
         for call in (message or {}).get("tool_calls") or []:
@@ -573,7 +573,7 @@ def generate_agentic_episode(
     if native is not None:
         environment_trace["native_teacher"] = native.summary()
         if native.thinking is not None and native.thinking.problems:
-            stage_failures.append("native_thinking_limit_not_applied")
+            stage_failures.append("native_thinking_settings_ignored")
         if native.invalid_calls:
             stage_failures.append("native_call_invalid")
         if native.truncated_replies:

@@ -4,15 +4,20 @@ Location: SynthChat/agentic/thinking.py
 Purpose: ``assistant_generation.thinking``: thinking switched on or off with
          every request for an answer, and optionally a limit after which the
          server ends the thought with a closing line. The judge never gets it.
-         A step whose thought the limit ended is marked, so it is not trained on.
+         A step whose thought the limit ended, or that is longer than the limit,
+         is marked, so it is not trained on.
 Usage: Checked by generator.py before any model call, used by NativeTeacher in
        episode.py; scripts/project_rollout_datasets.py reads the mark.
 """
 
 from typing import Any, Callable, Dict, List, Mapping, Optional
 
+from ..tries import CHAT_MARKER
+
 # On an assistant message: whether the limit ended its thinking.
 LIMIT_MARK = "thinking_ended_by_limit"
+# On an assistant message whose thinking is longer than the limit without the closing line in it.
+OVER_MARK = "thinking_over_limit"
 _WHERE = "assistant_generation.thinking"
 _KEYS = {"enabled", "limit_tokens", "closing"}
 
@@ -40,6 +45,13 @@ def thinking_settings(scenario: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
             raise ValueError(f"{_WHERE}.limit_tokens must be below assistant_generation.max_tokens, which also holds the answer")
         if not isinstance(closing, str) or not closing.strip():
             raise ValueError(f"{_WHERE}.closing must be a non-empty text")
+        marker = CHAT_MARKER.search(closing)
+        if marker:
+            # The server ends the thought itself, and stops writing the line where an end tag begins.
+            raise ValueError(
+                f"{_WHERE}.closing can't hold a chat marker ({closing[marker.start():marker.start() + 12].split()[0]}): "
+                "the saved thinking would never have the whole line, so no step could be recognised. Leave the tag out"
+            )
     return dict(raw)
 
 
@@ -55,50 +67,64 @@ def check_thinking(scenario: Mapping[str, Any], get_stage_llm_clients: Callable[
 
 
 class ThinkingLimit:
-    """Works out for each reply whether the limit ended its thinking."""
+    """Works out for each reply whether the settings held, and marks the steps to leave out of training."""
 
     def __init__(self, settings: Mapping[str, Any], client: Any):
         self.settings = settings
         self.client = client
         self.steps_ended_by_limit = 0
-        # What showed that the limit wasn't working. One such reply fails the example.
+        self.steps_over_limit = 0
+        # What showed that the server ignores the settings. One such reply fails the example.
         self.problems: List[str] = []
 
     def problem(self, message: Mapping[str, Any]) -> Optional[str]:
-        """Why this reply shows that the limit isn't working (``None``: it is). Marks the message."""
-        limit = self.settings.get("limit_tokens")
-        if limit is None:
-            return None
-        closing = self.settings["closing"].strip()
+        """Why this reply shows that the server ignores the settings (``None``: it doesn't). Marks the message."""
         thinking = str(message.get("reasoning_content") or "").strip()
-        ended = thinking.endswith(closing)
-        if isinstance(message, dict):
-            message[LIMIT_MARK] = ended
-        if ended:
-            self.steps_ended_by_limit += 1
-            return None
+        reply = str(message.get("content") or "")
         problem = None
-        if closing in str(message.get("content") or ""):
-            problem = "the closing line is in the reply itself: the server doesn't keep thinking apart from it"
-        # Fewer characters than tokens allowed can't be too many tokens. Counted again, a text
-        # can take a few more tokens than the model used for it.
-        elif len(thinking.encode("utf-8")) > limit:
-            tokens = self.client.count_tokens(thinking)
-            if tokens > limit + max(8, limit // 10):
-                problem = f"the thinking has {tokens} tokens, the limit is {limit}: the server ignores it"
+        if not self.settings["enabled"]:
+            if thinking or reply.lstrip().startswith("<think>"):
+                problem = "thinking is switched off and the reply has thinking"
+        elif "limit_tokens" in self.settings:
+            problem = self._limit_problem(message, thinking, reply)
         if problem:
             self.problems.append(problem)
         return problem
 
+    def _limit_problem(self, message: Mapping[str, Any], thinking: str, reply: str) -> Optional[str]:
+        limit = self.settings["limit_tokens"]
+        closing = self.settings["closing"].strip()
+        # Anywhere in it: some servers join several thoughts of one reply, and the limit can end any of them.
+        ended = closing in thinking
+        over = False
+        # Fewer characters than tokens allowed can't be too many tokens. Counted again, a text
+        # can take a few more tokens than the model used for it.
+        if not ended and len(thinking.encode("utf-8")) > limit:
+            over = self.client.count_tokens(thinking) > limit + max(8, limit // 10)
+        if isinstance(message, dict):
+            message[LIMIT_MARK] = ended
+            if over:
+                message[OVER_MARK] = True
+        self.steps_ended_by_limit += ended
+        self.steps_over_limit += over
+        if not ended and closing in reply:
+            return "the closing line is in the reply itself: the server doesn't keep thinking apart from it"
+        return None
+
     def summary(self) -> Dict[str, Any]:
-        counts = {"steps_ended_by_limit": self.steps_ended_by_limit, "limit_problems": list(self.problems)}
-        return {**self.settings, **(counts if "limit_tokens" in self.settings else {})}
+        summary = dict(self.settings)
+        if "limit_tokens" in self.settings:
+            summary.update(steps_ended_by_limit=self.steps_ended_by_limit, steps_over_limit=self.steps_over_limit)
+        if "limit_tokens" in self.settings or self.problems:
+            summary["problems"] = list(self.problems)
+        return summary
 
 
-def ended_by_limit(trace: Any) -> set:
-    """The turn indexes of a saved trace whose thinking the limit ended."""
+def left_out_by_limit(trace: Any) -> set:
+    """The turn indexes of a saved trace whose thinking the limit ended, or that is longer than the limit."""
     return {
         turn.get("turn_index")
         for turn in trace or []
-        if isinstance(turn, dict) and isinstance(turn.get("raw"), dict) and turn["raw"].get(LIMIT_MARK) is True
+        if isinstance(turn, dict) and isinstance(turn.get("raw"), dict)
+        and (turn["raw"].get(LIMIT_MARK) is True or turn["raw"].get(OVER_MARK) is True)
     }

@@ -158,7 +158,7 @@ class LLMConfig:
             lmstudio_host=os.getenv("LMSTUDIO_HOST", "localhost"),
             lmstudio_port=int(os.getenv("LMSTUDIO_PORT", "1234")),
             llama_server_host=os.getenv("LLAMA_SERVER_HOST", "localhost"),
-            llama_server_port=int(os.getenv("LLAMA_SERVER_PORT", "8080")),
+            llama_server_port=_llama_server_port(provider.lower()),
             ollama_host=os.getenv("OLLAMA_HOST", "localhost"),
             ollama_port=int(os.getenv("OLLAMA_PORT", "11434")),
             # Unsloth config
@@ -239,6 +239,20 @@ def _env_secret(var_name: str) -> Optional[str]:
         return None
     value = value.strip()
     return value or None
+
+
+def _llama_server_port(provider: str) -> int:
+    """``LLAMA_SERVER_PORT``, which only its own provider needs to be a number.
+
+    Kubernetes sets a variable of this name to an address (``tcp://10.0.0.1:8080``)
+    for a service called ``llama-server``. That must not stop the other providers.
+    """
+    value = os.getenv("LLAMA_SERVER_PORT", "8080")
+    if value.strip().isdigit():
+        return int(value)
+    if provider == "llama_server":
+        raise ValueError(f"LLAMA_SERVER_PORT must be a port number such as 8080, not {value!r}")
+    return 8080
 
 
 def _env_bool(var_name: str, default: bool) -> bool:

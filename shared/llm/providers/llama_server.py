@@ -49,7 +49,9 @@ class LlamaServerClient(LMStudioClient):
     def count_tokens(self, text: str) -> int:
         """How many tokens the loaded model needs for a text."""
         try:
-            response = requests.post(f"{self.base_url}/tokenize", json={"content": text, "add_special": False}, timeout=30)
+            # ``model`` is for a server that holds several models and sends each request to the one named.
+            request = {"model": self.model, "content": text, "add_special": False}
+            response = requests.post(f"{self.base_url}/tokenize", json=request, timeout=30)
             response.raise_for_status()
             return len(response.json()["tokens"])
         except requests.exceptions.RequestException as exc:
