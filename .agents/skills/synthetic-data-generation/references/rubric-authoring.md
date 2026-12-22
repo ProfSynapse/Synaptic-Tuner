@@ -79,6 +79,71 @@ validations:
 
 ---
 
+## Rubrics for Judges (`dimensions`)
+
+`final_judge.judge`, any other stage's `judge`, and `judge.in_loop` can name a
+rubric file instead of carrying a prompt and schema:
+
+```yaml
+final_judge:
+  judge:
+    rubric: helpdesk_answer      # SynthChat/rubrics/helpdesk_answer.yaml
+    model: your-judge-model      # optional, like temperature, max_tokens, max_retries
+```
+
+```yaml
+name: Help Desk Answer
+description: Whether the answer is true, useful and clear.
+version: "1"                     # optional label, saved with every score
+scope: response
+pass_threshold: 0.75
+dimensions:                      # weights sum to 1.0
+  - {key: grounded, name: Says only what the tools showed, weight: 0.4}
+  - {key: complete, name: Answers everything asked, weight: 0.35}
+  - {key: clear, name: Easy to follow, weight: 0.25}
+quality_gate:                    # optional
+  floor_dims: [grounded]         # below floor_threshold fails the answer,
+  floor_threshold: 0.6           # whatever the total is
+judge_prompt: |
+  ... {transcript} ...
+  For each item, write your reasoning first, then a score from 0.0 to 1.0.
+```
+
+- The judge returns `{"reasoning", "score"}` per dimension and nothing else. Code
+  computes the weighted total and the pass, so do not ask for either.
+- The schema is built from `dimensions`; no `output_schema` is needed, and one
+  that is there is not used by these judges. LM Studio and Ollama are asked to
+  enforce it on the server, and hosted providers get it as their own
+  structured output format.
+- A missing dimension, empty reasoning, or a score that is not a number from
+  0.0 to 1.0 gives **no verdict**: the call is retried (`max_retries`, default 3),
+  then recorded with `passed: null`, `score: null` and `error`. A stage review
+  without a verdict has `unjudged: true` and does not let the example through.
+- Every reply that gave no verdict is kept in `failed_attempts` (`raw_reply`,
+  `error`), also when a retry succeeded. Hand-written judges keep them in
+  `metadata.failed_attempts`.
+- Saved with each verdict: `score`, `pass_threshold`, `per_dimension` (`key`,
+  `name`, `weight`, `reasoning`, `score`), `failed_floors`, and `rubric` (`key`,
+  `name`, `version` and the `sha256` of the file's text). Final judge:
+  `metadata.stage_reviews.final.judge`. In-loop judge:
+  `metadata.judge.trace[*]`, one entry per step.
+- `prompt`, `system`, `output_schema` and `min_quality_score` cannot sit next to
+  `rubric`, and an in-loop rubric does not support `feedback_visible_to_model`
+  or `stop_on_hard_failure`. Naming a rubric switches the judge on; `enabled:
+  false` switches it off.
+- `judge_prompt` uses the judge's variables, not the table below: see
+  [scenario-authoring.md](scenario-authoring.md). `{transcript}`,
+  `{environment_issues_json}`, `{assistant_response_json}` and
+  `{task_context_json}` work in both judges. A variable the judge does not fill
+  is an error before any model call.
+- A judge that thinks first needs room: raise `max_tokens` (default 2048) if
+  replies are cut off.
+
+Worked example:
+[judge_rubric_example.yaml](../../../SynthChat/scenarios/judge_rubric_example.yaml).
+
+---
+
 ## Template Variables
 
 | Variable | Description |

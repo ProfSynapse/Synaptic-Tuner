@@ -53,6 +53,9 @@ class RubricDef:
                 ``dimensions``; the engine FAILS CLOSED if a configured floor or
                 quality key is absent from the judge's per-dimension output (see
                 JudgeService._score_dimensioned_rubric).
+        version: Optional version label from the rubric file.
+        sha256: Hash of the rubric file's text (line endings as LF), so a saved
+            score can be traced to the exact rubric.
     """
 
     key: str
@@ -66,6 +69,8 @@ class RubricDef:
     dimensions: Optional[List[Dict[str, Any]]] = None
     weights_ratified: bool = False
     quality_gate: Optional[Dict[str, Any]] = None
+    version: Optional[str] = None
+    sha256: Optional[str] = None
 
 
 @dataclass
@@ -95,6 +100,9 @@ class JudgeScore:
             no quality_gate is configured, so the default-off path is byte-identical
             and downstream readers (reporting) emit no gated stat. This is a
             SELECTION-alternative view; the weighted ``score`` above is untouched.
+        failed_floors: With JudgeConfig.strict, the keys of the
+            ``quality_gate.floor_dims`` that scored below ``floor_threshold``.
+            Any one of them fails the rubric whatever the weighted score is.
     """
 
     rubric_key: str
@@ -105,6 +113,7 @@ class JudgeScore:
     feedback: Optional[str] = None
     per_dimension: Optional[List[Dict[str, Any]]] = None
     quality_gated_score: Optional[float] = None
+    failed_floors: Optional[List[str]] = None
 
 
 @dataclass
@@ -112,18 +121,22 @@ class JudgeResult:
     """Aggregate result from judging across all rubrics.
 
     Attributes:
-        passed: Overall pass (all rubrics passed).
+        passed: Overall pass (all rubrics passed). ``None`` when
+            JudgeConfig.strict is set and there is no verdict (see ``error``).
         scores: Per-rubric JudgeScore instances.
         raw_output: Raw structured output dict from the LLM.
         error: Error message if the judge call failed.
         latency_s: Judge call latency in seconds.
+        raw_text: With JudgeConfig.strict, the reply's text when it could not be
+            read as JSON (if the client kept it).
     """
 
-    passed: bool
+    passed: Optional[bool]
     scores: List[JudgeScore] = field(default_factory=list)
     raw_output: Optional[Dict[str, Any]] = None
     error: Optional[str] = None
     latency_s: Optional[float] = None
+    raw_text: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         """Serialize to a plain dict for JSON output.
@@ -168,6 +181,11 @@ class JudgeConfig:
         max_tokens: Maximum tokens for judge LLM response.
         reasoning_effort: gpt-5-family reasoning effort (minimal|low|medium|high)
             for judge calls; "minimal" by default. None omits the reasoning field.
+        strict: Judge dimensioned rubrics only, and never guess. The schema is
+            built from ``dimensions`` and the server is asked to enforce it. A
+            missing or malformed dimension, or empty reasoning, is an error with
+            no verdict (``passed`` is None) instead of a 0. A floor dimension
+            below its threshold fails the rubric.
     """
 
     feedback_field: str = "overall_feedback"
@@ -175,6 +193,7 @@ class JudgeConfig:
     temperature: Optional[float] = None
     max_tokens: int = 2048
     reasoning_effort: Optional[str] = "minimal"
+    strict: bool = False
 
     def __post_init__(self) -> None:
         valid = ("minimal", "low", "medium", "high")

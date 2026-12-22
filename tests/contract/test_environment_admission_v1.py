@@ -105,6 +105,19 @@ def test_opt_in_plan_is_versioned_bound_and_nonexecuting(harness):
     assert clients.calls == 0
 
 
+def test_a_judge_rubric_is_captured_without_the_improvement_engine(harness):
+    operations, request, ports, _, _, scenario = harness
+    text = "scenarios:\n  selected:\n    type: behavioral\n    environment: {fixture: {}}\n    final_judge: %s\n"
+    scenario.write_text(text % "{judge: {rubric: helpdesk_answer}}")
+    captured = operations._verify_plan(operations.plan(request))
+    raw = (ports.rubrics_dir / "helpdesk_answer.yaml").read_bytes()
+    assert ("rubric", "rubric:helpdesk_answer", raw) in captured.documents
+    for judge in ("{judge: {rubric: absent_rubric}}", "{judge: {rubric: [helpdesk_answer]}}", "{rubric: helpdesk_answer}"):
+        scenario.write_text(text % judge)
+        with pytest.raises(DataOperationError):
+            operations.plan(request)
+
+
 def _forbid_workflow_paths(monkeypatch):
     def forbidden(*args, **kwargs):
         raise AssertionError("Captured workflow consulted mutable inputs")

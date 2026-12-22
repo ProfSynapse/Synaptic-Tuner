@@ -191,7 +191,7 @@ class OpenRouterClient(BaseLLMClient):
                 raw_response=content,
             )
         except Exception as e:
-            raise LLMResponseError(f"OpenRouter structured output failed: {e}")
+            raise LLMResponseError(f"OpenRouter structured output failed: {e}", raw_response=content or None)
 
     def _make_request(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """Make HTTP request to OpenRouter API."""

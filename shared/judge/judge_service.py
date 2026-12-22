@@ -9,6 +9,7 @@ Summary: Executes a single LLM judge call via BaseLLMClient.structured_output(),
 """
 
 import logging
+import math
 import time
 from typing import Any, Dict, List, Optional
 
@@ -60,8 +61,13 @@ class JudgeService:
 
         Returns:
             JudgeResult with scores for each rubric. On LLM error, returns
-            JudgeResult(passed=False, error=str(exc)) instead of raising.
+            JudgeResult(passed=False, error=str(exc)) instead of raising. With
+            JudgeConfig.strict an error means no verdict: ``passed`` is None and
+            the reply is kept in ``raw_output`` or ``raw_text``.
         """
+        strict = self.judge_config.strict
+        raw_output = None
+        latency = None
         try:
             # Build combined schema from all rubrics
             schema = self.schema_builder.build(rubrics)
@@ -82,6 +88,7 @@ class JudgeService:
                 temperature=self.judge_config.temperature,
                 max_tokens=self.judge_config.max_tokens,
                 reasoning_effort=self.judge_config.reasoning_effort,
+                **({"enforce_schema": True} if strict else {}),
             ).value
             latency = time.perf_counter() - start
 
@@ -99,6 +106,14 @@ class JudgeService:
 
         except Exception as exc:
             logger.error("Judge call failed: %s", exc)
+            if strict:
+                return JudgeResult(
+                    passed=None,
+                    raw_output=raw_output,
+                    error=str(exc) or type(exc).__name__,
+                    latency_s=None if latency is None else round(latency, 3),
+                    raw_text=getattr(exc, "raw_response", None),
+                )
             return JudgeResult(
                 passed=False,
                 error=str(exc),
@@ -135,6 +150,10 @@ class JudgeService:
         suffix = self.judge_config.score_field_suffix
 
         for rubric in rubrics:
+            if self.judge_config.strict:
+                scores.append(self._score_strict(raw_output, rubric))
+                continue
+
             if rubric.dimensions:
                 scores.append(
                     self._score_dimensioned_rubric(raw_output, rubric, feedback)
@@ -160,6 +179,67 @@ class JudgeService:
             )
 
         return scores
+
+    def check_strict(self, rubric: RubricDef) -> None:
+        """Raise ValueError when a rubric cannot be judged with JudgeConfig.strict."""
+        where = f"Rubric '{rubric.key}'"
+
+        def fraction(value: Any, name: str) -> None:
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0.0 <= value <= 1.0:
+                raise ValueError(f"{where} {name} must be a number from 0.0 to 1.0, got {value!r}")
+
+        if not isinstance(rubric.judge_prompt, str) or not rubric.judge_prompt.strip():
+            raise ValueError(f"{where} judge_prompt must be a non-empty text")
+        if not rubric.dimensions:
+            raise ValueError(f"{where} has no dimensions: list each one with a key, a name and a weight")
+        self.schema_builder.build([rubric])
+        self._validate_dimension_weights(rubric)
+        fraction(rubric.pass_threshold, "pass_threshold")
+        gate = rubric.quality_gate
+        if not gate:
+            return
+        unknown = sorted(set(gate) - {"floor_dims", "floor_threshold", "quality_weights"}) if isinstance(gate, dict) else [gate]
+        if unknown:
+            raise ValueError(f"{where} quality_gate has an unknown entry: {unknown[0]!r}")
+        floors = gate.get("floor_dims") or []
+        quality_weights = gate.get("quality_weights") or {}
+        if not isinstance(floors, list) or not isinstance(quality_weights, dict):
+            raise ValueError(f"{where} quality_gate needs a 'floor_dims' list and, optionally, a 'quality_weights' mapping")
+        keys = {dimension["key"] for dimension in rubric.dimensions}
+        for key in [*floors, *quality_weights]:
+            if key not in keys:
+                raise ValueError(f"{where} quality_gate names '{key}', which is not one of its dimensions")
+        if floors:
+            fraction(gate.get("floor_threshold"), "quality_gate.floor_threshold")
+
+    def _score_strict(self, raw_output: Dict, rubric: RubricDef) -> JudgeScore:
+        """Score a rubric only when every dimension has a reason and a real score."""
+        problems = []
+        for dimension in rubric.dimensions or []:
+            key = dimension["key"]
+            entry = raw_output.get(key)
+            if not isinstance(entry, dict):
+                problems.append(f"{key} is missing" if entry is None else f"{key} is not an object")
+                continue
+            reasoning, score = entry.get("reasoning"), entry.get("score")
+            if not isinstance(reasoning, str) or not reasoning.strip():
+                problems.append(f"{key} has no reasoning")
+            if isinstance(score, bool) or not isinstance(score, (int, float)) or not math.isfinite(score):
+                problems.append(f"{key} has no numeric score")
+            elif not 0.0 <= score <= 1.0:
+                problems.append(f"{key} scores {score}, outside 0.0 to 1.0")
+        if problems:
+            raise ValueError(f"Judge reply for rubric '{rubric.key}' cannot be scored: {'; '.join(problems)}")
+        result = self._score_dimensioned_rubric(raw_output, rubric, None)
+        # Sums such as 0.35 * 0.7 + 0.65 * 0.7 can land a hair under 0.7.
+        result.score = round(result.score, 9)
+        gate = rubric.quality_gate or {}
+        floors = gate.get("floor_dims") or []
+        result.failed_floors = [
+            item["key"] for item in result.per_dimension if item["key"] in floors and item["score"] < gate["floor_threshold"]
+        ]
+        result.passed = result.score >= rubric.pass_threshold and not result.failed_floors
+        return result
 
     def _score_dimensioned_rubric(
         self,
@@ -275,6 +355,8 @@ class JudgeService:
         gate = rubric.quality_gate
         if not gate:
             return None
+        if self.judge_config.strict and not gate.get("quality_weights"):
+            return None  # floors only: _score_strict applies them
 
         floor_dims = gate.get("floor_dims") or []
         quality_weights = gate.get("quality_weights") or {}

@@ -9,11 +9,38 @@ Summary: Builds a single combined JSON Schema from multiple RubricDef
 """
 
 import logging
-from typing import Dict, List
+from typing import Any, Dict, List
 
 from .models import JudgeConfig, RubricDef
 
 logger = logging.getLogger(__name__)
+
+
+def dimension_schema(rubric_key: str, dimensions: Any) -> Dict[str, Any]:
+    """The reply schema for a dimensioned rubric: ``{"reasoning", "score"}`` per dimension.
+
+    Reasoning comes first so the judge explains before it scores.
+    """
+    if not isinstance(dimensions, list) or not all(
+        isinstance(item, dict) and isinstance(item.get("key"), str) and item["key"].strip() for item in dimensions
+    ):
+        raise ValueError(f"Rubric '{rubric_key}' dimensions must be a list of entries with a 'key'")
+    entry = {
+        "type": "object",
+        "properties": {
+            "reasoning": {"type": "string"},
+            "score": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+        },
+        "required": ["reasoning", "score"],
+        "additionalProperties": False,
+    }
+    keys = [item["key"] for item in dimensions]
+    return {
+        "type": "object",
+        "properties": {key: dict(entry) for key in keys},
+        "required": list(dict.fromkeys(keys)),
+        "additionalProperties": False,
+    }
 
 
 class SchemaBuilder:
@@ -25,6 +52,15 @@ class SchemaBuilder:
 
     def __init__(self, judge_config: JudgeConfig):
         self.judge_config = judge_config
+
+    @staticmethod
+    def _build_strict(rubrics: List[RubricDef]) -> Dict:
+        """Dimensions only: no composite and no feedback field for the judge to fill."""
+        dimensions = [dimension for rubric in rubrics for dimension in rubric.dimensions or []]
+        schema = dimension_schema("+".join(rubric.key for rubric in rubrics), dimensions)
+        if not dimensions or len(schema["properties"]) != len(dimensions):
+            raise ValueError("strict judging needs rubrics with dimensions whose keys are all different")
+        return schema
 
     def build(self, rubrics: List[RubricDef]) -> Dict:
         """Merge output_schema from all rubrics into one JSON schema.
@@ -41,6 +77,9 @@ class SchemaBuilder:
             Combined JSON Schema dict suitable for
             BaseLLMClient.structured_output().
         """
+        if self.judge_config.strict:
+            return self._build_strict(rubrics)
+
         properties = {}
         required = []
 

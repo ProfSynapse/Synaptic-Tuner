@@ -52,7 +52,14 @@ For new or production-bound scenarios:
 Judge-less scenarios are allowed for narrow plumbing checks, but they should be
 treated as temporary smoke-test scaffolding rather than the standard setup.
 
-Stage and final judge prompts (`final_judge.judge.prompt`) fill these
+Give a judge its criteria by naming a rubric file (`final_judge.judge.rubric` or
+`judge.in_loop.rubric`): a reason and a score per dimension, a total worked out
+by code, and floors that fail the answer on their own. See
+[rubric-authoring.md](rubric-authoring.md). A judge can instead carry its own
+`prompt` and `output_schema`.
+
+Stage and final judge prompts (`final_judge.judge.prompt`, or the rubric's
+`judge_prompt`) fill these
 variables: `{scenario_key}`, `{user_text}`, `{assistant_response_json}`,
 `{environment_result_json}`, `{conversation_trace_json}`,
 `{hard_requirements_json}`, `{quality_rubric_json}`, `{task_context_json}`,

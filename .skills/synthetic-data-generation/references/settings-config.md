@@ -56,7 +56,6 @@ CLI flags `--provider` and `--model` override these at runtime.
 ```yaml
 improvement:
   max_iterations: 10              # Max judge->improve loops per example
-  on_max_iterations: skip         # skip | fail | save_partial
   default_rubrics:                # Applied when CLI doesn't specify --rubrics
     - system_prompt_format
     - thinking_quality

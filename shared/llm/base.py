@@ -181,14 +181,17 @@ class BaseLLMClient(ABC):
             schema: JSON Schema for structured output
             temperature: Sampling temperature (lower for structured output)
             max_tokens: Optional maximum tokens to generate
-            **kwargs: Provider-specific parameters
+            **kwargs: Provider-specific parameters. ``enforce_schema=True``
+                asks the server itself to hold the reply to ``schema`` where
+                the provider supports it and does not already do so
 
         Returns:
             ``LLMStructuredV1`` with the parsed JSON object and, when the
             provider reported token counts, a ``measured`` usage record
 
         Raises:
-            LLMError: If request fails or response doesn't match schema
+            LLMError: If request fails or response doesn't match schema. A
+                reply that could not be read is kept on ``raw_response``
         """
         pass
 

@@ -71,6 +71,7 @@ from .parsing import (
     normalize_generated_environment,
     _normalize_generated_assertion,
 )
+from .judge_rubrics import check_judge_rubrics, rubric_source
 from .llm.client_pool import LLMClientPool
 from .llm.caller import call_llm, call_llm_structured
 from .review import (
@@ -81,6 +82,7 @@ from .review import (
 )
 from .agentic.episode import (
     generate_agentic_episode,
+    build_rubric_turn_vars,
     build_turn_judge,
     build_turn_judge_template_vars,
     synthchat_loop_response,
@@ -265,6 +267,9 @@ class SynthChatGenerator:
         )
         self._privacy_preprocessor_cache: Dict[str, PrivacyPreprocessor] = {}
         self._privacy_doc_cache: Dict[Tuple[str, str], Dict[str, Any]] = {}
+
+        # Rubric files that judges name (``rubric:`` in final_judge.judge or judge.in_loop).
+        self._load_judge_rubric = rubric_source(rubrics_dir, input_snapshot)
 
         # Initialize or use provided improvement engine
         if engine is None and enable_stage_validation:
@@ -489,6 +494,7 @@ class SynthChatGenerator:
     ) -> Dict[str, Any]:
         """Prepare a reusable environment/system-context seed for one or more rollouts."""
         self._validate_snapshot_selection(scenario_key, scenario)
+        self._check_judge_rubrics(scenario)
         prompts = scenario.get("prompts", {})
         template_vars = {}
         doc_seed = self._resolve_doc_seed(scenario, doc_context)
@@ -615,6 +621,7 @@ class SynthChatGenerator:
             GenerationResult with final example and metrics
         """
         self._validate_snapshot_selection(scenario_key, scenario, max_iterations=max_iterations)
+        self._check_judge_rubrics(scenario)
         prompts = scenario.get("prompts", {})
         # Get all rubrics from scenario config - fully config-driven
         scenario_rubrics = scenario.get("rubrics", {})
@@ -1395,6 +1402,22 @@ class SynthChatGenerator:
             llm_client=self.llm_client,
             get_stage_llm_clients=self._get_stage_llm_clients,
             logger=self.logger,
+            load_rubric=self._load_judge_rubric,
+        )
+
+    def _check_judge_rubrics(self, scenario: Dict[str, Any]) -> None:
+        """Fail before any model call when a judge names a rubric it cannot use."""
+        turn_vars = build_turn_judge_template_vars(
+            scenario_key="", scenario={}, assistant_prompt="", system_context={}, task_context={},
+            hard_requirements=[], quality_rubric=[], turn_payload={},
+        )
+        check_judge_rubrics(
+            scenario,
+            self._load_judge_rubric,
+            stage_variables=list(
+                build_stage_judge_template_vars(stage_name="", scenario_key="", scenario={}, task_context={}, payload={})
+            ),
+            turn_variables=list(build_rubric_turn_vars(turn_vars, {})),
         )
 
     def _build_environment_generation_review_payload(
@@ -1452,6 +1475,7 @@ class SynthChatGenerator:
             payload=payload,
             llm_client=self.llm_client,
             get_stage_llm_clients=self._get_stage_llm_clients,
+            load_rubric=self._load_judge_rubric,
         )
 
     def _build_stage_judge_template_vars(
@@ -1512,6 +1536,7 @@ class SynthChatGenerator:
             resolve_tool_response_contract=self._resolve_tool_response_contract,
             call_llm_structured=self._call_llm_structured,
             logger=self.logger,
+            load_rubric=self._load_judge_rubric,
         )
 
     def _build_turn_judge(
@@ -1538,6 +1563,7 @@ class SynthChatGenerator:
             llm_client=self.llm_client,
             get_stage_llm_clients=self._get_stage_llm_clients,
             logger=self.logger,
+            load_rubric=self._load_judge_rubric,
         )
 
     def _build_turn_judge_template_vars(

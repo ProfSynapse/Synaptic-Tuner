@@ -13,6 +13,8 @@ import json
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Mapping, Tuple
 
+from ..judge_rubrics import RubricSource, build_rubric_judge
+from ..review import render_transcript
 from ..schemas.tool_response_schema import build_tool_generation_prompt
 from ..template_utils import _make_json_safe
 from .harness_review import HarnessReviewConfig, build_harnessed_respond, build_review_schema
@@ -85,6 +87,20 @@ def build_turn_judge_template_vars(
     }
 
 
+def build_rubric_turn_vars(template_vars: Dict[str, str], turn_payload: Dict[str, Any]) -> Dict[str, str]:
+    """A turn judge's variables plus the two compact ones the final judge has.
+
+    One rubric can then serve both judges.
+    """
+    messages = [message for message in turn_payload.get("messages") or [] if isinstance(message, Mapping)]
+    preview = turn_payload.get("environment_preview") or {}
+    return {
+        **template_vars,
+        "transcript": render_transcript([{**message, "raw": dict(message)} for message in messages]),
+        "environment_issues_json": json.dumps(_make_json_safe(preview.get("issues") or []), ensure_ascii=False, indent=2),
+    }
+
+
 def build_turn_judge(
     *,
     scenario_key: str,
@@ -98,25 +114,32 @@ def build_turn_judge(
     llm_client: Any,
     get_stage_llm_clients: Callable,
     logger: Any = None,
+    load_rubric: Optional[RubricSource] = None,
 ):
     """Build a turn-level judge callback for use in agentic episode runs."""
     if AgenticTurnJudge is None or not judge_config:
         return None
-    if not bool(judge_config.get("enabled")):
-        return None
-    prompt_template = str(judge_config.get("prompt") or "").strip()
-    if not prompt_template:
-        return None
-    judge = AgenticTurnJudge(
-        llm_client=llm_client,
-        llm_clients=get_stage_llm_clients(judge_config),
-        prompt_template=prompt_template,
-        system_prompt=judge_config.get("system"),
-        output_schema=judge_config.get("output_schema"),
-        temperature=float(judge_config.get("temperature", 0.2) or 0.2),
-        max_tokens=judge_config.get("max_tokens"),
-        max_retries=int(judge_config.get("max_retries", 3) or 3),
-    )
+    names_rubric = "rubric" in judge_config
+    if names_rubric:
+        judge = build_rubric_judge(judge_config, load_rubric, get_stage_llm_clients(judge_config))
+        if judge is None:
+            return None
+    else:
+        if not bool(judge_config.get("enabled")):
+            return None
+        prompt_template = str(judge_config.get("prompt") or "").strip()
+        if not prompt_template:
+            return None
+        judge = AgenticTurnJudge(
+            llm_client=llm_client,
+            llm_clients=get_stage_llm_clients(judge_config),
+            prompt_template=prompt_template,
+            system_prompt=judge_config.get("system"),
+            output_schema=judge_config.get("output_schema"),
+            temperature=float(judge_config.get("temperature", 0.2) or 0.2),
+            max_tokens=judge_config.get("max_tokens"),
+            max_retries=int(judge_config.get("max_retries", 3) or 3),
+        )
 
     def run_judge(turn_payload: Dict[str, Any]):
         template_vars = build_turn_judge_template_vars(
@@ -129,6 +152,8 @@ def build_turn_judge(
             quality_rubric=quality_rubric,
             turn_payload=turn_payload,
         )
+        if names_rubric:
+            template_vars = build_rubric_turn_vars(template_vars, turn_payload)
         result = judge.judge(template_vars)
         if logger:
             logger.info(
@@ -348,6 +373,7 @@ def generate_agentic_episode(
     resolve_tool_response_contract: Optional[Callable] = None,
     call_llm_structured: Optional[Callable] = None,
     logger: Any = None,
+    load_rubric: Optional[RubricSource] = None,
 ) -> Tuple[Dict[str, Any], Dict[str, Any], Optional[Dict[str, Any]]]:
     """Generate a multi-turn agentic rollout using the shared episode runner.
 
@@ -388,6 +414,7 @@ def generate_agentic_episode(
         llm_client=llm_client,
         get_stage_llm_clients=get_stage_llm_clients,
         logger=logger,
+        load_rubric=load_rubric,
     )
 
     system_prompt_text = ""
