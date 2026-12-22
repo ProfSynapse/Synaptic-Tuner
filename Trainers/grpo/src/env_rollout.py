@@ -509,8 +509,8 @@ def _run_single_episode(
             turn_segments.append((prompt_ids, completion_ids, logprobs))
             completion_text_parts.append(completion_text)
 
-            parsed = parse_response(completion_text)
-            has_tool_calls = parsed.has_tool_calls
+            parsed = parse_response(completion_text, tool_schemas=session.argument_schemas)
+            has_tool_calls = parsed.tries_tool_calls
             # The reply itself: thinking alone is not an answer.
             text_content = parsed.text_content.strip()
             parsed_turns.append(
@@ -590,7 +590,7 @@ def _run_single_episode(
 
         # The final reply (when the episode ended on text) and every message
         # shown to the model, for final_text_* assertions; same as SynthChat.
-        last_text = parsed.text_content.strip() if completion_text_parts and not parsed.has_tool_calls else ""
+        last_text = parsed.text_content.strip() if completion_text_parts and not parsed.tries_tool_calls else ""
         environment_result = session.finalize(
             expected_tools=expected_tools if require_expected_tools else None,
             total_turns=len(session.steps),

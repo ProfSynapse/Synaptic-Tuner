@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 from functools import lru_cache
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 from copy import deepcopy
 
 from shared.validation.parsing.response_parser import parse_response
@@ -65,6 +65,7 @@ def execute_response_tool_calls(
     max_tool_calls=None,
     safe_errors=False,
     call_gate: Optional[Callable[[str, Dict[str, Any]], Optional[CallGateDecision]]] = None,
+    argument_schemas: Optional[Mapping[str, Mapping[str, Any]]] = None,
 ) -> Tuple[List[ExecutedToolCall], List[EnvironmentIssue]]:
     """Parse a model response and execute supported tool calls.
 
@@ -72,10 +73,21 @@ def execute_response_tool_calls(
     decision with a ``record`` fully handles the call; an ``authorized``
     decision without one skips the configured tool-schema checks (the gate
     already validated the arguments) and runs the normal action path.
+
+    ``argument_schemas`` (tool name to JSON Schema) types calls written in a
+    format without types of its own. If the calls can't be read without
+    guessing, none of them runs.
     """
     wrapper_specs = None if wrapper_specs is None else tuple(deepcopy(tuple(wrapper_specs)))
     catalog = None if catalog is None else deepcopy(dict(catalog))
-    parsed = parse_response(response, wrapper_specs=wrapper_specs)
+    parsed = parse_response(response, wrapper_specs=wrapper_specs, tool_schemas=argument_schemas)
+    if parsed.unreadable_calls:
+        return [], [
+            EnvironmentIssue(
+                "error", f"No tool was run: {problem}", code="unreadable_tool_call", recoverable=True
+            )
+            for problem in parsed.unreadable_calls
+        ]
     allowed = set(allowed_tools or [])
     action_allowlist = None if allowed_actions is None else frozenset(allowed_actions)
     enforce_allowlist = bool(allowed)

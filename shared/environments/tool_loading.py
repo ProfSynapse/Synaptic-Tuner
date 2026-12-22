@@ -486,6 +486,14 @@ class ToolLoadingConfig:
             parameters=self.loader.parameters_schema(),
         )
 
+    def argument_schemas(self) -> Dict[str, Dict[str, Any]]:
+        """Argument schema of every tool, loaded or not, to read calls written as plain text."""
+        loader = self.loader.parameters_schema()
+        # With the group names listed, a list of groups can't be taken for one name.
+        group = loader["properties"][self.loader.group_argument]
+        group.get("anyOf", [group])[0]["enum"] = list(self.groups)
+        return {self.loader.name: loader, **{name: spec.parameters for name, spec in self.tools.items()}}
+
     def all_tool_names(self) -> List[str]:
         names = [self.loader.name, *self.starting_tools]
         for group in self.groups.values():

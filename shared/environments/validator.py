@@ -233,6 +233,11 @@ class EnvironmentSession:
         )
         self.runtime.setup(fixture)
 
+    @property
+    def argument_schemas(self) -> Dict[str, Dict[str, Any]]:
+        """Tool name to argument schema, as far as the environment's config declares them."""
+        return {} if self.tool_loading is None else self.tool_loading.config.argument_schemas()
+
     def execute_response(self, response: Any) -> EnvironmentStepResult:
         """Execute one assistant response against the persistent runtime."""
         step = self._run_step(response, turn_index=len(self.steps) + 1, history=False)
@@ -288,6 +293,7 @@ class EnvironmentSession:
                 max_tool_calls=(None if not getattr(self.validator, "bounded_execution", False)
                     else max(0, self.max_steps - len(self.executed_tools))),
                 call_gate=None if self.tool_loading is None else self.tool_loading.gate,
+                argument_schemas=self.argument_schemas,
             )
         except ExternalToolExecutorError:
             # The operator's command failed: stop loudly, never score it as the model's mistake.

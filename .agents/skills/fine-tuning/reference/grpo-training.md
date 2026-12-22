@@ -617,6 +617,14 @@ rewards:
   tool_loading_penalty_cap: 0.5
 ```
 
+The rollout runs calls the model writes as JSON in `<tool_call>` tags, as a
+Mistral `[TOOL_CALLS]` JSON list, or in Qwen3.5's native
+`<function=NAME><parameter=ARGUMENT>` format. The native format carries no
+types and escapes nothing, so its values are read with the schemas in
+`tool_loading.tools`. If a reply's native calls can't be read without guessing,
+none of them runs. The model then gets an `unreadable_tool_call` error that
+says why.
+
 Mid-conversation episodes (scenario `environment.history`) need no extra
 config: the prompt carries the earlier turns, and the rollout replays their
 tool calls before the first live turn, failing loudly if the prompt and the

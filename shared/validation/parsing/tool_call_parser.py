@@ -1,7 +1,8 @@
 """
 Parser for native tool call formats (Mistral, Qwen, Gemma).
 
-Converts text-based tool calls to OpenAI-compatible structured format.
+Converts text-based tool calls to OpenAI-compatible structured format. The
+Qwen3.5 reader, ``parse_native_tool_calls``, needs the tools' schemas instead.
 
 A call inside the model's thinking is only a draft and is never returned.
 
@@ -13,10 +14,11 @@ Supported formats:
 from __future__ import annotations
 
 import json
+import math
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
 
-from .utilities import fix_json_newlines, split_thinking
+from .utilities import fix_json_newlines, json_end, split_thinking
 
 
 def parse_mistral_tool_calls(content: str) -> Optional[List[Dict[str, Any]]]:
@@ -324,6 +326,251 @@ def _extract_object_field(content: str, field_name: str) -> Optional[str]:
 def is_qwen_tool_call(content: str) -> bool:
     """Check if content contains Qwen-format tool calls."""
     return bool(content and "<tool_call>" in content)
+
+
+# ---------------------------------------------------------------------------
+# Qwen3.5 / Qwen3-Coder Native Format Parsing
+# ---------------------------------------------------------------------------
+# The chat template writes a call as tags around raw text:
+#
+#     <tool_call>
+#     <function=NAME>
+#     <parameter=ARGUMENT>
+#     VALUE
+#     </parameter>
+#     </function>
+#     </tool_call>
+#
+# Objects and lists are JSON, everything else is plain text (booleans as
+# ``True``/``False``). Nothing is escaped, so text that contains one of these
+# tags can't be told from the call's own structure, and only the tool's schema
+# says whether ``5`` is a number or text. Servers guess in such cases. This
+# reader refuses, because the call would be run.
+
+_NATIVE_TAG = re.compile(r"<\s*/?\s*(?:tool_call|function|parameter)\s*(?:=[^<>]*)?>", re.IGNORECASE)
+_NATIVE_START = re.compile(r"\s*<function=")
+_NATIVE_WITHOUT_WRAPPER = re.compile(r"^[ \t]*<function=[^<>\n]+>", re.MULTILINE)
+_CUT_OFF_TAG = re.compile(r"</?[a-z_]*\s*\Z", re.IGNORECASE)
+_JSON_NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?P<fraction>\.[0-9]+)?(?P<exponent>[eE][+-]?[0-9]+)?")
+_JSON_TYPES = frozenset({"string", "integer", "number", "boolean", "null", "object", "array"})
+_PLAIN_WORDS = {"true": "boolean", "false": "boolean", "null": "null", "none": "null"}
+
+
+class UnreadableToolCall(ValueError):
+    """A tool call that can't be read without guessing. The message says why."""
+
+
+def has_native_tool_call(content: str) -> bool:
+    """Whether the text calls a tool in the ``<function=NAME>`` format, readable or not."""
+    if "<tool_call>" not in content:
+        return _NATIVE_WITHOUT_WRAPPER.search(content) is not None
+    position = 0
+    while (start := content.find("<tool_call>", position)) != -1:
+        position = start + len("<tool_call>")
+        if _NATIVE_START.match(content, position):
+            return True
+        # The text inside a JSON call is data.
+        position = json_end(content, position) or position
+    return False
+
+
+def parse_native_tool_calls(
+    content: str, tool_schemas: Mapping[str, Mapping[str, Any]]
+) -> List[Tuple[str, Dict[str, Any], str]]:
+    """Read every native call as ``(name, arguments, raw)``, typed by the tools' schemas.
+
+    ``tool_schemas`` maps each tool name to the JSON Schema of its arguments.
+    It is all or nothing: one unclear call may have swallowed or produced the
+    next one, so then none is returned.
+
+    Raises:
+        UnreadableToolCall: If any call, or any tag around the calls, is unclear.
+    """
+    calls: List[Tuple[str, Dict[str, Any], str]] = []
+    tags = [(match.group(0), match.start(), match.end()) for match in _NATIVE_TAG.finditer(content)]
+    index = 0
+
+    def expect(wanted: str, where: str, after: int) -> Tuple[str, int]:
+        """The next tag, which must follow directly: its value and its end."""
+        nonlocal index
+        tag, start, end = tags[index] if index < len(tags) else ("", len(content), len(content))
+        if not tag:
+            raise UnreadableToolCall(f"{where} is cut off: {wanted} is missing")
+        value = tag[len(wanted):-1] if wanted.endswith("=") else ""
+        if (tag != wanted if not wanted.endswith("=") else not tag.startswith(wanted)) or content[after:start].strip():
+            raise UnreadableToolCall(f"{where} is malformed: expected {wanted}")
+        index += 1
+        return value, end
+
+    while index < len(tags):
+        begin = tags[index][1]
+        if tags[index][0] != "<tool_call>":
+            raise UnreadableToolCall(f"the tag {tags[index][0]} stands outside a tool call")
+        index += 1
+        name, position = expect("<function=", "a tool call", tags[index - 1][2])
+        if name not in tool_schemas:
+            raise UnreadableToolCall(f"there is no tool named '{name}' with a known schema")
+        schema, where = tool_schemas[name], f"the call to '{name}'"
+        arguments: Dict[str, Any] = {}
+        while index < len(tags) and tags[index][0].startswith("<parameter="):
+            argument, value_start = expect("<parameter=", where, position)
+            if argument in arguments:
+                raise UnreadableToolCall(f"{where} has the parameter '{argument}' twice")
+            # The value may be any text, so only the tag after it is checked.
+            tag, value_end, position = tags[index] if index < len(tags) else ("", 0, 0)
+            if tag != "</parameter>":
+                problem = f"contains the tag {tag}" if tag else "is cut off"
+                raise UnreadableToolCall(f"{where} is unclear: the value of '{argument}' {problem}")
+            index += 1
+            arguments[argument] = _typed_value(
+                content[value_start:value_end], _parameter_schema(schema, argument, where), schema,
+                f"{where} has an unclear value for '{argument}'",
+            )
+        _, position = expect("</function>", where, position)
+        _, position = expect("</tool_call>", where, position)
+        calls.append((name, arguments, content[begin:position]))
+    if _CUT_OFF_TAG.search(content):
+        raise UnreadableToolCall("the reply is cut off in the middle of a tag")
+    return calls
+
+
+def _parameter_schema(schema: Mapping[str, Any], argument: str, where: str) -> Any:
+    properties = schema.get("properties")
+    if isinstance(properties, Mapping) and argument in properties:
+        return properties[argument]
+    extra = schema.get("additionalProperties")
+    if isinstance(extra, Mapping):
+        return extra
+    raise UnreadableToolCall(f"{where} has the unknown parameter '{argument}'")
+
+
+def _typed_value(text: str, schema: Any, root: Mapping[str, Any], problem: str) -> Any:
+    """The one value the text stands for under its schema."""
+    options = _value_options(schema, root)
+    if not options:
+        raise UnreadableToolCall(f"{problem}: its schema names no type")
+    kinds = {kind for kind, _ in options}
+    plain = text.strip()
+    found: List[Tuple[str, Any]] = []
+    for kind in sorted(kinds - {"string"}):
+        value, ok = _read_as(kind, plain, problem)
+        if ok and (value, type(value)) not in [(other, type(other)) for _, other in found]:
+            found.append((kind, value))
+    if "string" not in kinds:
+        if len(found) != 1:
+            raise UnreadableToolCall(f"{problem}: expected {' or '.join(sorted(kinds))}")
+        return found[0][1]
+
+    string = _framed_text(text, problem)
+    if not found and not _looks_like(plain, kinds):
+        return string
+    # Text and another type both fit, or nearly. Only a fixed list of values can decide.
+    allowed = [
+        value
+        for kind, value in [("string", string), *found]
+        if any(kind == option and (bool(found) if values is None else value in values) for option, values in options)
+    ]
+    if len(allowed) != 1:
+        raise UnreadableToolCall(f"{problem}: it could be text or {' or '.join(sorted(kinds - {'string'}))}")
+    return allowed[0]
+
+
+def _framed_text(text: str, problem: str) -> str:
+    """The text without the one line break the template writes on each side."""
+    if text in ("", "\n"):
+        return ""
+    if text.startswith("\n") and text.endswith("\n"):
+        return text[1:-1]
+    if text.startswith("\n") or text.endswith("\n"):
+        raise UnreadableToolCall(f"{problem}: a line break is missing before or after it")
+    return text
+
+
+def _read_as(kind: str, plain: str, problem: str) -> Tuple[Any, bool]:
+    """The text as a value of this type, and whether it is one."""
+    if kind in ("boolean", "null"):
+        # The template writes Python's words, JSON has its own.
+        words = {"true": True, "True": True, "false": False, "False": False} if kind == "boolean" else {"null": None, "None": None}
+        return (words[plain], True) if plain in words else (None, False)
+    if kind in ("integer", "number"):
+        number = _JSON_NUMBER.fullmatch(plain)
+        if number is None or (kind == "integer" and (number["fraction"] or number["exponent"])):
+            return None, False
+    elif plain[:1] != {"object": "{", "array": "["}[kind]:
+        return None, False
+    try:
+        return json.loads(plain, object_pairs_hook=_no_duplicates, parse_float=_finite, parse_constant=_finite), True
+    except (ValueError, RecursionError):
+        return None, False
+
+
+def _no_duplicates(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+    if len({key for key, _ in pairs}) != len(pairs):
+        raise ValueError("duplicate key")
+    return dict(pairs)
+
+
+def _finite(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("not a finite number")
+    return value
+
+
+def _looks_like(plain: str, kinds: Set[str]) -> bool:
+    """Whether text was probably meant as one of the other types, but isn't quite."""
+    if _PLAIN_WORDS.get(plain.lower()) in kinds:
+        return True
+    if ("object" in kinds and plain.startswith("{")) or ("array" in kinds and plain.startswith("[")):
+        return True
+    if kinds & {"integer", "number"}:
+        try:
+            float(plain)
+            return True
+        except ValueError:
+            pass
+    return False
+
+
+def _value_options(schema: Any, root: Mapping[str, Any], depth: int = 0) -> List[Tuple[str, Optional[List[Any]]]]:
+    """Every ``(type, allowed values or None)`` a schema permits; empty when it doesn't say."""
+    if not isinstance(schema, Mapping) or depth > 16:
+        return []
+    reference = schema.get("$ref")
+    if reference is not None:
+        return _value_options(_resolve(reference, root), root, depth + 1)
+    values = [schema["const"]] if "const" in schema else schema.get("enum")
+    values = list(values) if isinstance(values, (list, tuple)) else None
+    declared = schema.get("type")
+    if declared is not None:
+        kinds = [declared] if isinstance(declared, str) else list(declared)
+        return [(kind, values) for kind in kinds] if _JSON_TYPES.issuperset(kinds) else []
+    if values is not None:
+        return [(kind, values) for kind in dict.fromkeys(_type_of(value) for value in values)]
+    for key in ("anyOf", "oneOf", "allOf"):
+        if key in schema and (key != "allOf" or len(schema[key]) == 1):
+            branches = [_value_options(branch, root, depth + 1) for branch in schema[key]]
+            # One branch without a type makes the whole choice unclear.
+            return [option for branch in branches for option in branch] if all(branches) else []
+    return []
+
+
+def _resolve(reference: Any, root: Mapping[str, Any]) -> Any:
+    if not isinstance(reference, str) or not reference.startswith("#/"):
+        return None
+    node: Any = root
+    for part in reference[2:].split("/"):
+        node = node.get(part.replace("~1", "/").replace("~0", "~")) if isinstance(node, Mapping) else None
+    return node
+
+
+def _type_of(value: Any) -> str:
+    if value is None:
+        return "null"
+    for kind, types in (("boolean", bool), ("integer", int), ("number", float), ("string", str), ("array", list)):
+        if isinstance(value, types):
+            return kind
+    return "object"
 
 
 # ---------------------------------------------------------------------------

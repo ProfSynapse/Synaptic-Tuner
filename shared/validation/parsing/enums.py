@@ -51,6 +51,9 @@ class ToolCallFormat(str, Enum):
     QWEN = "qwen"
     """Qwen format: '<tool_call>\\n{\"name\": \"...\", \"arguments\": {...}}\\n</tool_call>'"""
 
+    QWEN_NATIVE = "qwen_native"
+    """Qwen3.5 format: '<tool_call>\\n<function=NAME>\\n<parameter=ARGUMENT>\\nVALUE\\n</parameter>…'"""
+
     NONE = "none"
     """No tool call detected in response."""
 

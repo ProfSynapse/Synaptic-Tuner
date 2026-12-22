@@ -367,6 +367,8 @@ def test_rollout_func_reports_prefix_mismatch_per_episode(monkeypatch, caplog):
 # ---------------------------------------------------------------------------
 
 class _StubSession:
+    argument_schemas = {}
+
     def __init__(self):
         self.steps = []
         self.executed_tools = []

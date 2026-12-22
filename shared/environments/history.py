@@ -135,7 +135,7 @@ def has_tool_calls(message: Union[Mapping[str, Any], str]) -> bool:
     if isinstance(message, str):
         from shared.validation.parsing.response_parser import parse_response
 
-        return parse_response(message).has_tool_calls
+        return parse_response(message).tries_tool_calls
     return bool(message.get("tool_calls"))
 
 

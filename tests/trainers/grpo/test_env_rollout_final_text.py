@@ -129,3 +129,23 @@ def test_the_rollout_hands_the_reward_each_turn_as_it_read_it():
     result, _, _ = _rollout([f"Sure, let me look.</think>{LOOK[0]}", LOOK[1], ASKED])
     assert result.parsed_turns[0]["text"] == "Sure, let me look.</think>"
     assert result.executed_tool_names == ["load_tool_group", "watering_get_schedule"]
+
+
+def _native(name, argument, value):
+    return f"<tool_call>\n<function={name}>\n<parameter={argument}>\n{value}\n</parameter>\n</function>\n</tool_call>"
+
+
+def test_native_calls_run_and_an_unreadable_one_gets_an_answer_instead():
+    load, look = _native("load_tool_group", "group", "watering"), _native("watering_get_schedule", "bed", "bed-2")
+    unreadable = look.replace("</function>\n", "")
+    result, generator, tokenizer = _rollout([load, unreadable, look, ASKED])
+    assert result.env_passed is True
+    assert result.executed_tool_names == ["load_tool_group", "watering_get_schedule"]
+    assert "No tool was run" in tokenizer.decode(generator.prompts[2])
+    assert [len(turn["tool_calls"]) for turn in result.parsed_turns] == [1, 0, 1, 0]
+
+
+def test_an_unreadable_call_is_no_final_reply():
+    work = [_assistant_text(message) for message in SCRIPT[:-1]]
+    result, _, _ = _grpo_episode(_environment(), [*work, "Done. " + _native("nothing", "a", "b")])
+    assert (result.stop_reason, result.final_text_satisfied) == ("final_text_tool_calls_emitted", False)
