@@ -109,6 +109,9 @@ judge_prompt: |
   For each item, write your reasoning first, then a score from 0.0 to 1.0.
 ```
 
+- `name` is required: it is the short label a person reads beside the score, separate
+  from the question `judge_prompt` puts to the judge. Word it so that it makes sense
+  whether the score is high or low: "Facts are real", not "Made up no facts".
 - The judge returns `{"reasoning", "score"}` per dimension and nothing else. Code
   computes the weighted total and the pass, so do not ask for either.
 - The schema is built from `dimensions`; no `output_schema` is needed, and one

@@ -196,6 +196,8 @@ def _rubric(change=lambda data: None):
         (lambda data: data["quality_gate"].update(floor_dim=["clear"]), "unknown entry: 'floor_dim'"),
         (lambda data: data["dimensions"][0].pop("weight"), "missing 'weight'"),
         (lambda data: data["dimensions"][1].update(key="grounded"), "all different"),
+        (lambda data: data["dimensions"][1].pop("name"), "dimension 'complete' needs a name"),
+        (lambda data: data["dimensions"][2].update(name="  "), "dimension 'clear' needs a name"),
         (lambda data: data.update(dimensions=[{"name": "x"}]), "must be a list of entries with a 'key'"),
     ],
 )
