@@ -118,13 +118,16 @@ judge_prompt: |
   that is there is not used by these judges. LM Studio and Ollama are asked to
   enforce it on the server, and hosted providers get it as their own
   structured output format.
-- A missing dimension, empty reasoning, or a score that is not a number from
-  0.0 to 1.0 gives **no verdict**: the call is retried (`max_retries`, default 3),
-  then recorded with `passed: null`, `score: null` and `error`. A stage review
-  without a verdict has `unjudged: true` and does not let the example through.
-- Every reply that gave no verdict is kept in `failed_attempts` (`raw_reply`,
-  `error`), also when a retry succeeded. Hand-written judges keep them in
-  `metadata.failed_attempts`.
+- A missing, repeated or unknown item, empty reasoning, or a score that is not a
+  number from 0.0 to 1.0 gives **no verdict**: the call is retried (`max_retries`,
+  default 3), then recorded with `passed: null`, `score: null` and `error`. The
+  stage review then has `unjudged: true` and the example does not pass, even with
+  `enforce: false`. One unjudged step of an in-loop rubric does the same, as the
+  review `judge_in_loop`.
+- Every reply that gave no verdict is kept in `failed_attempts` (`raw_reply` as text,
+  `error`), also when a retry succeeded. A reply that was only thinking is kept
+  inside `<think>` tags. Hand-written judges keep theirs in
+  `metadata.failed_attempts`. No later prompt shows them.
 - Saved with each verdict: `score`, `pass_threshold`, `per_dimension` (`key`,
   `name`, `weight`, `reasoning`, `score`), `failed_floors`, and `rubric` (`key`,
   `name`, `version` and the `sha256` of the file's text). Final judge:

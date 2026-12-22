@@ -146,6 +146,12 @@ class JudgeService:
             List of JudgeScore instances, one per rubric.
         """
         scores = []
+        if self.judge_config.strict:
+            known = {dimension["key"] for rubric in rubrics for dimension in rubric.dimensions or []}
+            extra = sorted(str(key) for key in raw_output if key not in known)
+            if extra:
+                # It said something the rubric has no place for, perhaps that the answer fails.
+                raise ValueError(f"Judge reply has items the rubric does not: {', '.join(extra)}")
         feedback = raw_output.get(self.judge_config.feedback_field)
         suffix = self.judge_config.score_field_suffix
 
@@ -197,6 +203,13 @@ class JudgeService:
             name = dimension.get("name")
             if not isinstance(name, str) or not name.strip():
                 raise ValueError(f"{where} dimension '{dimension['key']}' needs a name: the label a person reads beside its score")
+        def weight(value: Any, name: str) -> None:
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+                raise ValueError(f"{where} {name} must be a number, 0 or more, got {value!r}")
+
+        for dimension in rubric.dimensions:
+            if "weight" in dimension:
+                weight(dimension["weight"], f"dimension '{dimension['key']}' weight")
         self._validate_dimension_weights(rubric)
         if rubric.guidance is not None and not isinstance(rubric.guidance, (bool, str)):
             raise ValueError(f"{where} guidance must be true, or the instructions for writing it")
@@ -215,6 +228,8 @@ class JudgeService:
         for key in [*floors, *quality_weights]:
             if key not in keys:
                 raise ValueError(f"{where} quality_gate names '{key}', which is not one of its dimensions")
+        for key, value in quality_weights.items():
+            weight(value, f"quality_gate.quality_weights '{key}'")
         if floors:
             fraction(gate.get("floor_threshold"), "quality_gate.floor_threshold")
 
@@ -227,6 +242,9 @@ class JudgeService:
             if not isinstance(entry, dict):
                 problems.append(f"{key} is missing" if entry is None else f"{key} is not an object")
                 continue
+            extra = sorted(str(name) for name in entry if name not in {"reasoning", "score"} | ({"guidance"} if rubric.guidance else set()))
+            if extra:
+                problems.append(f"{key} has extra fields ({', '.join(extra)})")
             reasoning, score = entry.get("reasoning"), entry.get("score")
             if not isinstance(reasoning, str) or not reasoning.strip():
                 problems.append(f"{key} has no reasoning")

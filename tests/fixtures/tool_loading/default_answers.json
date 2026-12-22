@@ -1,0 +1,1706 @@
+{
+ "tool_result": {
+  "stop_reason": "text_response",
+  "messages": [
+   {
+    "role": "system",
+    "content": "S"
+   },
+   {
+    "role": "user",
+    "content": "Go."
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_1_0', 'type': 'function', 'function': {'name': 'nope', 'arguments': '{}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"nope\",\n      \"status\": \"blocked\",\n      \"error\": \"Tool \\\"nope\\\" does not exist. Tools you can call now: load_tools, notes_search, guide_open. Groups you can load with load_tools: web, files, drawing.\"\n    }\n  ],\n  \"issues\": [\n    {\n      \"level\": \"error\",\n      \"message\": \"Tool \\\"nope\\\" does not exist. Tools you can call now: load_tools, notes_search, guide_open. Groups you can load with load_tools: web, files, drawing.\"\n    }\n  ]\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_2_0', 'type': 'function', 'function': {'name': 'web_fetch', 'arguments': '{\"url\": \"a\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"web_fetch\",\n      \"status\": \"blocked\",\n      \"error\": \"Tool \\\"web_fetch\\\" is not loaded. It is in group \\\"web\\\". Call load_tools with {\\\"group\\\": \\\"web\\\"} first, then call \\\"web_fetch\\\" on your next turn.\"\n    }\n  ],\n  \"issues\": [\n    {\n      \"level\": \"error\",\n      \"message\": \"Tool \\\"web_fetch\\\" is not loaded. It is in group \\\"web\\\". Call load_tools with {\\\"group\\\": \\\"web\\\"} first, then call \\\"web_fetch\\\" on your next turn.\"\n    }\n  ]\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_3_0', 'type': 'function', 'function': {'name': 'load_tools', 'arguments': '{\"group\": \"compost\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"load_tools\",\n      \"status\": \"error\",\n      \"error\": \"Tool group \\\"compost\\\" does not exist. Call load_tools with one of these groups: web, files, drawing.\"\n    }\n  ],\n  \"issues\": [\n    {\n      \"level\": \"error\",\n      \"message\": \"Tool group \\\"compost\\\" does not exist. Call load_tools with one of these groups: web, files, drawing.\"\n    }\n  ]\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_4_0', 'type': 'function', 'function': {'name': 'load_tools', 'arguments': '{}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"load_tools\",\n      \"status\": \"error\",\n      \"error\": \"Arguments for \\\"load_tools\\\" do not match its schema: 'group' is a required property. Fix the arguments and call \\\"load_tools\\\" again.\"\n    }\n  ],\n  \"issues\": [\n    {\n      \"level\": \"error\",\n      \"message\": \"Arguments for \\\"load_tools\\\" do not match its schema: 'group' is a required property. Fix the arguments and call \\\"load_tools\\\" again.\"\n    }\n  ]\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_5_0', 'type': 'function', 'function': {'name': 'load_tools', 'arguments': '{\"group\": \"web\", \"x\": 1}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"load_tools\",\n      \"status\": \"error\",\n      \"error\": \"Arguments for \\\"load_tools\\\" do not match its schema: Additional properties are not allowed ('x' was unexpected). Fix the arguments and call \\\"load_tools\\\" again.\"\n    }\n  ],\n  \"issues\": [\n    {\n      \"level\": \"error\",\n      \"message\": \"Arguments for \\\"load_tools\\\" do not match its schema: Additional properties are not allowed ('x' was unexpected). Fix the arguments and call \\\"load_tools\\\" again.\"\n    }\n  ]\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_6_0', 'type': 'function', 'function': {'name': 'load_tools', 'arguments': '{\"group\": \"web\"}'}}, {'id': 'call_6_1', 'type': 'function', 'function': {'name': 'web_fetch', 'arguments': '{\"url\": \"a\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"load_tools\",\n      \"status\": \"ok\",\n      \"output\": \"Loaded tool group \\\"web\\\". These tools can be called from your next turn:\\n{\\\"type\\\": \\\"function\\\", \\\"function\\\": {\\\"name\\\": \\\"web_fetch\\\", \\\"description\\\": \\\"Fetch a URL.\\\", \\\"parameters\\\": {\\\"type\\\": \\\"object\\\", \\\"properties\\\": {\\\"url\\\": {\\\"type\\\": \\\"string\\\"}}, \\\"required\\\": [\\\"url\\\"], \\\"additionalProperties\\\": false}}}\\n{\\\"type\\\": \\\"function\\\", \\\"function\\\": {\\\"name\\\": \\\"form_send\\\", \\\"description\\\": \\\"Send a form.\\\", \\\"parameters\\\": {\\\"type\\\": \\\"object\\\", \\\"properties\\\": {\\\"f0\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f1\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f2\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f3\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f4\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f5\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f6\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f7\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f8\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f9\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f10\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f11\\\": {\\\"type\\\": \\\"string\\\"}}, \\\"required\\\": [\\\"f0\\\", \\\"f1\\\", \\\"f2\\\", \\\"f3\\\", \\\"f4\\\", \\\"f5\\\", \\\"f6\\\", \\\"f7\\\", \\\"f8\\\", \\\"f9\\\", \\\"f10\\\", \\\"f11\\\"], \\\"additionalProperties\\\": false}}}\"\n    },\n    {\n      \"name\": \"web_fetch\",\n      \"status\": \"blocked\",\n      \"error\": \"Tool \\\"web_fetch\\\" is in group \\\"web\\\", which was loaded in this turn. Loaded tools can be called from your next turn, so call \\\"web_fetch\\\" again then.\"\n    }\n  ],\n  \"issues\": [\n    {\n      \"level\": \"error\",\n      \"message\": \"Tool \\\"web_fetch\\\" is in group \\\"web\\\", which was loaded in this turn. Loaded tools can be called from your next turn, so call \\\"web_fetch\\\" again then.\"\n    }\n  ]\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_7_0', 'type': 'function', 'function': {'name': 'form_send', 'arguments': '{}'}}, {'id': 'call_7_1', 'type': 'function', 'function': {'name': 'web_fetch', 'arguments': '{\"url\": 3}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"form_send\",\n      \"status\": \"error\",\n      \"error\": \"Arguments for \\\"form_send\\\" do not match its schema: 'f0' is a required property; 'f1' is a required property; 'f2' is a required property; 'f3' is a required property; 'f4' is a required property; and 7 more. Fix the arguments and call \\\"form_send\\\" again.\"\n    },\n    {\n      \"name\": \"web_fetch\",\n      \"status\": \"error\",\n      \"error\": \"Arguments for \\\"web_fetch\\\" do not match its schema: url: 3 is not of type 'string'. Fix the arguments and call \\\"web_fetch\\\" again.\"\n    }\n  ],\n  \"issues\": [\n    {\n      \"level\": \"error\",\n      \"message\": \"Arguments for \\\"form_send\\\" do not match its schema: 'f0' is a required property; 'f1' is a required property; 'f2' is a required property; 'f3' is a required property; 'f4' is a required property; and 7 more. Fix the arguments and call \\\"form_send\\\" again.\"\n    },\n    {\n      \"level\": \"error\",\n      \"message\": \"Arguments for \\\"web_fetch\\\" do not match its schema: url: 3 is not of type 'string'. Fix the arguments and call \\\"web_fetch\\\" again.\"\n    }\n  ]\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_8_0', 'type': 'function', 'function': {'name': 'load_tools', 'arguments': '{\"group\": \"web\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"load_tools\",\n      \"status\": \"ok\",\n      \"output\": \"Tool group \\\"web\\\" is already loaded. Its tools can be called now.\"\n    }\n  ],\n  \"issues\": [\n    {\n      \"level\": \"warning\",\n      \"message\": \"Tool group \\\"web\\\" is already loaded. Its tools can be called now.\"\n    }\n  ]\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_9_0', 'type': 'function', 'function': {'name': 'web_fetch', 'arguments': '{\"url\": \"refused\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"web_fetch\",\n      \"status\": \"error\",\n      \"error\": \"url must start with \\\"https\\\"\"\n    }\n  ],\n  \"issues\": [\n    {\n      \"level\": \"error\",\n      \"message\": \"url must start with \\\"https\\\"\"\n    }\n  ]\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_10_0', 'type': 'function', 'function': {'name': 'web_fetch', 'arguments': '{\"url\": \"down\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"web_fetch\",\n      \"status\": \"error\",\n      \"error\": \"host \\\"down\\\" did not answer\"\n    }\n  ],\n  \"issues\": [\n    {\n      \"level\": \"error\",\n      \"message\": \"host \\\"down\\\" did not answer\"\n    }\n  ]\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_11_0', 'type': 'function', 'function': {'name': 'load_tools', 'arguments': '{\"group\": \"files\"}'}}, {'id': 'call_11_1', 'type': 'function', 'function': {'name': 'guide_open', 'arguments': '{\"name\": \"other\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"load_tools\",\n      \"status\": \"ok\",\n      \"output\": \"Loaded tool group \\\"files\\\". These tools can be called from your next turn:\\n{\\\"type\\\": \\\"function\\\", \\\"function\\\": {\\\"name\\\": \\\"file_read\\\", \\\"description\\\": \\\"Read a file.\\\", \\\"parameters\\\": {\\\"type\\\": \\\"object\\\", \\\"properties\\\": {\\\"doc\\\": {\\\"type\\\": \\\"string\\\"}}, \\\"required\\\": [\\\"doc\\\"], \\\"additionalProperties\\\": false}}}\"\n    },\n    {\n      \"name\": \"guide_open\",\n      \"status\": \"ok\",\n      \"output\": \"{\\\"outcome\\\":\\\"unavailable\\\"}\"\n    }\n  ],\n  \"issues\": [\n    {\n      \"level\": \"warning\",\n      \"message\": \"Group \\\"files\\\" is not one this task needs.\"\n    }\n  ]\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_12_0', 'type': 'function', 'function': {'name': 'file_read', 'arguments': '{\"doc\": \"not a path argument\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"file_read\",\n      \"status\": \"error\",\n      \"error\": \"Missing required path-like argument 'path'\"\n    }\n  ],\n  \"issues\": [\n    {\n      \"level\": \"error\",\n      \"message\": \"Tool 'file_read' failed: Missing required path-like argument 'path'\"\n    }\n  ]\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_13_0', 'type': 'function', 'function': {'name': 'guide_open', 'arguments': '{\"name\": \"drawing\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"guide_open\",\n      \"status\": \"ok\",\n      \"output\": \"{\\\"name\\\": \\\"drawing\\\"}\\n\\nLoaded tool group \\\"drawing\\\". These tools can be called from your next turn:\\n{\\\"type\\\": \\\"function\\\", \\\"function\\\": {\\\"name\\\": \\\"drawing_create\\\", \\\"description\\\": \\\"Draw.\\\", \\\"parameters\\\": {\\\"type\\\": \\\"object\\\", \\\"properties\\\": {\\\"title\\\": {\\\"type\\\": \\\"string\\\"}}, \\\"required\\\": [], \\\"additionalProperties\\\": false}}}\"\n    }\n  ],\n  \"issues\": []\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_14_0', 'type': 'function', 'function': {'name': 'drawing_create', 'arguments': '{\"title\": \"t\"}'}}, {'id': 'call_14_1', 'type': 'function', 'function': {'name': 'web_fetch', 'arguments': '{\"url\": \"ok\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"drawing_create\",\n      \"status\": \"ok\",\n      \"output\": \"drawn\"\n    },\n    {\n      \"name\": \"web_fetch\",\n      \"status\": \"ok\",\n      \"output\": \"caf\\u00e9 page\"\n    }\n  ],\n  \"issues\": []\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "The page is a café page."
+   }
+  ],
+  "trace": "1e9bc8e69210a1f5e95c20b156df7770ef296a486e6c0022e8190fc490097444",
+  "result": "8d64f3eecd313c8f8a3e79880a317f3fbf3b1e8d5d67782ccdee7b580c7dce9c",
+  "counts": {
+   "load": 2,
+   "wrong_group": 1,
+   "needless_load": 1,
+   "call_before_load": 2,
+   "wrong_arguments": 5,
+   "unknown_group": 1,
+   "unknown_tool": 1,
+   "missing_load": 0,
+   "excess_tool_calls": 16
+  },
+  "rows": "80e080cf853cc0d6f59f4c6189809db721df56054c8636898f8b14b87fd65ebe"
+ },
+ "tool_result_history": {
+  "stop_reason": "text_response",
+  "messages": [
+   {
+    "role": "system",
+    "content": "S"
+   },
+   {
+    "role": "user",
+    "content": "Open the drawing guide."
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_history_2_1', 'type': 'function', 'function': {'name': 'guide_open', 'arguments': '{\"name\": \"drawing\"}'}}, {'id': 'call_history_2_2', 'type': 'function', 'function': {'name': 'load_tools', 'arguments': '{\"group\": \"files\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"guide_open\",\n      \"status\": \"ok\",\n      \"output\": \"{\\\"name\\\": \\\"drawing\\\"}\\n\\nLoaded tool group \\\"drawing\\\". These tools can be called from your next turn:\\n{\\\"type\\\": \\\"function\\\", \\\"function\\\": {\\\"name\\\": \\\"drawing_create\\\", \\\"description\\\": \\\"Draw.\\\", \\\"parameters\\\": {\\\"type\\\": \\\"object\\\", \\\"properties\\\": {\\\"title\\\": {\\\"type\\\": \\\"string\\\"}}, \\\"required\\\": [], \\\"additionalProperties\\\": false}}}\"\n    },\n    {\n      \"name\": \"load_tools\",\n      \"status\": \"ok\",\n      \"output\": \"Loaded tool group \\\"files\\\". These tools can be called from your next turn:\\n{\\\"type\\\": \\\"function\\\", \\\"function\\\": {\\\"name\\\": \\\"file_read\\\", \\\"description\\\": \\\"Read a file.\\\", \\\"parameters\\\": {\\\"type\\\": \\\"object\\\", \\\"properties\\\": {\\\"doc\\\": {\\\"type\\\": \\\"string\\\"}}, \\\"required\\\": [\\\"doc\\\"], \\\"additionalProperties\\\": false}}}\"\n    }\n  ],\n  \"issues\": []\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "It is open."
+   },
+   {
+    "role": "user",
+    "content": "Go."
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_1_0', 'type': 'function', 'function': {'name': 'drawing_create', 'arguments': '{\"title\": \"t\"}'}}, {'id': 'call_1_1', 'type': 'function', 'function': {'name': 'load_tools', 'arguments': '{\"group\": \"web\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"drawing_create\",\n      \"status\": \"ok\",\n      \"output\": \"drawn\"\n    },\n    {\n      \"name\": \"load_tools\",\n      \"status\": \"ok\",\n      \"output\": \"Loaded tool group \\\"web\\\". These tools can be called from your next turn:\\n{\\\"type\\\": \\\"function\\\", \\\"function\\\": {\\\"name\\\": \\\"web_fetch\\\", \\\"description\\\": \\\"Fetch a URL.\\\", \\\"parameters\\\": {\\\"type\\\": \\\"object\\\", \\\"properties\\\": {\\\"url\\\": {\\\"type\\\": \\\"string\\\"}}, \\\"required\\\": [\\\"url\\\"], \\\"additionalProperties\\\": false}}}\\n{\\\"type\\\": \\\"function\\\", \\\"function\\\": {\\\"name\\\": \\\"form_send\\\", \\\"description\\\": \\\"Send a form.\\\", \\\"parameters\\\": {\\\"type\\\": \\\"object\\\", \\\"properties\\\": {\\\"f0\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f1\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f2\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f3\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f4\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f5\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f6\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f7\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f8\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f9\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f10\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f11\\\": {\\\"type\\\": \\\"string\\\"}}, \\\"required\\\": [\\\"f0\\\", \\\"f1\\\", \\\"f2\\\", \\\"f3\\\", \\\"f4\\\", \\\"f5\\\", \\\"f6\\\", \\\"f7\\\", \\\"f8\\\", \\\"f9\\\", \\\"f10\\\", \\\"f11\\\"], \\\"additionalProperties\\\": false}}}\"\n    }\n  ],\n  \"issues\": []\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_2_0', 'type': 'function', 'function': {'name': 'web_fetch', 'arguments': '{\"url\": \"ok\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"web_fetch\",\n      \"status\": \"ok\",\n      \"output\": \"caf\\u00e9 page\"\n    }\n  ],\n  \"issues\": []\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "The page is a café page."
+   }
+  ],
+  "trace": "1fa45e14d16151ceed5c2e5a6a8db1574a25fa666e344991ed1738d8177459a0",
+  "result": "9e949e00150cec9e9102d2c18fe18712bb04b234001953ee1f385f7f7d3f481a",
+  "counts": {
+   "load": 1,
+   "wrong_group": 0,
+   "needless_load": 0,
+   "call_before_load": 0,
+   "wrong_arguments": 0,
+   "unknown_group": 0,
+   "unknown_tool": 0,
+   "missing_load": 0,
+   "excess_tool_calls": 1
+  },
+  "rows": "b76798ffede9d6b7549e3766920841878c6a35f2613e47ed7a5ff1836ba25dcc"
+ },
+ "tool_result_proofs": [
+  {
+   "world": "can",
+   "passed": true,
+   "failed_assertions": [],
+   "step_errors": [],
+   "leaked_values": [],
+   "holds": true,
+   "reason": ""
+  },
+  {
+   "world": "cannot",
+   "passed": false,
+   "failed_assertions": [
+    "0:tool_called"
+   ],
+   "step_errors": [
+    2
+   ],
+   "leaked_values": [],
+   "holds": true,
+   "reason": ""
+  }
+ ],
+ "tool_result_custom": {
+  "stop_reason": "text_response",
+  "messages": [
+   {
+    "role": "system",
+    "content": "S"
+   },
+   {
+    "role": "user",
+    "content": "Go."
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_1_0', 'type': 'function', 'function': {'name': 'nope', 'arguments': '{}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"nope\",\n      \"status\": \"blocked\",\n      \"error\": \"No nope. load_tools, notes_search, guide_open\"\n    }\n  ],\n  \"issues\": [\n    {\n      \"level\": \"error\",\n      \"message\": \"No nope. load_tools, notes_search, guide_open\"\n    }\n  ]\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_2_0', 'type': 'function', 'function': {'name': 'web_fetch', 'arguments': '{\"url\": \"a\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"web_fetch\",\n      \"status\": \"blocked\",\n      \"error\": \"Tool \\\"web_fetch\\\" is not loaded. It is in group \\\"web\\\". Call load_tools with {\\\"group\\\": \\\"web\\\"} first, then call \\\"web_fetch\\\" on your next turn.\"\n    }\n  ],\n  \"issues\": [\n    {\n      \"level\": \"error\",\n      \"message\": \"Tool \\\"web_fetch\\\" is not loaded. It is in group \\\"web\\\". Call load_tools with {\\\"group\\\": \\\"web\\\"} first, then call \\\"web_fetch\\\" on your next turn.\"\n    }\n  ]\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_3_0', 'type': 'function', 'function': {'name': 'load_tools', 'arguments': '{\"group\": \"compost\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"load_tools\",\n      \"status\": \"error\",\n      \"error\": \"Tool group \\\"compost\\\" does not exist. Call load_tools with one of these groups: web, files, drawing.\"\n    }\n  ],\n  \"issues\": [\n    {\n      \"level\": \"error\",\n      \"message\": \"Tool group \\\"compost\\\" does not exist. Call load_tools with one of these groups: web, files, drawing.\"\n    }\n  ]\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_4_0', 'type': 'function', 'function': {'name': 'load_tools', 'arguments': '{}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"load_tools\",\n      \"status\": \"error\",\n      \"error\": \"Arguments for \\\"load_tools\\\" do not match its schema: 'group' is a required property. Fix the arguments and call \\\"load_tools\\\" again.\"\n    }\n  ],\n  \"issues\": [\n    {\n      \"level\": \"error\",\n      \"message\": \"Arguments for \\\"load_tools\\\" do not match its schema: 'group' is a required property. Fix the arguments and call \\\"load_tools\\\" again.\"\n    }\n  ]\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_5_0', 'type': 'function', 'function': {'name': 'load_tools', 'arguments': '{\"group\": \"web\", \"x\": 1}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"load_tools\",\n      \"status\": \"error\",\n      \"error\": \"Arguments for \\\"load_tools\\\" do not match its schema: Additional properties are not allowed ('x' was unexpected). Fix the arguments and call \\\"load_tools\\\" again.\"\n    }\n  ],\n  \"issues\": [\n    {\n      \"level\": \"error\",\n      \"message\": \"Arguments for \\\"load_tools\\\" do not match its schema: Additional properties are not allowed ('x' was unexpected). Fix the arguments and call \\\"load_tools\\\" again.\"\n    }\n  ]\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_6_0', 'type': 'function', 'function': {'name': 'load_tools', 'arguments': '{\"group\": \"web\"}'}}, {'id': 'call_6_1', 'type': 'function', 'function': {'name': 'web_fetch', 'arguments': '{\"url\": \"a\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"load_tools\",\n      \"status\": \"ok\",\n      \"output\": \"<web> [{\\\"name\\\": \\\"web_fetch\\\", \\\"description\\\": \\\"Fetch a URL.\\\", \\\"parameters\\\": {\\\"type\\\": \\\"object\\\", \\\"properties\\\": {\\\"url\\\": {\\\"type\\\": \\\"string\\\"}}, \\\"required\\\": [\\\"url\\\"], \\\"additionalProperties\\\": false}}, {\\\"name\\\": \\\"form_send\\\", \\\"description\\\": \\\"Send a form.\\\", \\\"parameters\\\": {\\\"type\\\": \\\"object\\\", \\\"properties\\\": {\\\"f0\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f1\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f2\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f3\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f4\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f5\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f6\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f7\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f8\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f9\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f10\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f11\\\": {\\\"type\\\": \\\"string\\\"}}, \\\"required\\\": [\\\"f0\\\", \\\"f1\\\", \\\"f2\\\", \\\"f3\\\", \\\"f4\\\", \\\"f5\\\", \\\"f6\\\", \\\"f7\\\", \\\"f8\\\", \\\"f9\\\", \\\"f10\\\", \\\"f11\\\"], \\\"additionalProperties\\\": false}}]\"\n    },\n    {\n      \"name\": \"web_fetch\",\n      \"status\": \"blocked\",\n      \"error\": \"Tool \\\"web_fetch\\\" is in group \\\"web\\\", which was loaded in this turn. Loaded tools can be called from your next turn, so call \\\"web_fetch\\\" again then.\"\n    }\n  ],\n  \"issues\": [\n    {\n      \"level\": \"error\",\n      \"message\": \"Tool \\\"web_fetch\\\" is in group \\\"web\\\", which was loaded in this turn. Loaded tools can be called from your next turn, so call \\\"web_fetch\\\" again then.\"\n    }\n  ]\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_7_0', 'type': 'function', 'function': {'name': 'form_send', 'arguments': '{}'}}, {'id': 'call_7_1', 'type': 'function', 'function': {'name': 'web_fetch', 'arguments': '{\"url\": 3}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"form_send\",\n      \"status\": \"error\",\n      \"error\": \"Arguments for \\\"form_send\\\" do not match its schema: 'f0' is a required property; 'f1' is a required property; 'f2' is a required property; 'f3' is a required property; 'f4' is a required property; and 7 more. Fix the arguments and call \\\"form_send\\\" again.\"\n    },\n    {\n      \"name\": \"web_fetch\",\n      \"status\": \"error\",\n      \"error\": \"Arguments for \\\"web_fetch\\\" do not match its schema: url: 3 is not of type 'string'. Fix the arguments and call \\\"web_fetch\\\" again.\"\n    }\n  ],\n  \"issues\": [\n    {\n      \"level\": \"error\",\n      \"message\": \"Arguments for \\\"form_send\\\" do not match its schema: 'f0' is a required property; 'f1' is a required property; 'f2' is a required property; 'f3' is a required property; 'f4' is a required property; and 7 more. Fix the arguments and call \\\"form_send\\\" again.\"\n    },\n    {\n      \"level\": \"error\",\n      \"message\": \"Arguments for \\\"web_fetch\\\" do not match its schema: url: 3 is not of type 'string'. Fix the arguments and call \\\"web_fetch\\\" again.\"\n    }\n  ]\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_8_0', 'type': 'function', 'function': {'name': 'load_tools', 'arguments': '{\"group\": \"web\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"load_tools\",\n      \"status\": \"ok\",\n      \"output\": \"Tool group \\\"web\\\" is already loaded. Its tools can be called now.\"\n    }\n  ],\n  \"issues\": [\n    {\n      \"level\": \"warning\",\n      \"message\": \"Tool group \\\"web\\\" is already loaded. Its tools can be called now.\"\n    }\n  ]\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_9_0', 'type': 'function', 'function': {'name': 'web_fetch', 'arguments': '{\"url\": \"refused\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"web_fetch\",\n      \"status\": \"error\",\n      \"error\": \"url must start with \\\"https\\\"\"\n    }\n  ],\n  \"issues\": [\n    {\n      \"level\": \"error\",\n      \"message\": \"url must start with \\\"https\\\"\"\n    }\n  ]\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_10_0', 'type': 'function', 'function': {'name': 'web_fetch', 'arguments': '{\"url\": \"down\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"web_fetch\",\n      \"status\": \"error\",\n      \"error\": \"host \\\"down\\\" did not answer\"\n    }\n  ],\n  \"issues\": [\n    {\n      \"level\": \"error\",\n      \"message\": \"host \\\"down\\\" did not answer\"\n    }\n  ]\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_11_0', 'type': 'function', 'function': {'name': 'load_tools', 'arguments': '{\"group\": \"files\"}'}}, {'id': 'call_11_1', 'type': 'function', 'function': {'name': 'guide_open', 'arguments': '{\"name\": \"other\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"load_tools\",\n      \"status\": \"ok\",\n      \"output\": \"<files> [{\\\"name\\\": \\\"file_read\\\", \\\"description\\\": \\\"Read a file.\\\", \\\"parameters\\\": {\\\"type\\\": \\\"object\\\", \\\"properties\\\": {\\\"doc\\\": {\\\"type\\\": \\\"string\\\"}}, \\\"required\\\": [\\\"doc\\\"], \\\"additionalProperties\\\": false}}]\"\n    },\n    {\n      \"name\": \"guide_open\",\n      \"status\": \"ok\",\n      \"output\": \"{\\\"outcome\\\":\\\"unavailable\\\"}\"\n    }\n  ],\n  \"issues\": [\n    {\n      \"level\": \"warning\",\n      \"message\": \"Group \\\"files\\\" is not one this task needs.\"\n    }\n  ]\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_12_0', 'type': 'function', 'function': {'name': 'file_read', 'arguments': '{\"doc\": \"not a path argument\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"file_read\",\n      \"status\": \"error\",\n      \"error\": \"Missing required path-like argument 'path'\"\n    }\n  ],\n  \"issues\": [\n    {\n      \"level\": \"error\",\n      \"message\": \"Tool 'file_read' failed: Missing required path-like argument 'path'\"\n    }\n  ]\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_13_0', 'type': 'function', 'function': {'name': 'guide_open', 'arguments': '{\"name\": \"drawing\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"guide_open\",\n      \"status\": \"ok\",\n      \"output\": \"{\\\"name\\\": \\\"drawing\\\"}\\n\\n<drawing> [{\\\"name\\\": \\\"drawing_create\\\", \\\"description\\\": \\\"Draw.\\\", \\\"parameters\\\": {\\\"type\\\": \\\"object\\\", \\\"properties\\\": {\\\"title\\\": {\\\"type\\\": \\\"string\\\"}}, \\\"required\\\": [], \\\"additionalProperties\\\": false}}]\"\n    }\n  ],\n  \"issues\": []\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_14_0', 'type': 'function', 'function': {'name': 'drawing_create', 'arguments': '{\"title\": \"t\"}'}}, {'id': 'call_14_1', 'type': 'function', 'function': {'name': 'web_fetch', 'arguments': '{\"url\": \"ok\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"drawing_create\",\n      \"status\": \"ok\",\n      \"output\": \"drawn\"\n    },\n    {\n      \"name\": \"web_fetch\",\n      \"status\": \"ok\",\n      \"output\": \"caf\\u00e9 page\"\n    }\n  ],\n  \"issues\": []\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "The page is a café page."
+   }
+  ],
+  "trace": "ff9362d542fc5311231ced0b4bded44bd49468209091fc0464ad1fe453d78eb6",
+  "result": "34b622e804e681ea72bc9d5a23cb6284d6ac488712ba092d39a4cc061a7c7496",
+  "counts": {
+   "load": 2,
+   "wrong_group": 1,
+   "needless_load": 1,
+   "call_before_load": 2,
+   "wrong_arguments": 5,
+   "unknown_group": 1,
+   "unknown_tool": 1,
+   "missing_load": 0,
+   "excess_tool_calls": 16
+  },
+  "rows": "64c65fad87bbe32b015d9a6d648aad88aeb1cbfc754abcc5e8ff43908e58edb3"
+ },
+ "tool_result_custom_history": {
+  "stop_reason": "text_response",
+  "messages": [
+   {
+    "role": "system",
+    "content": "S"
+   },
+   {
+    "role": "user",
+    "content": "Open the drawing guide."
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_history_2_1', 'type': 'function', 'function': {'name': 'guide_open', 'arguments': '{\"name\": \"drawing\"}'}}, {'id': 'call_history_2_2', 'type': 'function', 'function': {'name': 'load_tools', 'arguments': '{\"group\": \"files\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"guide_open\",\n      \"status\": \"ok\",\n      \"output\": \"{\\\"name\\\": \\\"drawing\\\"}\\n\\n<drawing> [{\\\"name\\\": \\\"drawing_create\\\", \\\"description\\\": \\\"Draw.\\\", \\\"parameters\\\": {\\\"type\\\": \\\"object\\\", \\\"properties\\\": {\\\"title\\\": {\\\"type\\\": \\\"string\\\"}}, \\\"required\\\": [], \\\"additionalProperties\\\": false}}]\"\n    },\n    {\n      \"name\": \"load_tools\",\n      \"status\": \"ok\",\n      \"output\": \"<files> [{\\\"name\\\": \\\"file_read\\\", \\\"description\\\": \\\"Read a file.\\\", \\\"parameters\\\": {\\\"type\\\": \\\"object\\\", \\\"properties\\\": {\\\"doc\\\": {\\\"type\\\": \\\"string\\\"}}, \\\"required\\\": [\\\"doc\\\"], \\\"additionalProperties\\\": false}}]\"\n    }\n  ],\n  \"issues\": []\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "It is open."
+   },
+   {
+    "role": "user",
+    "content": "Go."
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_1_0', 'type': 'function', 'function': {'name': 'drawing_create', 'arguments': '{\"title\": \"t\"}'}}, {'id': 'call_1_1', 'type': 'function', 'function': {'name': 'load_tools', 'arguments': '{\"group\": \"web\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"drawing_create\",\n      \"status\": \"ok\",\n      \"output\": \"drawn\"\n    },\n    {\n      \"name\": \"load_tools\",\n      \"status\": \"ok\",\n      \"output\": \"<web> [{\\\"name\\\": \\\"web_fetch\\\", \\\"description\\\": \\\"Fetch a URL.\\\", \\\"parameters\\\": {\\\"type\\\": \\\"object\\\", \\\"properties\\\": {\\\"url\\\": {\\\"type\\\": \\\"string\\\"}}, \\\"required\\\": [\\\"url\\\"], \\\"additionalProperties\\\": false}}, {\\\"name\\\": \\\"form_send\\\", \\\"description\\\": \\\"Send a form.\\\", \\\"parameters\\\": {\\\"type\\\": \\\"object\\\", \\\"properties\\\": {\\\"f0\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f1\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f2\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f3\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f4\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f5\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f6\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f7\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f8\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f9\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f10\\\": {\\\"type\\\": \\\"string\\\"}, \\\"f11\\\": {\\\"type\\\": \\\"string\\\"}}, \\\"required\\\": [\\\"f0\\\", \\\"f1\\\", \\\"f2\\\", \\\"f3\\\", \\\"f4\\\", \\\"f5\\\", \\\"f6\\\", \\\"f7\\\", \\\"f8\\\", \\\"f9\\\", \\\"f10\\\", \\\"f11\\\"], \\\"additionalProperties\\\": false}}]\"\n    }\n  ],\n  \"issues\": []\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_2_0', 'type': 'function', 'function': {'name': 'web_fetch', 'arguments': '{\"url\": \"ok\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"web_fetch\",\n      \"status\": \"ok\",\n      \"output\": \"caf\\u00e9 page\"\n    }\n  ],\n  \"issues\": []\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "The page is a café page."
+   }
+  ],
+  "trace": "6abb90bac20b9f58f62bacf7e6ec89e55bbdc318c97d855e0133467a4696e14f",
+  "result": "aaa55ed1a2aee2fad08bb14ba0687b2da62f77a3126927c69736467776a25021",
+  "counts": {
+   "load": 1,
+   "wrong_group": 0,
+   "needless_load": 0,
+   "call_before_load": 0,
+   "wrong_arguments": 0,
+   "unknown_group": 0,
+   "unknown_tool": 0,
+   "missing_load": 0,
+   "excess_tool_calls": 1
+  },
+  "rows": "f4128dbbd16f0699fce8c07c1245d48fdf589c0713dfa332ecfe8037e03114c2"
+ },
+ "tool_result_custom_proofs": [
+  {
+   "world": "can",
+   "passed": true,
+   "failed_assertions": [],
+   "step_errors": [],
+   "leaked_values": [],
+   "holds": true,
+   "reason": ""
+  },
+  {
+   "world": "cannot",
+   "passed": false,
+   "failed_assertions": [
+    "0:tool_called"
+   ],
+   "step_errors": [
+    2
+   ],
+   "leaked_values": [],
+   "holds": true,
+   "reason": ""
+  }
+ ],
+ "message": {
+  "stop_reason": "text_response",
+  "messages": [
+   {
+    "role": "system",
+    "content": "S"
+   },
+   {
+    "role": "user",
+    "content": "Go."
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_1_0', 'type': 'function', 'function': {'name': 'nope', 'arguments': '{}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"nope\",\n      \"status\": \"blocked\",\n      \"error\": \"Tool \\\"nope\\\" does not exist. Tools you can call now: load_tools, notes_search, guide_open. Groups you can load with load_tools: web, files, drawing.\"\n    }\n  ],\n  \"issues\": [\n    {\n      \"level\": \"error\",\n      \"message\": \"Tool \\\"nope\\\" does not exist. Tools you can call now: load_tools, notes_search, guide_open. Groups you can load with load_tools: web, files, drawing.\"\n    }\n  ]\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_2_0', 'type': 'function', 'function': {'name': 'web_fetch', 'arguments': '{\"url\": \"a\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"web_fetch\",\n      \"status\": \"blocked\",\n      \"error\": \"Tool \\\"web_fetch\\\" is not loaded. It is in group \\\"web\\\". Call load_tools with {\\\"group\\\": \\\"web\\\"} first, then call \\\"web_fetch\\\" on your next turn.\"\n    }\n  ],\n  \"issues\": [\n    {\n      \"level\": \"error\",\n      \"message\": \"Tool \\\"web_fetch\\\" is not loaded. It is in group \\\"web\\\". Call load_tools with {\\\"group\\\": \\\"web\\\"} first, then call \\\"web_fetch\\\" on your next turn.\"\n    }\n  ]\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_3_0', 'type': 'function', 'function': {'name': 'load_tools', 'arguments': '{\"group\": \"compost\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"load_tools\",\n      \"status\": \"error\",\n      \"error\": \"Tool group \\\"compost\\\" does not exist. Call load_tools with one of these groups: web, files, drawing.\"\n    }\n  ],\n  \"issues\": [\n    {\n      \"level\": \"error\",\n      \"message\": \"Tool group \\\"compost\\\" does not exist. Call load_tools with one of these groups: web, files, drawing.\"\n    }\n  ]\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_4_0', 'type': 'function', 'function': {'name': 'load_tools', 'arguments': '{}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"load_tools\",\n      \"status\": \"error\",\n      \"error\": \"Arguments for \\\"load_tools\\\" do not match its schema: 'group' is a required property. Fix the arguments and call \\\"load_tools\\\" again.\"\n    }\n  ],\n  \"issues\": [\n    {\n      \"level\": \"error\",\n      \"message\": \"Arguments for \\\"load_tools\\\" do not match its schema: 'group' is a required property. Fix the arguments and call \\\"load_tools\\\" again.\"\n    }\n  ]\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_5_0', 'type': 'function', 'function': {'name': 'load_tools', 'arguments': '{\"group\": \"web\", \"x\": 1}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"load_tools\",\n      \"status\": \"error\",\n      \"error\": \"Arguments for \\\"load_tools\\\" do not match its schema: Additional properties are not allowed ('x' was unexpected). Fix the arguments and call \\\"load_tools\\\" again.\"\n    }\n  ],\n  \"issues\": [\n    {\n      \"level\": \"error\",\n      \"message\": \"Arguments for \\\"load_tools\\\" do not match its schema: Additional properties are not allowed ('x' was unexpected). Fix the arguments and call \\\"load_tools\\\" again.\"\n    }\n  ]\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_6_0', 'type': 'function', 'function': {'name': 'load_tools', 'arguments': '{\"group\": \"web\"}'}}, {'id': 'call_6_1', 'type': 'function', 'function': {'name': 'web_fetch', 'arguments': '{\"url\": \"a\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"load_tools\",\n      \"status\": \"ok\",\n      \"output\": \"ok web\"\n    },\n    {\n      \"name\": \"web_fetch\",\n      \"status\": \"blocked\",\n      \"error\": \"Tool \\\"web_fetch\\\" is in group \\\"web\\\", which was loaded in this turn. Loaded tools can be called from your next turn, so call \\\"web_fetch\\\" again then.\"\n    }\n  ],\n  \"issues\": [\n    {\n      \"level\": \"error\",\n      \"message\": \"Tool \\\"web_fetch\\\" is in group \\\"web\\\", which was loaded in this turn. Loaded tools can be called from your next turn, so call \\\"web_fetch\\\" again then.\"\n    }\n  ]\n}"
+   },
+   {
+    "role": "user",
+    "content": "Tools loaded from group \"web\". They can be called from your next turn:\n{\"type\": \"function\", \"function\": {\"name\": \"web_fetch\", \"description\": \"Fetch a URL.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"url\": {\"type\": \"string\"}}, \"required\": [\"url\"], \"additionalProperties\": false}}}\n{\"type\": \"function\", \"function\": {\"name\": \"form_send\", \"description\": \"Send a form.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"f0\": {\"type\": \"string\"}, \"f1\": {\"type\": \"string\"}, \"f2\": {\"type\": \"string\"}, \"f3\": {\"type\": \"string\"}, \"f4\": {\"type\": \"string\"}, \"f5\": {\"type\": \"string\"}, \"f6\": {\"type\": \"string\"}, \"f7\": {\"type\": \"string\"}, \"f8\": {\"type\": \"string\"}, \"f9\": {\"type\": \"string\"}, \"f10\": {\"type\": \"string\"}, \"f11\": {\"type\": \"string\"}}, \"required\": [\"f0\", \"f1\", \"f2\", \"f3\", \"f4\", \"f5\", \"f6\", \"f7\", \"f8\", \"f9\", \"f10\", \"f11\"], \"additionalProperties\": false}}}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_7_0', 'type': 'function', 'function': {'name': 'form_send', 'arguments': '{}'}}, {'id': 'call_7_1', 'type': 'function', 'function': {'name': 'web_fetch', 'arguments': '{\"url\": 3}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"form_send\",\n      \"status\": \"error\",\n      \"error\": \"Arguments for \\\"form_send\\\" do not match its schema: 'f0' is a required property; 'f1' is a required property; 'f2' is a required property; 'f3' is a required property; 'f4' is a required property; and 7 more. Fix the arguments and call \\\"form_send\\\" again.\"\n    },\n    {\n      \"name\": \"web_fetch\",\n      \"status\": \"error\",\n      \"error\": \"Arguments for \\\"web_fetch\\\" do not match its schema: url: 3 is not of type 'string'. Fix the arguments and call \\\"web_fetch\\\" again.\"\n    }\n  ],\n  \"issues\": [\n    {\n      \"level\": \"error\",\n      \"message\": \"Arguments for \\\"form_send\\\" do not match its schema: 'f0' is a required property; 'f1' is a required property; 'f2' is a required property; 'f3' is a required property; 'f4' is a required property; and 7 more. Fix the arguments and call \\\"form_send\\\" again.\"\n    },\n    {\n      \"level\": \"error\",\n      \"message\": \"Arguments for \\\"web_fetch\\\" do not match its schema: url: 3 is not of type 'string'. Fix the arguments and call \\\"web_fetch\\\" again.\"\n    }\n  ]\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_8_0', 'type': 'function', 'function': {'name': 'load_tools', 'arguments': '{\"group\": \"web\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"load_tools\",\n      \"status\": \"ok\",\n      \"output\": \"Tool group \\\"web\\\" is already loaded. Its tools can be called now.\"\n    }\n  ],\n  \"issues\": [\n    {\n      \"level\": \"warning\",\n      \"message\": \"Tool group \\\"web\\\" is already loaded. Its tools can be called now.\"\n    }\n  ]\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_9_0', 'type': 'function', 'function': {'name': 'web_fetch', 'arguments': '{\"url\": \"refused\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"web_fetch\",\n      \"status\": \"error\",\n      \"error\": \"url must start with \\\"https\\\"\"\n    }\n  ],\n  \"issues\": [\n    {\n      \"level\": \"error\",\n      \"message\": \"url must start with \\\"https\\\"\"\n    }\n  ]\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_10_0', 'type': 'function', 'function': {'name': 'web_fetch', 'arguments': '{\"url\": \"down\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"web_fetch\",\n      \"status\": \"error\",\n      \"error\": \"host \\\"down\\\" did not answer\"\n    }\n  ],\n  \"issues\": [\n    {\n      \"level\": \"error\",\n      \"message\": \"host \\\"down\\\" did not answer\"\n    }\n  ]\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_11_0', 'type': 'function', 'function': {'name': 'load_tools', 'arguments': '{\"group\": \"files\"}'}}, {'id': 'call_11_1', 'type': 'function', 'function': {'name': 'guide_open', 'arguments': '{\"name\": \"other\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"load_tools\",\n      \"status\": \"ok\",\n      \"output\": \"ok files\"\n    },\n    {\n      \"name\": \"guide_open\",\n      \"status\": \"ok\",\n      \"output\": \"{\\\"outcome\\\":\\\"unavailable\\\"}\"\n    }\n  ],\n  \"issues\": [\n    {\n      \"level\": \"warning\",\n      \"message\": \"Group \\\"files\\\" is not one this task needs.\"\n    }\n  ]\n}"
+   },
+   {
+    "role": "user",
+    "content": "Tools loaded from group \"files\". They can be called from your next turn:\n{\"type\": \"function\", \"function\": {\"name\": \"file_read\", \"description\": \"Read a file.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"doc\": {\"type\": \"string\"}}, \"required\": [\"doc\"], \"additionalProperties\": false}}}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_12_0', 'type': 'function', 'function': {'name': 'file_read', 'arguments': '{\"doc\": \"not a path argument\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"file_read\",\n      \"status\": \"error\",\n      \"error\": \"Missing required path-like argument 'path'\"\n    }\n  ],\n  \"issues\": [\n    {\n      \"level\": \"error\",\n      \"message\": \"Tool 'file_read' failed: Missing required path-like argument 'path'\"\n    }\n  ]\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_13_0', 'type': 'function', 'function': {'name': 'guide_open', 'arguments': '{\"name\": \"drawing\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"guide_open\",\n      \"status\": \"ok\",\n      \"output\": \"{\\\"name\\\": \\\"drawing\\\"}\"\n    }\n  ],\n  \"issues\": []\n}"
+   },
+   {
+    "role": "user",
+    "content": "Tools loaded from group \"drawing\". They can be called from your next turn:\n{\"type\": \"function\", \"function\": {\"name\": \"drawing_create\", \"description\": \"Draw.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"title\": {\"type\": \"string\"}}, \"required\": [], \"additionalProperties\": false}}}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_14_0', 'type': 'function', 'function': {'name': 'drawing_create', 'arguments': '{\"title\": \"t\"}'}}, {'id': 'call_14_1', 'type': 'function', 'function': {'name': 'web_fetch', 'arguments': '{\"url\": \"ok\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"drawing_create\",\n      \"status\": \"ok\",\n      \"output\": \"drawn\"\n    },\n    {\n      \"name\": \"web_fetch\",\n      \"status\": \"ok\",\n      \"output\": \"caf\\u00e9 page\"\n    }\n  ],\n  \"issues\": []\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "The page is a café page."
+   }
+  ],
+  "trace": "b9c6528135b79a87c10a7b8dcbf1afd17b016c07748cfa0da01036c6dc6b149c",
+  "result": "11b671ae32ca9a00b13bc9e4022ac1c9399d8a5b73b74577eb6e7ab33beb6b8e",
+  "counts": {
+   "load": 2,
+   "wrong_group": 1,
+   "needless_load": 1,
+   "call_before_load": 2,
+   "wrong_arguments": 5,
+   "unknown_group": 1,
+   "unknown_tool": 1,
+   "missing_load": 0,
+   "excess_tool_calls": 16
+  },
+  "rows": "d0ccef99dd083ecc222d41ee13738e6d30f22639196cdebd78df5e38cf83ae79"
+ },
+ "message_history": {
+  "stop_reason": "text_response",
+  "messages": [
+   {
+    "role": "system",
+    "content": "S"
+   },
+   {
+    "role": "user",
+    "content": "Open the drawing guide."
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_history_2_1', 'type': 'function', 'function': {'name': 'guide_open', 'arguments': '{\"name\": \"drawing\"}'}}, {'id': 'call_history_2_2', 'type': 'function', 'function': {'name': 'load_tools', 'arguments': '{\"group\": \"files\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"guide_open\",\n      \"status\": \"ok\",\n      \"output\": \"{\\\"name\\\": \\\"drawing\\\"}\"\n    },\n    {\n      \"name\": \"load_tools\",\n      \"status\": \"ok\",\n      \"output\": \"ok files\"\n    }\n  ],\n  \"issues\": []\n}"
+   },
+   {
+    "role": "user",
+    "content": "Tools loaded from group \"drawing\". They can be called from your next turn:\n{\"type\": \"function\", \"function\": {\"name\": \"drawing_create\", \"description\": \"Draw.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"title\": {\"type\": \"string\"}}, \"required\": [], \"additionalProperties\": false}}}"
+   },
+   {
+    "role": "user",
+    "content": "Tools loaded from group \"files\". They can be called from your next turn:\n{\"type\": \"function\", \"function\": {\"name\": \"file_read\", \"description\": \"Read a file.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"doc\": {\"type\": \"string\"}}, \"required\": [\"doc\"], \"additionalProperties\": false}}}"
+   },
+   {
+    "role": "assistant",
+    "content": "It is open."
+   },
+   {
+    "role": "user",
+    "content": "Go."
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_1_0', 'type': 'function', 'function': {'name': 'drawing_create', 'arguments': '{\"title\": \"t\"}'}}, {'id': 'call_1_1', 'type': 'function', 'function': {'name': 'load_tools', 'arguments': '{\"group\": \"web\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"drawing_create\",\n      \"status\": \"ok\",\n      \"output\": \"drawn\"\n    },\n    {\n      \"name\": \"load_tools\",\n      \"status\": \"ok\",\n      \"output\": \"ok web\"\n    }\n  ],\n  \"issues\": []\n}"
+   },
+   {
+    "role": "user",
+    "content": "Tools loaded from group \"web\". They can be called from your next turn:\n{\"type\": \"function\", \"function\": {\"name\": \"web_fetch\", \"description\": \"Fetch a URL.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"url\": {\"type\": \"string\"}}, \"required\": [\"url\"], \"additionalProperties\": false}}}\n{\"type\": \"function\", \"function\": {\"name\": \"form_send\", \"description\": \"Send a form.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"f0\": {\"type\": \"string\"}, \"f1\": {\"type\": \"string\"}, \"f2\": {\"type\": \"string\"}, \"f3\": {\"type\": \"string\"}, \"f4\": {\"type\": \"string\"}, \"f5\": {\"type\": \"string\"}, \"f6\": {\"type\": \"string\"}, \"f7\": {\"type\": \"string\"}, \"f8\": {\"type\": \"string\"}, \"f9\": {\"type\": \"string\"}, \"f10\": {\"type\": \"string\"}, \"f11\": {\"type\": \"string\"}}, \"required\": [\"f0\", \"f1\", \"f2\", \"f3\", \"f4\", \"f5\", \"f6\", \"f7\", \"f8\", \"f9\", \"f10\", \"f11\"], \"additionalProperties\": false}}}"
+   },
+   {
+    "role": "assistant",
+    "content": "Tool calls: [{'id': 'call_2_0', 'type': 'function', 'function': {'name': 'web_fetch', 'arguments': '{\"url\": \"ok\"}'}}]"
+   },
+   {
+    "role": "user",
+    "content": "Tool execution results:\n{\n  \"tool_results\": [\n    {\n      \"name\": \"web_fetch\",\n      \"status\": \"ok\",\n      \"output\": \"caf\\u00e9 page\"\n    }\n  ],\n  \"issues\": []\n}"
+   },
+   {
+    "role": "assistant",
+    "content": "The page is a café page."
+   }
+  ],
+  "trace": "db39c379485c941c29ddb2ec0181bc944eaa0f52657a9601112836798a7dc1fd",
+  "result": "03c885cd6ece4bbcac8b7578175178b3cf400d3e9746c78eb19ba5e6b512d7ea",
+  "counts": {
+   "load": 1,
+   "wrong_group": 0,
+   "needless_load": 0,
+   "call_before_load": 0,
+   "wrong_arguments": 0,
+   "unknown_group": 0,
+   "unknown_tool": 0,
+   "missing_load": 0,
+   "excess_tool_calls": 1
+  },
+  "rows": "a454085cb9fdfdbc15da765ab3846fdcad750be6f02dde4d5da4821853eb81cb"
+ },
+ "message_proofs": [
+  {
+   "world": "can",
+   "passed": true,
+   "failed_assertions": [],
+   "step_errors": [],
+   "leaked_values": [],
+   "holds": true,
+   "reason": ""
+  },
+  {
+   "world": "cannot",
+   "passed": false,
+   "failed_assertions": [
+    "0:tool_called"
+   ],
+   "step_errors": [
+    2
+   ],
+   "leaked_values": [],
+   "holds": true,
+   "reason": ""
+  }
+ ],
+ "tool_list": {
+  "stop_reason": "text_response",
+  "messages": [
+   {
+    "role": "system",
+    "content": "S"
+   },
+   {
+    "role": "user",
+    "content": "Go."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call_1_0",
+      "type": "function",
+      "function": {
+       "name": "nope",
+       "arguments": "{}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_1_0",
+    "content": "{\"outcome\":\"unavailable\",\"error\":\"unknown_tool\"}"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call_2_0",
+      "type": "function",
+      "function": {
+       "name": "web_fetch",
+       "arguments": "{\"url\": \"a\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_2_0",
+    "content": "{\"outcome\":\"unavailable\",\"error\":\"tool_not_loaded\",\"group\":\"web\",\"instruction\":\"This tool is not loaded. Call load_tools with {\\\"group\\\":\\\"web\\\"}, then call this tool again.\"}"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call_3_0",
+      "type": "function",
+      "function": {
+       "name": "load_tools",
+       "arguments": "{\"group\": \"compost\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_3_0",
+    "content": "{\"outcome\":\"validation_failed\",\"error\":\"invalid_arguments\",\"problems\":[{\"path\":\"/group\",\"code\":\"enum\"}]}"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call_4_0",
+      "type": "function",
+      "function": {
+       "name": "load_tools",
+       "arguments": "{}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_4_0",
+    "content": "{\"outcome\":\"validation_failed\",\"error\":\"invalid_arguments\",\"problems\":[{\"path\":\"/group\",\"code\":\"required\"}]}"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call_5_0",
+      "type": "function",
+      "function": {
+       "name": "load_tools",
+       "arguments": "{\"group\": \"web\", \"x\": 1}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_5_0",
+    "content": "{\"outcome\":\"validation_failed\",\"error\":\"invalid_arguments\",\"problems\":[{\"path\":\"\",\"code\":\"additionalProperties\"}]}"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call_6_0",
+      "type": "function",
+      "function": {
+       "name": "load_tools",
+       "arguments": "{\"group\": \"web\"}"
+      }
+     },
+     {
+      "id": "call_6_1",
+      "type": "function",
+      "function": {
+       "name": "web_fetch",
+       "arguments": "{\"url\": \"a\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_6_0",
+    "content": "{\"outcome\":\"completed\",\"result\":{\"group\":\"web\",\"tools\":[\"web_fetch\",\"form_send\"],\"next\":\"Call these tools from your next step.\"}}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_6_1",
+    "content": "{\"outcome\":\"unavailable\",\"error\":\"tool_not_loaded\",\"group\":\"web\",\"instruction\":\"This tool's group was loaded in this step. Call this tool again from your next step.\"}"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call_7_0",
+      "type": "function",
+      "function": {
+       "name": "form_send",
+       "arguments": "{}"
+      }
+     },
+     {
+      "id": "call_7_1",
+      "type": "function",
+      "function": {
+       "name": "web_fetch",
+       "arguments": "{\"url\": 3}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_7_0",
+    "content": "{\"outcome\":\"validation_failed\",\"error\":\"invalid_arguments\",\"problems\":[{\"path\":\"/f0\",\"code\":\"required\"},{\"path\":\"/f1\",\"code\":\"required\"},{\"path\":\"/f2\",\"code\":\"required\"},{\"path\":\"/f3\",\"code\":\"required\"},{\"path\":\"/f4\",\"code\":\"required\"},{\"path\":\"/f5\",\"code\":\"required\"},{\"path\":\"/f6\",\"code\":\"required\"},{\"path\":\"/f7\",\"code\":\"required\"}]}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_7_1",
+    "content": "{\"outcome\":\"validation_failed\",\"error\":\"invalid_arguments\",\"problems\":[{\"path\":\"/url\",\"code\":\"type\"}]}"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call_8_0",
+      "type": "function",
+      "function": {
+       "name": "load_tools",
+       "arguments": "{\"group\": \"web\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_8_0",
+    "content": "{\"outcome\":\"completed\",\"result\":{\"group\":\"web\",\"tools\":[\"web_fetch\",\"form_send\"],\"alreadyLoaded\":true,\"next\":\"Call these tools from your next step.\"}}"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call_9_0",
+      "type": "function",
+      "function": {
+       "name": "web_fetch",
+       "arguments": "{\"url\": \"refused\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_9_0",
+    "content": "{\"outcome\":\"validation_failed\",\"error\":\"invalid_arguments\"}"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call_10_0",
+      "type": "function",
+      "function": {
+       "name": "web_fetch",
+       "arguments": "{\"url\": \"down\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_10_0",
+    "content": "{\"outcome\":\"failed\",\"error\":\"tool_error\",\"message\":\"host \\\"down\\\" did not answer\"}"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call_11_0",
+      "type": "function",
+      "function": {
+       "name": "load_tools",
+       "arguments": "{\"group\": \"files\"}"
+      }
+     },
+     {
+      "id": "call_11_1",
+      "type": "function",
+      "function": {
+       "name": "guide_open",
+       "arguments": "{\"name\": \"other\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_11_0",
+    "content": "{\"outcome\":\"completed\",\"result\":{\"group\":\"files\",\"tools\":[\"file_read\"],\"next\":\"Call these tools from your next step.\"}}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_11_1",
+    "content": "{\"outcome\":\"unavailable\"}"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call_12_0",
+      "type": "function",
+      "function": {
+       "name": "file_read",
+       "arguments": "{\"doc\": \"not a path argument\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_12_0",
+    "content": "{\"outcome\":\"failed\",\"error\":\"tool_error\",\"message\":\"Missing required path-like argument 'path'\"}"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call_13_0",
+      "type": "function",
+      "function": {
+       "name": "guide_open",
+       "arguments": "{\"name\": \"drawing\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_13_0",
+    "content": "{\"name\": \"drawing\"}"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call_14_0",
+      "type": "function",
+      "function": {
+       "name": "drawing_create",
+       "arguments": "{\"title\": \"t\"}"
+      }
+     },
+     {
+      "id": "call_14_1",
+      "type": "function",
+      "function": {
+       "name": "web_fetch",
+       "arguments": "{\"url\": \"ok\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_14_0",
+    "content": "drawn"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_14_1",
+    "content": "café page"
+   },
+   {
+    "role": "assistant",
+    "content": "The page is a café page."
+   }
+  ],
+  "trace": "06e3320a9629bca7ffe47b65c3556f9bd8cb6ae0ee8ff24362fcf557a850077b",
+  "result": "d4a31d1384bc6411888452f44adfca9f3b8e9c5c25e8bdd302e0381b7081fe6b",
+  "counts": {
+   "load": 2,
+   "wrong_group": 1,
+   "needless_load": 1,
+   "call_before_load": 2,
+   "wrong_arguments": 5,
+   "unknown_group": 1,
+   "unknown_tool": 1,
+   "missing_load": 0,
+   "excess_tool_calls": 16
+  },
+  "rows": "42fa80f0d0507179eeb9f54428fa23c33ee13b99f774ab73223fcfbc487a8090"
+ },
+ "tool_list_history": {
+  "stop_reason": "text_response",
+  "messages": [
+   {
+    "role": "system",
+    "content": "S"
+   },
+   {
+    "role": "user",
+    "content": "Open the drawing guide."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call_history_2_1",
+      "type": "function",
+      "function": {
+       "name": "guide_open",
+       "arguments": "{\"name\": \"drawing\"}"
+      }
+     },
+     {
+      "id": "call_history_2_2",
+      "type": "function",
+      "function": {
+       "name": "load_tools",
+       "arguments": "{\"group\": \"files\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_history_2_1",
+    "content": "{\"name\": \"drawing\"}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_history_2_2",
+    "content": "{\"outcome\":\"completed\",\"result\":{\"group\":\"files\",\"tools\":[\"file_read\"],\"next\":\"Call these tools from your next step.\"}}"
+   },
+   {
+    "role": "assistant",
+    "content": "It is open."
+   },
+   {
+    "role": "user",
+    "content": "Go."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call_1_0",
+      "type": "function",
+      "function": {
+       "name": "drawing_create",
+       "arguments": "{\"title\": \"t\"}"
+      }
+     },
+     {
+      "id": "call_1_1",
+      "type": "function",
+      "function": {
+       "name": "load_tools",
+       "arguments": "{\"group\": \"web\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_1_0",
+    "content": "drawn"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_1_1",
+    "content": "{\"outcome\":\"completed\",\"result\":{\"group\":\"web\",\"tools\":[\"web_fetch\",\"form_send\"],\"next\":\"Call these tools from your next step.\"}}"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call_2_0",
+      "type": "function",
+      "function": {
+       "name": "web_fetch",
+       "arguments": "{\"url\": \"ok\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_2_0",
+    "content": "café page"
+   },
+   {
+    "role": "assistant",
+    "content": "The page is a café page."
+   }
+  ],
+  "trace": "e8ccc3df4b4059300aa11157f9b29048464cc7268f0a7ea92b92c7c537597436",
+  "result": "8d6a6a8def56016d40c0d39d7989eaf6ac14b8af85583079aad0fa4b3977f4e3",
+  "counts": {
+   "load": 1,
+   "wrong_group": 0,
+   "needless_load": 0,
+   "call_before_load": 0,
+   "wrong_arguments": 0,
+   "unknown_group": 0,
+   "unknown_tool": 0,
+   "missing_load": 0,
+   "excess_tool_calls": 1
+  },
+  "rows": "b7e4180d94dd92110a9cff6aaec0280de79d49cd1e47969fcfc189046230edc9"
+ },
+ "tool_list_proofs": [
+  {
+   "world": "can",
+   "passed": true,
+   "failed_assertions": [],
+   "step_errors": [],
+   "leaked_values": [],
+   "holds": true,
+   "reason": ""
+  },
+  {
+   "world": "cannot",
+   "passed": false,
+   "failed_assertions": [
+    "0:tool_called"
+   ],
+   "step_errors": [
+    2
+   ],
+   "leaked_values": [],
+   "holds": true,
+   "reason": ""
+  }
+ ],
+ "tool_list_custom": {
+  "stop_reason": "text_response",
+  "messages": [
+   {
+    "role": "system",
+    "content": "S"
+   },
+   {
+    "role": "user",
+    "content": "Go."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call_1_0",
+      "type": "function",
+      "function": {
+       "name": "nope",
+       "arguments": "{}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_1_0",
+    "content": "{\"outcome\":\"unavailable\",\"error\":\"unknown_tool\"}"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call_2_0",
+      "type": "function",
+      "function": {
+       "name": "web_fetch",
+       "arguments": "{\"url\": \"a\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_2_0",
+    "content": "{\"outcome\":\"unavailable\",\"error\":\"tool_not_loaded\",\"group\":\"web\",\"instruction\":\"Load web with load_tools {\\\"group\\\":\\\"web\\\"}.\"}"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call_3_0",
+      "type": "function",
+      "function": {
+       "name": "load_tools",
+       "arguments": "{\"group\": \"compost\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_3_0",
+    "content": "{\"outcome\":\"validation_failed\",\"error\":\"invalid_arguments\",\"problems\":[{\"path\":\"/group\",\"code\":\"enum\"}]}"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call_4_0",
+      "type": "function",
+      "function": {
+       "name": "load_tools",
+       "arguments": "{}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_4_0",
+    "content": "{\"outcome\":\"validation_failed\",\"error\":\"invalid_arguments\",\"problems\":[{\"path\":\"/group\",\"code\":\"required\"}]}"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call_5_0",
+      "type": "function",
+      "function": {
+       "name": "load_tools",
+       "arguments": "{\"group\": \"web\", \"x\": 1}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_5_0",
+    "content": "{\"outcome\":\"validation_failed\",\"error\":\"invalid_arguments\",\"problems\":[{\"path\":\"\",\"code\":\"additionalProperties\"}]}"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call_6_0",
+      "type": "function",
+      "function": {
+       "name": "load_tools",
+       "arguments": "{\"group\": \"web\"}"
+      }
+     },
+     {
+      "id": "call_6_1",
+      "type": "function",
+      "function": {
+       "name": "web_fetch",
+       "arguments": "{\"url\": \"a\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_6_0",
+    "content": "{\"outcome\":\"completed\",\"result\":{\"group\":\"web\",\"tools\":[\"web_fetch\",\"form_send\"],\"next\":\"Use \\\"them\\\" next.\"}}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_6_1",
+    "content": "{\"outcome\":\"unavailable\",\"error\":\"tool_not_loaded\",\"group\":\"web\",\"instruction\":\"Wait a step before web_fetch.\"}"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call_7_0",
+      "type": "function",
+      "function": {
+       "name": "form_send",
+       "arguments": "{}"
+      }
+     },
+     {
+      "id": "call_7_1",
+      "type": "function",
+      "function": {
+       "name": "web_fetch",
+       "arguments": "{\"url\": 3}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_7_0",
+    "content": "{\"outcome\":\"validation_failed\",\"error\":\"invalid_arguments\",\"problems\":[{\"path\":\"/f0\",\"code\":\"required\"},{\"path\":\"/f1\",\"code\":\"required\"},{\"path\":\"/f2\",\"code\":\"required\"},{\"path\":\"/f3\",\"code\":\"required\"},{\"path\":\"/f4\",\"code\":\"required\"},{\"path\":\"/f5\",\"code\":\"required\"},{\"path\":\"/f6\",\"code\":\"required\"},{\"path\":\"/f7\",\"code\":\"required\"}]}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_7_1",
+    "content": "{\"outcome\":\"validation_failed\",\"error\":\"invalid_arguments\",\"problems\":[{\"path\":\"/url\",\"code\":\"type\"}]}"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call_8_0",
+      "type": "function",
+      "function": {
+       "name": "load_tools",
+       "arguments": "{\"group\": \"web\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_8_0",
+    "content": "{\"outcome\":\"completed\",\"result\":{\"group\":\"web\",\"tools\":[\"web_fetch\",\"form_send\"],\"alreadyLoaded\":true,\"next\":\"Use \\\"them\\\" next.\"}}"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call_9_0",
+      "type": "function",
+      "function": {
+       "name": "web_fetch",
+       "arguments": "{\"url\": \"refused\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_9_0",
+    "content": "{\"outcome\":\"validation_failed\",\"error\":\"invalid_arguments\"}"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call_10_0",
+      "type": "function",
+      "function": {
+       "name": "web_fetch",
+       "arguments": "{\"url\": \"down\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_10_0",
+    "content": "{\"outcome\":\"failed\",\"error\":\"tool_error\",\"message\":\"host \\\"down\\\" did not answer\"}"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call_11_0",
+      "type": "function",
+      "function": {
+       "name": "load_tools",
+       "arguments": "{\"group\": \"files\"}"
+      }
+     },
+     {
+      "id": "call_11_1",
+      "type": "function",
+      "function": {
+       "name": "guide_open",
+       "arguments": "{\"name\": \"other\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_11_0",
+    "content": "{\"outcome\":\"completed\",\"result\":{\"group\":\"files\",\"tools\":[\"file_read\"],\"next\":\"Use \\\"them\\\" next.\"}}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_11_1",
+    "content": "{\"outcome\":\"unavailable\"}"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call_12_0",
+      "type": "function",
+      "function": {
+       "name": "file_read",
+       "arguments": "{\"doc\": \"not a path argument\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_12_0",
+    "content": "{\"outcome\":\"failed\",\"error\":\"tool_error\",\"message\":\"Missing required path-like argument 'path'\"}"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call_13_0",
+      "type": "function",
+      "function": {
+       "name": "guide_open",
+       "arguments": "{\"name\": \"drawing\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_13_0",
+    "content": "{\"name\": \"drawing\"}"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call_14_0",
+      "type": "function",
+      "function": {
+       "name": "drawing_create",
+       "arguments": "{\"title\": \"t\"}"
+      }
+     },
+     {
+      "id": "call_14_1",
+      "type": "function",
+      "function": {
+       "name": "web_fetch",
+       "arguments": "{\"url\": \"ok\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_14_0",
+    "content": "drawn"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_14_1",
+    "content": "café page"
+   },
+   {
+    "role": "assistant",
+    "content": "The page is a café page."
+   }
+  ],
+  "trace": "e965c17ca41aaa7969dca453dde4a0b922862fbd1ccc53a3548a4c7544b80ea9",
+  "result": "ba9c7aa88e9eba0ee669c031555b73e08a197635195dd942fc70fd3fe24add8e",
+  "counts": {
+   "load": 2,
+   "wrong_group": 1,
+   "needless_load": 1,
+   "call_before_load": 2,
+   "wrong_arguments": 5,
+   "unknown_group": 1,
+   "unknown_tool": 1,
+   "missing_load": 0,
+   "excess_tool_calls": 16
+  },
+  "rows": "22c0535fd10ac3e5cfbc8f3bc010ae16d8e6d98019e08aa69d8cdb284511f355"
+ },
+ "tool_list_custom_history": {
+  "stop_reason": "text_response",
+  "messages": [
+   {
+    "role": "system",
+    "content": "S"
+   },
+   {
+    "role": "user",
+    "content": "Open the drawing guide."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call_history_2_1",
+      "type": "function",
+      "function": {
+       "name": "guide_open",
+       "arguments": "{\"name\": \"drawing\"}"
+      }
+     },
+     {
+      "id": "call_history_2_2",
+      "type": "function",
+      "function": {
+       "name": "load_tools",
+       "arguments": "{\"group\": \"files\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_history_2_1",
+    "content": "{\"name\": \"drawing\"}"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_history_2_2",
+    "content": "{\"outcome\":\"completed\",\"result\":{\"group\":\"files\",\"tools\":[\"file_read\"],\"next\":\"Use \\\"them\\\" next.\"}}"
+   },
+   {
+    "role": "assistant",
+    "content": "It is open."
+   },
+   {
+    "role": "user",
+    "content": "Go."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call_1_0",
+      "type": "function",
+      "function": {
+       "name": "drawing_create",
+       "arguments": "{\"title\": \"t\"}"
+      }
+     },
+     {
+      "id": "call_1_1",
+      "type": "function",
+      "function": {
+       "name": "load_tools",
+       "arguments": "{\"group\": \"web\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_1_0",
+    "content": "drawn"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_1_1",
+    "content": "{\"outcome\":\"completed\",\"result\":{\"group\":\"web\",\"tools\":[\"web_fetch\",\"form_send\"],\"next\":\"Use \\\"them\\\" next.\"}}"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "call_2_0",
+      "type": "function",
+      "function": {
+       "name": "web_fetch",
+       "arguments": "{\"url\": \"ok\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "call_2_0",
+    "content": "café page"
+   },
+   {
+    "role": "assistant",
+    "content": "The page is a café page."
+   }
+  ],
+  "trace": "2f801c03f7b475a71408ec2b762c76a529c4271f4c8621eda1173dccb931b032",
+  "result": "2f5d5a6bdee9b6e9dd1af5f173cd243deed764d15ff7e5afaad4e048c05fb162",
+  "counts": {
+   "load": 1,
+   "wrong_group": 0,
+   "needless_load": 0,
+   "call_before_load": 0,
+   "wrong_arguments": 0,
+   "unknown_group": 0,
+   "unknown_tool": 0,
+   "missing_load": 0,
+   "excess_tool_calls": 1
+  },
+  "rows": "42db507334bd0f8bac089d105cf93b83fa200f3042d73fddf0dc70ea09aaf8f1"
+ },
+ "tool_list_custom_proofs": [
+  {
+   "world": "can",
+   "passed": true,
+   "failed_assertions": [],
+   "step_errors": [],
+   "leaked_values": [],
+   "holds": true,
+   "reason": ""
+  },
+  {
+   "world": "cannot",
+   "passed": false,
+   "failed_assertions": [
+    "0:tool_called"
+   ],
+   "step_errors": [
+    2
+   ],
+   "leaked_values": [],
+   "holds": true,
+   "reason": ""
+  }
+ ]
+}

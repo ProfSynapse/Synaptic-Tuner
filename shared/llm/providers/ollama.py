@@ -131,11 +131,13 @@ class OllamaClient(BaseLLMClient):
             }
         }
 
-        content = raw = ""
+        content = ""
+        raw = None
         try:
             data = self._make_request(payload)
             usage = _ollama_usage(data)
-            content = raw = data["message"]["content"]
+            content = data["message"]["content"]
+            raw = self._unread_reply(content, data["message"].get("thinking"))
 
             # Parse JSON response
             if not content or not content.strip():
@@ -151,7 +153,7 @@ class OllamaClient(BaseLLMClient):
                 content = content[:-3]
             content = content.strip()
 
-            value = json.loads(content)
+            value = self._parse_structured(content, enforce_schema=enforce_schema)
             if not isinstance(value, dict):
                 raise LLMResponseError("Structured output from Ollama is not a JSON object")
             return LLMStructuredV1(value, usage)
@@ -161,7 +163,7 @@ class OllamaClient(BaseLLMClient):
                 f"Failed to parse JSON from Ollama: {e}\nResponse: {content[:200]}", raw_response=raw
             )
         except Exception as e:
-            raise LLMResponseError(f"Ollama structured output failed: {e}", raw_response=raw or None)
+            raise LLMResponseError(f"Ollama structured output failed: {e}", raw_response=raw)
 
     def _make_request(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """Make HTTP request to Ollama API."""

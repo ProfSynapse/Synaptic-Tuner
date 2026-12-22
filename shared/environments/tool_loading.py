@@ -7,7 +7,8 @@ real schemas; the group's tools become callable from the next assistant turn,
 in that session only.
 
 Everything here is driven by the config block: tool names, schemas, group
-names, the loader's name and arguments, and every model-facing text template.
+names, the loader's name and arguments, and every model-facing text and answer
+layout.
 Nothing is specific to one application. When the block is absent,
 :meth:`ToolLoadingConfig.from_environment_config` returns ``None`` and callers
 keep their existing behaviour.
@@ -21,6 +22,7 @@ wrong arguments separately.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
@@ -111,13 +113,45 @@ DEFAULT_MESSAGES: Dict[str, str] = {
         'Arguments for "{tool}" do not match its schema: {problems}. Fix the arguments and call "{tool}" again.'
     ),
     "already_loaded": 'Tool group "{group}" is already loaded. Its tools can be called now.',
-    # delivery: tool_list. Each text is one string field of a compact JSON
-    # answer; {loader_args} is compact JSON there, e.g. {"group":"web"}.
+    # delivery: tool_list. {next} and {instruction} in the answers below;
+    # {loader_args} is compact JSON there, e.g. {"group":"web"}.
     "tool_list_next": "Call these tools from your next step.",
     "tool_list_not_loaded": "This tool is not loaded. Call {loader_name} with {loader_args}, then call this tool again.",
     "tool_list_loaded_this_turn": "This tool's group was loaded in this step. Call this tool again from your next step.",
 }
 DEFAULT_LOADER_DESCRIPTION_TEMPLATE = "{intro}\n{groups}"
+
+# delivery: tool_list. What a tool-role message says when the tool itself did
+# not answer. Each is a whole-message template an application can replace
+# (``presentation.tool_list_answers``). Scoring never reads these texts: it
+# uses the recorded events, statuses and issue codes.
+ANSWER_LOADED = "loaded"
+ANSWER_ALREADY_LOADED = "already_loaded"
+ANSWER_NOT_LOADED = "not_loaded"
+ANSWER_UNKNOWN_TOOL = "unknown_tool"
+ANSWER_INVALID_ARGUMENTS = "invalid_arguments"
+ANSWER_TOOL_ERROR = "tool_error"
+DEFAULT_TOOL_LIST_ANSWERS: Dict[str, str] = {
+    ANSWER_LOADED: '{"outcome":"completed","result":{"group":{group_json},"tools":{tool_names_json},"next":{next_json}}}',
+    ANSWER_ALREADY_LOADED: (
+        '{"outcome":"completed","result":{"group":{group_json},"tools":{tool_names_json},'
+        '"alreadyLoaded":true,"next":{next_json}}}'
+    ),
+    ANSWER_NOT_LOADED: (
+        '{"outcome":"unavailable","error":"tool_not_loaded","group":{group_json},"instruction":{instruction_json}}'
+    ),
+    ANSWER_UNKNOWN_TOOL: '{"outcome":"unavailable","error":"unknown_tool"}',
+    ANSWER_INVALID_ARGUMENTS: '{"outcome":"validation_failed","error":"invalid_arguments","problems":[{problems}]}',
+    ANSWER_TOOL_ERROR: '{"outcome":"failed","error":"tool_error","message":{message_json}}',
+}
+# The built-in invalid_arguments answer when no problem can be named, as when
+# an external command refused the arguments. It leaves the command's message
+# out; a custom invalid_arguments template can show it with {message}.
+DEFAULT_UNNAMED_PROBLEM_ANSWER = '{"outcome":"validation_failed","error":"invalid_arguments"}'
+# One entry of {problems}; entries are joined with the separator.
+DEFAULT_PROBLEM_TEMPLATE = '{"path":{path_json},"code":{code_json}}'
+DEFAULT_PROBLEM_SEPARATOR = ","
+DEFAULT_PROBLEM_LIMIT = 8
 
 _SCHEMA_STYLES = {"openai", "plain"}
 _JSON_LAYOUTS = {"lines", "array", "indented"}
@@ -148,6 +182,44 @@ _PRESENTATION_KEYS = {
     "loaded_message_template",
     "loader_description_template",
     "messages",
+    "tool_list_answers",
+    "problem_template",
+    "problem_separator",
+    "problem_codes",
+    "problem_limit",
+}
+# The deliveries that show each presentation text. Setting one that the
+# chosen delivery never shows is an error, so no custom text is lost silently.
+_SHOWN_IN: Dict[str, Tuple[str, ...]] = {
+    "catalogue_template": (DELIVERY_TOOL_RESULT, DELIVERY_MESSAGE),
+    "loaded_template": (DELIVERY_TOOL_RESULT,),
+    "loaded_ack_template": (DELIVERY_MESSAGE,),
+    "loaded_message_template": (DELIVERY_MESSAGE,),
+    "loader_description_template": (DELIVERY_TOOL_LIST,),
+    "tool_list_answers": (DELIVERY_TOOL_LIST,),
+    "problem_template": (DELIVERY_TOOL_LIST,),
+    "problem_separator": (DELIVERY_TOOL_LIST,),
+    "problem_codes": (DELIVERY_TOOL_LIST,),
+    "problem_limit": (DELIVERY_TOOL_LIST,),
+    "messages.tool_list_next": (DELIVERY_TOOL_LIST,),
+    "messages.tool_list_not_loaded": (DELIVERY_TOOL_LIST,),
+    "messages.tool_list_loaded_this_turn": (DELIVERY_TOOL_LIST,),
+}
+# delivery: tool_list. The placeholder and the answers that carry each text.
+_CARRIED_BY: Dict[str, Tuple[str, Tuple[str, ...]]] = {
+    "messages.tool_list_next": ("next", (ANSWER_LOADED, ANSWER_ALREADY_LOADED)),
+    "messages.tool_list_not_loaded": ("instruction", (ANSWER_NOT_LOADED,)),
+    "messages.tool_list_loaded_this_turn": ("instruction", (ANSWER_NOT_LOADED,)),
+    "messages.already_loaded": ("message", (ANSWER_ALREADY_LOADED,)),
+    "messages.call_before_load": ("message", (ANSWER_NOT_LOADED,)),
+    "messages.loaded_this_turn": ("message", (ANSWER_NOT_LOADED,)),
+    "messages.unknown_tool": ("message", (ANSWER_UNKNOWN_TOOL,)),
+    "messages.unknown_group": ("message", (ANSWER_INVALID_ARGUMENTS,)),
+    "messages.wrong_arguments": ("message", (ANSWER_INVALID_ARGUMENTS,)),
+    "problem_template": ("problems", (ANSWER_INVALID_ARGUMENTS,)),
+    "problem_separator": ("problems", (ANSWER_INVALID_ARGUMENTS,)),
+    "problem_codes": ("problems", (ANSWER_INVALID_ARGUMENTS,)),
+    "problem_limit": ("problems", (ANSWER_INVALID_ARGUMENTS,)),
 }
 _EXECUTOR_KEY_MARKERS = ("executor", "command", "argv")
 
@@ -240,6 +312,14 @@ class Presentation:
     # loader.description, {groups} one group_line_template line per group.
     loader_description_template: str = DEFAULT_LOADER_DESCRIPTION_TEMPLATE
     messages: Mapping[str, str] = field(default_factory=lambda: dict(DEFAULT_MESSAGES))
+    # delivery: tool_list. Only the answers the application replaces; the rest
+    # use DEFAULT_TOOL_LIST_ANSWERS.
+    tool_list_answers: Mapping[str, str] = field(default_factory=dict)
+    problem_template: str = DEFAULT_PROBLEM_TEMPLATE
+    problem_separator: str = DEFAULT_PROBLEM_SEPARATOR
+    # JSON Schema keyword -> the application's own word for {code}.
+    problem_codes: Mapping[str, str] = field(default_factory=dict)
+    problem_limit: int = DEFAULT_PROBLEM_LIMIT
 
 
 @dataclass(frozen=True)
@@ -325,7 +405,7 @@ class ToolLoadingConfig:
             raise ToolLoadingConfigError(
                 "tool_loading.loader.allow_multiple must be false: tool_list delivery loads one group per call"
             )
-        return cls(
+        config = cls(
             loader=loader,
             starting_tools=tuple(starting),
             groups=groups,
@@ -334,6 +414,9 @@ class ToolLoadingConfig:
             presentation=presentation,
             best_path_tool_calls=_parse_best_path(raw.get("best_path")),
         )
+        if config.tool_list_delivery:
+            _check_tool_list_templates(config)
+        return config
 
     # -- lookups ----------------------------------------------------------
 
@@ -451,6 +534,71 @@ class ToolLoadingConfig:
         }
         base.update(values)
         return _fill(self.presentation.messages[key], base)
+
+    def tool_list_answer(self, answer: str, **details: Any) -> str:
+        """The tool-role text for one answer (tool_list delivery); see :meth:`answer_values`."""
+        template = self.presentation.tool_list_answers.get(answer)
+        if template is None:
+            template = DEFAULT_TOOL_LIST_ANSWERS[answer]
+            if answer == ANSWER_INVALID_ARGUMENTS and not details.get("problems"):
+                template = DEFAULT_UNNAMED_PROBLEM_ANSWER
+        return _render(template, self.answer_values(answer, **details))
+
+    def answer_values(
+        self,
+        answer: str,
+        *,
+        callable_tools: Sequence[str] = (),
+        tool: str = "",
+        group: str = "",
+        message: str = "",
+        problems: Sequence[Mapping[str, str]] = (),
+        loaded_this_turn: bool = False,
+    ) -> Dict[str, str]:
+        """Every placeholder one answer's template may use, with its value.
+
+        ``message`` is the text recorded for the call (a ``messages`` entry, or
+        what an external command or the runtime said).
+        """
+        texts = {
+            "loader_name": self.loader.name,
+            "group_argument": self.loader.group_argument,
+            "groups_csv": ", ".join(self.groups),
+            "callable_tools": ", ".join(callable_tools),
+        }
+        lists = {"groups_json": list(self.groups), "callable_tools_json": list(callable_tools)}
+        if answer in (ANSWER_LOADED, ANSWER_ALREADY_LOADED):
+            names = self.groups[group].tools
+            texts["tools"] = self.render_tools(names)
+            texts["tool_names_csv"] = ", ".join(names)
+            texts["next"] = self.message("tool_list_next", {"group": group})
+            lists["tool_names_json"] = list(names)
+        else:
+            texts["tool"] = tool
+        if answer != ANSWER_LOADED:
+            texts["message"] = message
+        if answer in (ANSWER_LOADED, ANSWER_ALREADY_LOADED, ANSWER_NOT_LOADED):
+            texts["group"] = group
+            texts["description"] = self.groups[group].description
+        if answer == ANSWER_NOT_LOADED:
+            texts["loader_args"] = self.compact_loader_args(group)
+            texts["instruction"] = self.message(
+                "tool_list_loaded_this_turn" if loaded_this_turn else "tool_list_not_loaded",
+                {"tool": tool, "group": group, "loader_args": texts["loader_args"]},
+            )
+        if answer == ANSWER_INVALID_ARGUMENTS:
+            texts["problems"] = self.render_problems(problems)
+        return {**_with_json(texts), **{key: _compact(value) for key, value in lists.items()}}
+
+    def render_problems(self, problems: Sequence[Mapping[str, str]]) -> str:
+        presentation = self.presentation
+        return presentation.problem_separator.join(
+            _render(
+                presentation.problem_template,
+                _with_json({"path": item["path"], "code": presentation.problem_codes.get(item["code"], item["code"])}),
+            )
+            for item in problems[: presentation.problem_limit]
+        )
 
 
 @dataclass
@@ -703,9 +851,9 @@ class ToolLoadingSession:
             if reply.classification == EVENT_WRONG_ARGUMENTS:
                 # The command refused the arguments without naming problems
                 # (for example a limit the sent schema does not state).
-                record.model_content = _compact({"outcome": "validation_failed", "error": "invalid_arguments"})
+                record.model_content = self._answer(ANSWER_INVALID_ARGUMENTS, tool=name, message=reply.error)
             else:
-                record.model_content = _compact({"outcome": "failed", "error": "tool_error", "message": reply.error})
+                record.model_content = self._answer(ANSWER_TOOL_ERROR, tool=name, message=reply.error)
         return CallGateDecision(record=record, issues=[issue], authorized=True, group=group)
 
     def _handle_loader(self, name: str, args: Dict[str, Any]) -> CallGateDecision:
@@ -751,7 +899,8 @@ class ToolLoadingSession:
                 text = self.config.message("already_loaded", {"group": group})
                 outputs.append(text)
                 issues.append(self._record(EVENT_NEEDLESS_LOAD, name, group, text, level="warning"))
-                model_content = self._tool_list_loaded(group, already_loaded=True)
+                if self.config.tool_list_delivery:
+                    model_content = self._answer(ANSWER_ALREADY_LOADED, group=group, message=text)
                 continue
             available = set(self.callable_tools())
             for pending in self.pending:
@@ -770,7 +919,8 @@ class ToolLoadingSession:
                 issues.append(self._record(EVENT_WRONG_GROUP, name, group, f'Group "{group}" is not one this task needs.', level="warning"))
             else:
                 self._record(EVENT_LOAD, name, group, None, level=None)
-            model_content = self._tool_list_loaded(group, already_loaded=False)
+            if self.config.tool_list_delivery:
+                model_content = self._answer(ANSWER_LOADED, group=group)
             if presentation.delivery == DELIVERY_MESSAGE:
                 outputs.append(self.config.render_loaded(group, presentation.loaded_ack_template))
                 self._pending_messages.append(self.config.render_loaded(group, presentation.loaded_message_template))
@@ -783,41 +933,23 @@ class ToolLoadingSession:
             record.model_content = model_content
         return CallGateDecision(record=record, issues=issues, authorized=True)
 
-    def _tool_list_loaded(self, group: str, *, already_loaded: bool) -> Optional[str]:
-        if not self.config.tool_list_delivery:
-            return None
-        result: Dict[str, Any] = {"group": group, "tools": list(self.config.groups[group].tools)}
-        if already_loaded:
-            result["alreadyLoaded"] = True
-        result["next"] = self.config.message("tool_list_next", {"group": group})
-        return _compact({"outcome": "completed", "result": result})
+    def _answer(self, answer: str, **details: Any) -> str:
+        return self.config.tool_list_answer(answer, callable_tools=self.callable_tools(), **details)
 
-    def _tool_list_answer(
-        self,
-        kind: str,
-        group: Optional[str],
-        values: Mapping[str, str],
-        loaded_this_turn: bool,
-        problem_list: Optional[List[Dict[str, str]]],
-    ) -> str:
-        """Compact JSON a blocked call answers with in tool_list delivery.
+    def answer_runtime_errors(self, records: Sequence[ExecutedToolCall]) -> None:
+        """Give calls that failed outside the gate the application's ``tool_error`` layout.
 
-        Arguments that fail the schema (including an unknown group, which the
-        loader's enum catches) answer ``validation_failed`` with one
-        ``{"path", "code"}`` entry per problem: a JSON pointer to the failing
-        value (``""`` for the arguments object itself) and the JSON Schema
-        keyword (see :func:`_problem_list`).
+        These are failures of a runtime action, for example a missing file.
+        Without a custom template the records are left alone and
+        :func:`tool_message_content` renders the built-in answer.
         """
-        if kind == EVENT_UNKNOWN_TOOL:
-            return _compact({"outcome": "unavailable", "error": "unknown_tool"})
-        if kind == EVENT_CALL_BEFORE_LOAD:
-            key = "tool_list_loaded_this_turn" if loaded_this_turn else "tool_list_not_loaded"
-            text = self.config.message(key, {**values, "loader_args": self.config.compact_loader_args(group or "")})
-            return _compact({"outcome": "unavailable", "error": "tool_not_loaded", "group": group, "instruction": text})
-        answer: Dict[str, Any] = {"outcome": "validation_failed", "error": "invalid_arguments"}
-        if problem_list:
-            answer["problems"] = problem_list
-        return _compact(answer)
+        if ANSWER_TOOL_ERROR not in self.config.presentation.tool_list_answers:
+            return
+        for record in records:
+            if record.status != "ok" and record.model_content is None:
+                record.model_content = self._answer(
+                    ANSWER_TOOL_ERROR, tool=record.name, message=record.error or record.status
+                )
 
     def _blocked(
         self,
@@ -834,9 +966,17 @@ class ToolLoadingSession:
         issue = self._record(kind, name, group, message, level="error")
         record = ExecutedToolCall(name=name, arguments=args, status=status, error=message, recoverable=True)
         if self.config.tool_list_delivery:
-            record.model_content = self._tool_list_answer(
-                kind, group, {"tool": name, "group": group or ""}, loaded_this_turn, problem_list
-            )
+            if kind == EVENT_UNKNOWN_TOOL:
+                record.model_content = self._answer(ANSWER_UNKNOWN_TOOL, tool=name, message=message)
+            elif kind == EVENT_CALL_BEFORE_LOAD:
+                record.model_content = self._answer(
+                    ANSWER_NOT_LOADED, tool=name, group=group, message=message, loaded_this_turn=loaded_this_turn
+                )
+            else:
+                # Wrong arguments, or an unknown group (the loader's enum catches it).
+                record.model_content = self._answer(
+                    ANSWER_INVALID_ARGUMENTS, tool=name, message=message, problems=problem_list or ()
+                )
         return CallGateDecision(record=record, issues=[issue])
 
     def _record(
@@ -1084,13 +1224,140 @@ def _parse_presentation(raw: Any) -> Presentation:
         if not isinstance(value, str) or not value.strip():
             raise ToolLoadingConfigError(f"tool_loading.presentation.messages.{key} must be a non-empty string")
         messages[key] = value
+    answers = _text_mapping(raw, "tool_list_answers", DEFAULT_TOOL_LIST_ANSWERS)
+    problem_codes = _text_mapping(raw, "problem_codes", PROBLEM_CODES)
+    problem_template = raw.get("problem_template", defaults.problem_template)
+    if not isinstance(problem_template, str) or not problem_template.strip():
+        raise ToolLoadingConfigError("tool_loading.presentation.problem_template must be a non-empty string")
+    problem_separator = raw.get("problem_separator", defaults.problem_separator)
+    if not isinstance(problem_separator, str):
+        raise ToolLoadingConfigError("tool_loading.presentation.problem_separator must be a string")
+    problem_limit = raw.get("problem_limit", defaults.problem_limit)
+    if isinstance(problem_limit, bool) or not isinstance(problem_limit, int) or problem_limit < 1:
+        raise ToolLoadingConfigError("tool_loading.presentation.problem_limit must be a whole number, 1 or more")
+    _reject_unseen_texts([*raw, *(f"messages.{key}" for key in overrides)], delivery, answers)
     return Presentation(
         delivery=delivery,
         schema_style=schema_style,
         json_layout=json_layout,
         messages=messages,
+        tool_list_answers=answers,
+        problem_template=problem_template,
+        problem_separator=problem_separator,
+        problem_codes=problem_codes,
+        problem_limit=problem_limit,
         **templates,
     )
+
+
+def _text_mapping(raw: Mapping[str, Any], key: str, allowed: Iterable[str]) -> Dict[str, str]:
+    where = f"tool_loading.presentation.{key}"
+    value = raw.get(key)
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping):
+        raise ToolLoadingConfigError(f"{where} must be a mapping")
+    _reject_unknown_keys(value, allowed, where)
+    for name, text in value.items():
+        if not isinstance(text, str) or not text.strip():
+            raise ToolLoadingConfigError(f"{where}.{name} must be a non-empty string")
+    return dict(value)
+
+
+def _reject_unseen_texts(keys: Iterable[str], delivery: str, answers: Mapping[str, str]) -> None:
+    """Reject a custom text the model would never see, saying what would show it."""
+    for key in keys:
+        where = f"tool_loading.presentation.{key}"
+        if delivery not in _SHOWN_IN.get(key, DELIVERIES):
+            raise ToolLoadingConfigError(
+                f"{where} is never shown to the model with delivery '{delivery}' "
+                f"(it belongs to {' and '.join(_SHOWN_IN[key])}); remove it"
+            )
+        if delivery != DELIVERY_TOOL_LIST or key not in _CARRIED_BY:
+            continue
+        placeholder, carriers = _CARRIED_BY[key]
+        used = set()
+        for answer in carriers:
+            used |= _placeholders(answers.get(answer, DEFAULT_TOOL_LIST_ANSWERS[answer]))
+        if not used & {placeholder, placeholder + "_json"}:
+            names = " or ".join(f"tool_list_answers.{answer}" for answer in carriers)
+            raise ToolLoadingConfigError(
+                f"{where} is never shown to the model: no template uses it. "
+                f"Put {{{placeholder}}} or {{{placeholder}_json}} in {names}, or remove it"
+            )
+
+
+# Stands in for run-time text (an error message, a made-up tool name).
+_AWKWARD_TEXT = 'a "quoted" \\ value\non two lines'
+
+
+def _check_tool_list_templates(config: ToolLoadingConfig) -> None:
+    """Render the custom tool_list answers with samples, so a bad template fails here and not mid-run."""
+    presentation = config.presentation
+    where = "tool_loading.presentation."
+    _check_placeholders(where + "problem_template", presentation.problem_template, _with_json({"path": "", "code": ""}))
+    custom_problems = (presentation.problem_template, presentation.problem_separator) != (
+        DEFAULT_PROBLEM_TEMPLATE, DEFAULT_PROBLEM_SEPARATOR
+    )
+    for answer, default in DEFAULT_TOOL_LIST_ANSWERS.items():
+        custom = answer in presentation.tool_list_answers
+        if not custom and not (answer == ANSWER_INVALID_ARGUMENTS and custom_problems):
+            continue  # built in: valid for any value
+        template = presentation.tool_list_answers.get(answer, default)
+        for sample in _answer_samples(config, answer, no_problems=custom):
+            awkward = config.answer_values(answer, **sample)
+            _check_placeholders(f"{where}tool_list_answers.{answer}", template, awkward)
+            # The same answer with harmless run-time text. A template that is
+            # JSON then has to be JSON with every other value too.
+            easy_sample = {**sample, "message": "x", "problems": [{"path": "/x", "code": "type"}]}
+            if answer == ANSWER_UNKNOWN_TOOL:
+                easy_sample["tool"] = "x"
+            easy = config.answer_values(answer, **easy_sample)
+            plain = {key: value if key.endswith("_json") or key == "problems" else "x" for key, value in easy.items()}
+            meant_as_json = not custom or _is_json(_render(template, plain)) or _is_json(_render(template, easy))
+            if meant_as_json and not _is_json(_render(template, awkward)):
+                raise ToolLoadingConfigError(
+                    f"{where}tool_list_answers.{answer} is JSON, but stops being JSON for some values (text with a "
+                    "quote, a backslash or a line break; several or no problems). Use the _json form of its "
+                    "placeholders without quotes around them, for example {message_json} (and {path_json} in "
+                    "problem_template), and write [{problems}]"
+                )
+
+
+def _answer_samples(config: ToolLoadingConfig, answer: str, *, no_problems: bool) -> List[Dict[str, Any]]:
+    """Details for one answer with every configured value and awkward run-time text."""
+    names = config.all_tool_names()
+    base: Dict[str, Any] = {
+        "callable_tools": names,
+        # Every configured name at once: a character that breaks JSON in one shows up.
+        "tool": _AWKWARD_TEXT if answer == ANSWER_UNKNOWN_TOOL else " ".join(names),
+        "message": _AWKWARD_TEXT,
+    }
+    if answer in (ANSWER_LOADED, ANSWER_ALREADY_LOADED):
+        return [{**base, "group": group} for group in config.groups]
+    if answer == ANSWER_NOT_LOADED:
+        return [{**base, "group": group, "loaded_this_turn": flag} for group in config.groups for flag in (False, True)]
+    if answer == ANSWER_INVALID_ARGUMENTS:
+        samples = [{**base, "problems": [{"path": f"/{_AWKWARD_TEXT}", "code": code}] * 2} for code in PROBLEM_CODES]
+        return samples + ([{**base, "problems": []}] if no_problems else [])
+    return [base]
+
+
+def _check_placeholders(where: str, template: str, values: Mapping[str, str]) -> None:
+    unknown = sorted(_placeholders(template) - set(values))
+    if unknown:
+        raise ToolLoadingConfigError(
+            f"{where} uses unknown placeholder {{{unknown[0]}}} (allowed: {', '.join(sorted(values))}; "
+            f"write {{{{{unknown[0]}}}}} for the literal text {{{unknown[0]}}})"
+        )
+
+
+def _is_json(text: str) -> bool:
+    try:
+        json.loads(text)
+    except ValueError:
+        return False
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -1106,7 +1373,25 @@ def _fill(template: str, values: Mapping[str, str]) -> str:
     return result
 
 
-def _compact(payload: Mapping[str, Any]) -> str:
+# {name} is a placeholder; {{name}} is the literal text {name}.
+_PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}|\{([^\W\d]\w*)\}")
+
+
+def _placeholders(template: str) -> set:
+    return {match.group(2) for match in _PLACEHOLDER.finditer(template) if match.group(2)}
+
+
+def _render(template: str, values: Mapping[str, str]) -> str:
+    """Fill a checked template in one pass, so braces inside a value are never filled again."""
+    return _PLACEHOLDER.sub(lambda match: values[match.group(2)] if match.group(2) else "{" + match.group(1) + "}", template)
+
+
+def _with_json(texts: Mapping[str, str]) -> Dict[str, str]:
+    """Each text as is, and under ``<name>_json`` as a JSON string (quotes included)."""
+    return {**texts, **{key + "_json": _compact(value) for key, value in texts.items()}}
+
+
+def _compact(payload: Any) -> str:
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
 
@@ -1116,7 +1401,7 @@ def tool_message_content(record: ExecutedToolCall) -> str:
         return record.model_content
     if record.status == "ok":
         return record.output if record.output is not None else ""
-    return _compact({"outcome": "failed", "error": "tool_error", "message": record.error or record.status})
+    return _render(DEFAULT_TOOL_LIST_ANSWERS[ANSWER_TOOL_ERROR], _with_json({"message": record.error or record.status}))
 
 
 def _tool_payload(spec: ToolSpec, style: str) -> Dict[str, Any]:
@@ -1140,8 +1425,6 @@ def _schema_problems(schema: Mapping[str, Any], args: Mapping[str, Any]) -> Opti
     return "; ".join(parts)
 
 
-# At most this many entries in a validation_failed answer's ``problems``.
-PROBLEM_LIMIT = 8
 # Checked on a value in this fixed order (not the schema's key order).
 _SCALAR_KEYWORDS = (
     "enum", "const", "minLength", "maxLength", "pattern",
@@ -1151,10 +1434,11 @@ _ARRAY_KEYWORDS = ("minItems", "maxItems")
 # One entry at the value's path when no option matches (anyOf) or not
 # exactly one does (oneOf); the options' own problems are not reported.
 _COMBINATOR_KEYWORDS = ("anyOf", "oneOf")
+PROBLEM_CODES = ("type", "required", "additionalProperties", *_SCALAR_KEYWORDS, *_ARRAY_KEYWORDS, *_COMBINATOR_KEYWORDS)
 
 
 def _problem_list(schema: Mapping[str, Any], args: Mapping[str, Any]) -> List[Dict[str, str]]:
-    """Schema problems as ``{"path", "code"}`` entries for a ``validation_failed`` answer.
+    """Schema problems as ``{"path", "code"}`` entries for an ``invalid_arguments`` answer.
 
     ``path`` is a JSON pointer: ``""`` for the arguments object itself, and
     ``required`` names the missing property (``/edits/0/replace``).
@@ -1164,9 +1448,9 @@ def _problem_list(schema: Mapping[str, Any], args: Mapping[str, Any]) -> List[Di
     wrong type reports only ``type``. Other keywords on one value follow a
     fixed order (``_SCALAR_KEYWORDS``, then array sizes), and an ``anyOf``
     or ``oneOf`` that fails adds one entry at the value after its other
-    problems. Duplicates are dropped and the list
-    stops at :data:`PROBLEM_LIMIT`. Empty when no problem can be named; the
-    answer then leaves ``problems`` out.
+    problems. Duplicates are dropped. Every problem is returned:
+    ``presentation.problem_limit`` caps only what the model is shown, never
+    how a call is scored. Empty when no problem can be named.
     """
     found: List[Tuple[str, str]] = []
     _walk_problems(schema, args, "", found)
@@ -1177,8 +1461,6 @@ def _problem_list(schema: Mapping[str, Any], args: Mapping[str, Any]) -> List[Di
             continue
         seen.add((path, code))
         problems.append({"path": path, "code": code})
-        if len(problems) == PROBLEM_LIMIT:
-            break
     return problems
 
 

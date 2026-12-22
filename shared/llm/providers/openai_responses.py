@@ -123,7 +123,8 @@ class OpenAIResponsesClient(BaseLLMClient):
         """
         schema_name = str(schema.get("name") or "response")
         strict = bool(kwargs.pop("strict", self.structured_output_strict))
-        strict = bool(kwargs.pop("enforce_schema", False)) or strict
+        enforce_schema = bool(kwargs.pop("enforce_schema", False))
+        strict = enforce_schema or strict
         _reject_stateful_kwargs(kwargs)
         payload: Dict[str, Any] = {
             "model": self.model,
@@ -153,7 +154,7 @@ class OpenAIResponsesClient(BaseLLMClient):
             content = _extract_output_text(data)
             if not content.strip():
                 raise LLMResponseError("Empty response from OpenAI Responses API")
-            value = json.loads(content)
+            value = self._parse_structured(content, enforce_schema=enforce_schema)
             if not isinstance(value, dict):
                 raise LLMResponseError(
                     "Structured output from OpenAI Responses API is not a JSON object", raw_response=content

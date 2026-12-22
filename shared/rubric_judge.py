@@ -135,7 +135,8 @@ class RubricJudge:
                 result = JudgeService(client, self.config).judge(prompt, [self.rubric])
                 verdict.latency_s = round(time.perf_counter() - started_at, 3)
                 if result.error is not None:
-                    verdict.error = f"No verdict: {result.error}"
+                    # The first line only: clients add an excerpt of the reply below it.
+                    verdict.error = f"No verdict: {result.error.splitlines()[0]}"
                     verdict.failed_attempts.append(
                         failed_attempt(
                             client,
