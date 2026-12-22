@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import re
+import warnings
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
@@ -119,12 +120,25 @@ DEFAULT_MESSAGES: Dict[str, str] = {
     "tool_list_not_loaded": "This tool is not loaded. Call {loader_name} with {loader_args}, then call this tool again.",
     "tool_list_loaded_this_turn": "This tool's group was loaded in this step. Call this tool again from your next step.",
 }
+# What each message can use, besides {loader_name} and {groups_csv}.
+_MESSAGE_PLACEHOLDERS: Dict[str, Tuple[str, ...]] = {
+    "call_before_load": ("tool", "group", "loader_args"),
+    "loaded_this_turn": ("tool", "group", "loader_args"),
+    "unknown_tool": ("tool", "callable_tools"),
+    "unknown_group": ("group",),
+    "wrong_arguments": ("tool", "problems"),
+    "already_loaded": ("group",),
+    "tool_list_next": ("group",),
+    "tool_list_not_loaded": ("tool", "group", "loader_args"),
+    "tool_list_loaded_this_turn": ("tool", "group", "loader_args"),
+}
 DEFAULT_LOADER_DESCRIPTION_TEMPLATE = "{intro}\n{groups}"
 
 # delivery: tool_list. What a tool-role message says when the tool itself did
 # not answer. Each is a whole-message template an application can replace
-# (``presentation.tool_list_answers``). Scoring never reads these texts: it
-# uses the recorded events, statuses and issue codes.
+# (``presentation.tool_list_answers``). Scoring uses the recorded events,
+# statuses and issue codes, never these texts. (A ``final_text_grounded``
+# check does accept a value they show, as it does any text the model saw.)
 ANSWER_LOADED = "loaded"
 ANSWER_ALREADY_LOADED = "already_loaded"
 ANSWER_NOT_LOADED = "not_loaded"
@@ -532,8 +546,10 @@ class ToolLoadingConfig:
             "loader_name": self.loader.name,
             "groups_csv": ", ".join(self.groups),
         }
-        base.update(values)
-        return _fill(self.presentation.messages[key], base)
+        # The names in a call, and a schema problem that quotes its arguments.
+        run_time = {name: value for name, value in values.items() if name in {"tool", "group", "problems"}}
+        base.update({name: value for name, value in values.items() if name not in run_time})
+        return _fill(self.presentation.messages[key], base, run_time)
 
     def tool_list_answer(self, answer: str, **details: Any) -> str:
         """The tool-role text for one answer (tool_list delivery); see :meth:`answer_values`."""
@@ -1224,6 +1240,15 @@ def _parse_presentation(raw: Any) -> Presentation:
         if not isinstance(value, str) or not value.strip():
             raise ToolLoadingConfigError(f"tool_loading.presentation.messages.{key} must be a non-empty string")
         messages[key] = value
+        allowed = {"loader_name", "groups_csv", *_MESSAGE_PLACEHOLDERS[key]}
+        unknown = sorted(name for name in _placeholders(value) if name not in allowed)
+        if unknown:
+            # Only a warning: such a text has always loaded, and is shown as written.
+            warnings.warn(
+                f"tool_loading.presentation.messages.{key} shows {{{unknown[0]}}} to the model as it is written: "
+                f"it is not a placeholder of this message (they are: {', '.join(sorted(allowed))})",
+                stacklevel=2,
+            )
     answers = _text_mapping(raw, "tool_list_answers", DEFAULT_TOOL_LIST_ANSWERS)
     problem_codes = _text_mapping(raw, "problem_codes", PROBLEM_CODES)
     problem_template = raw.get("problem_template", defaults.problem_template)
@@ -1314,8 +1339,15 @@ def _check_tool_list_templates(config: ToolLoadingConfig) -> None:
                 easy_sample["tool"] = "x"
             easy = config.answer_values(answer, **easy_sample)
             plain = {key: value if key.endswith("_json") or key == "problems" else "x" for key, value in easy.items()}
-            meant_as_json = not custom or _is_json(_render(template, plain)) or _is_json(_render(template, easy))
-            if meant_as_json and not _is_json(_render(template, awkward)):
+            harmless = [_render(template, plain), _render(template, easy)]
+            if custom and _LOOKS_LIKE_JSON.match(template) and not any(_starts_with_json(text) for text in harmless):
+                raise ToolLoadingConfigError(
+                    f"{where}tool_list_answers.{answer} looks like JSON but never is. Check its braces and commas, "
+                    "and use the _json form of placeholders, for example {message_json}"
+                )
+            meant_as_json = not custom or any(_is_json(text) for text in harmless)
+            rendered = _render(template, awkward)
+            if meant_as_json and rendered.strip() and not _is_json(rendered):
                 raise ToolLoadingConfigError(
                     f"{where}tool_list_answers.{answer} is JSON, but stops being JSON for some values (text with a "
                     "quote, a backslash or a line break; several or no problems). Use the _json form of its "
@@ -1344,6 +1376,12 @@ def _answer_samples(config: ToolLoadingConfig, answer: str, *, no_problems: bool
 
 
 def _check_placeholders(where: str, template: str, values: Mapping[str, str]) -> None:
+    for near in _NEAR_PLACEHOLDER.finditer(template):
+        if re.sub(r"\W", "_", near.group(1).strip()) in values:
+            raise ToolLoadingConfigError(
+                f"{where} has {near.group(0)}, which is not filled in: write placeholders without spaces or dashes, "
+                "for example {message_json}"
+            )
     unknown = sorted(_placeholders(template) - set(values))
     if unknown:
         raise ToolLoadingConfigError(
@@ -1352,12 +1390,37 @@ def _check_placeholders(where: str, template: str, values: Mapping[str, str]) ->
         )
 
 
-def _is_json(text: str) -> bool:
+# An object, or a list that holds quotes, objects, lists or one bare placeholder.
+_LOOKS_LIKE_JSON = re.compile(r"""\s*(?:\{\s*"|\[\s*(?:"|\[|\{\s*"|\{\w+\}\s*\]\s*$))""")
+# { message } or {message-json}: meant as a placeholder, but not one.
+_NEAR_PLACEHOLDER = re.compile(r"\{(\s+\w+\s*|\w+\s+|\s*\w+(?:-\w+)+\s*)\}")
+
+
+def _starts_with_json(text: str) -> bool:
     try:
-        json.loads(text)
+        json.JSONDecoder().raw_decode(text.strip())
     except ValueError:
         return False
     return True
+
+
+def _is_json(text: str) -> bool:
+    """Whether the text is a JSON object or list, or several (such as one per line).
+
+    A quoted sentence is JSON too, strictly speaking, but it is meant as text.
+    """
+    rest = text.strip()
+    found = False
+    while rest:
+        try:
+            value, end = json.JSONDecoder().raw_decode(rest)
+        except ValueError:
+            return False
+        if not isinstance(value, (dict, list)):
+            return False
+        found = True
+        rest = rest[end:].lstrip()
+    return found
 
 
 # ---------------------------------------------------------------------------
@@ -1365,12 +1428,18 @@ def _is_json(text: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def _fill(template: str, values: Mapping[str, str]) -> str:
-    """Replace ``{key}`` for known keys only, leaving every other brace alone."""
+def _fill(template: str, values: Mapping[str, str], run_time: Mapping[str, str] = {}) -> str:
+    """Replace ``{key}`` for known keys only, leaving every other brace alone.
+
+    Values from the config may hold placeholders of their own (a loader
+    description with ``{groups_csv}``), and those are filled too, each by the
+    values after it. ``run_time`` values, which the model may have written, go
+    in last and together: braces inside a made-up tool name are never filled.
+    """
     result = template
     for key, value in values.items():
         result = result.replace("{" + key + "}", str(value))
-    return result
+    return re.sub(r"\{(\w+)\}", lambda match: str(run_time.get(match.group(1), match.group(0))), result)
 
 
 # {name} is a placeholder; {{name}} is the literal text {name}.

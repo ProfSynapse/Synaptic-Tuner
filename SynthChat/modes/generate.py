@@ -246,6 +246,8 @@ def generate_mode(
         num_workers = 1
         args.workers = 1
     results = []
+    # Before any model call and before the output file exists.
+    generator.check_targets(targets, shared_seed_spec)
 
     with _reporting_interrupted_tries(tries_file), StreamingResultWriter(output_file, settings) as writer:
         result_writer = _PromptOptimizationResultWriter(writer.write, prompt_opt_metadata)

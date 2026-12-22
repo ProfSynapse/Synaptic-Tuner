@@ -22,7 +22,7 @@ from test_tool_loading_default_answers import play  # noqa: E402
 from shared.environments import EnvironmentValidator  # noqa: E402
 from shared.environments.external_executor import ExternalToolReply  # noqa: E402
 from shared.environments.proof import prove  # noqa: E402
-from shared.environments.tool_loading import ToolLoadingConfig, ToolLoadingConfigError  # noqa: E402
+from shared.environments.tool_loading import DEFAULT_MESSAGES, ToolLoadingConfig, ToolLoadingConfigError  # noqa: E402
 from SynthChat.generator import ScenarioLoader  # noqa: E402
 
 LIBRARY_ANSWERS = {
@@ -254,6 +254,13 @@ ANSWERS = "tool_list_answers"
              "tool_list_loaded_this_turn": 'Loaded "just now".'}},
             r"answers\.not_loaded is JSON, but stops being JSON",
         ),
+        # Meant as JSON, but never is.
+        ({ANSWERS: {"tool_error": '{"ok":false,"why":{message}}'}}, r"answers\.tool_error looks like JSON but never is"),
+        ({ANSWERS: {"tool_error": '{"ok":false,"why":{message_json}'}}, r"looks like JSON but never is"),
+        ({ANSWERS: {"loaded": "[{tool_names_csv}]"}}, r"answers\.loaded looks like JSON but never is"),
+        ({ANSWERS: {"invalid_arguments": '{"errors":{{problems}}}'}}, r"looks like JSON but never is"),
+        ({ANSWERS: {"tool_error": "{ message }"}}, r"has \{ message \}, which is not filled in"),
+        ({ANSWERS: {"tool_error": "{message-json}"}}, r"has \{message-json\}, which is not filled in"),
         # Texts the model would never see.
         ({"messages": {"unknown_tool": "x"}}, r"messages\.unknown_tool is never shown .*\{message\}.*answers\.unknown_tool"),
         ({"messages": {"wrong_arguments": "x"}}, r"messages\.wrong_arguments is never shown"),
@@ -271,6 +278,66 @@ def test_bad_or_unseen_texts_fail_when_the_config_loads(presentation, error):
     block = _library({"delivery": "tool_list", **presentation})["tool_loading"]
     with pytest.raises(ToolLoadingConfigError, match=error):
         ToolLoadingConfig.from_mapping(block)
+
+
+@pytest.mark.parametrize(
+    "presentation",
+    [
+        {ANSWERS: {"invalid_arguments": "{problems}"}, "problem_separator": "\n"},  # one object per line
+        {ANSWERS: {"tool_error": '"{message}"'}},
+        {ANSWERS: {"tool_error": "[{tool}] {message}"}},
+        {ANSWERS: {"tool_error": '{"ok":false}\nReason: {message}'}},
+        {ANSWERS: {"loaded": "[{tool_names_json}]", "already_loaded": "{tool_names_json}"}},
+        {ANSWERS: {"unknown_tool": "Use {{ or }} freely, and {3}"}},
+    ],
+)
+def test_ordinary_layouts_that_only_resemble_broken_json_load(presentation):
+    ToolLoadingConfig.from_mapping(_library({"delivery": "tool_list", **presentation})["tool_loading"])
+
+
+def test_a_misspelt_placeholder_in_a_message_warns_and_still_loads():
+    block = _library({"delivery": "tool_list", "messages": {"tool_list_not_loaded": "Load {gruop} first."}})["tool_loading"]
+    with pytest.warns(UserWarning, match=r"messages\.tool_list_not_loaded shows \{gruop\} to the model as it is written"):
+        config = ToolLoadingConfig.from_mapping(block)
+    assert "Load {gruop} first." in config.tool_list_answer("not_loaded", tool="t", group="prestamos")
+
+
+def test_every_default_message_uses_only_its_own_placeholders(recwarn):
+    ToolLoadingConfig.from_mapping(
+        _library({"delivery": "tool_result", "messages": {k: v for k, v in DEFAULT_MESSAGES.items() if not k.startswith("tool_list")}})["tool_loading"]
+    )
+    presentation = {"delivery": "tool_list", "messages": {k: v for k, v in DEFAULT_MESSAGES.items() if k.startswith("tool_list")}}
+    ToolLoadingConfig.from_mapping(_library(presentation)["tool_loading"])
+    assert not recwarn.list
+
+
+def test_placeholders_in_the_apps_own_config_text_are_filled():
+    block = _library({"delivery": "tool_list"})["tool_loading"]
+    block["loader"]["description"] = "Load a group.\n{groups}\nor {groups_csv}"
+    block["presentation"]["loader_description_template"] = "{intro}"
+    # {groups} belongs to this template; {groups_csv} never did.
+    description = ToolLoadingConfig.from_mapping(block).tool_list_loader().description
+    assert description == "Load a group.\n- prestamos: Prestar libros.\nor {groups_csv}"
+
+    block["presentation"] = {"delivery": "tool_result", "loaded_template": "{description}\n{tools}"}
+    block["loader"]["description"] = "Load one of: {groups_csv}"
+    block["groups"]["prestamos"]["description"] = "Loans, with {tool_names_csv}. Not {group}."
+    config = ToolLoadingConfig.from_mapping(block)
+    assert "Load one of: prestamos" in config.render_catalogue()
+    loaded = config.render_loaded("prestamos", config.presentation.loaded_template)
+    # Each value is filled by the ones after it, as it always was.
+    assert loaded.startswith("Loans, with prestar_libro, leer_ficha. Not {group}.")
+    assert "- prestamos: Loans, with {tool_names_csv}. Not {group}." in config.render_catalogue()
+
+
+def test_a_made_up_tool_name_is_never_filled_in():
+    presentation = {
+        "delivery": "tool_list",
+        ANSWERS: {"unknown_tool": "{message}"},
+        "messages": {"unknown_tool": "No {tool}. Use {callable_tools}."},
+    }
+    texts = _tool_texts(play(_library(presentation), [[("{callable_tools}", {})], "."], LibraryRules()))
+    assert texts == ["No {callable_tools}. Use abrir_cajon, buscar_libro."]
 
 
 def test_a_config_value_that_breaks_a_json_layout_fails_when_the_config_loads():
