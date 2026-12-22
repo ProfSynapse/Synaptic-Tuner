@@ -89,6 +89,9 @@ def fix_json_newlines(json_str: str) -> str:
 _TAG_PAIRS = (
     (r"<think(?:\s[^<>]*)?>", r"</think\s*>"),
     (r"<thinking(?:\s[^<>]*)?>", r"</thinking\s*>"),
+    (r"<thought(?:\s[^<>]*)?>", r"</thought\s*>"),
+    (r"<reasoning(?:\s[^<>]*)?>", r"</reasoning\s*>"),
+    (r"<seed:think>", r"</seed:think\s*>"),
     (r"\[THINK\]", r"\[/THINK\]"),
     (r"<\|channel>thought\b", r"<channel\|>"),
 )
@@ -111,6 +114,15 @@ _BEFORE_JSON = re.compile(r"\s*(?:\w+\s*\n\s*arguments:\s*)?(?=[\[{])")
 _CALL_BODY = re.compile(r"\s*(?:[\[{]|<function=|call:|\w+\s*\n\s*arguments:)", re.IGNORECASE)
 _NATIVE_BODY = re.compile(r"\s*<function=", re.IGNORECASE)
 _JSON = json.JSONDecoder(strict=False)
+# Quotation marks whose two halves differ. »…« is left out: it can't be told
+# from the gap between two «…» quotes.
+_QUOTE_PAIRS = frozenset(
+    [("“", "”"), ("„", "“"), ("„", "”"), ("‘", "’"), ("‚", "‘"),
+     ("«", "»"), ("‹", "›"), ("「", "」"), ("『", "』")]
+)
+_ANY_STRAIGHT_QUOTE = re.compile("`+|\"|'")
+_STRAIGHT_QUOTE = re.compile("(?:`+|\"|')\\Z")
+_STRAIGHT_QUOTE_AFTER = re.compile("`+|.", re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -122,6 +134,19 @@ class SplitReply:
     # The part of the answer that is certainly not thinking. Tool calls may be
     # read from here only.
     callable_text: str
+    # The end of ``thinking`` that has no closing tag.
+    unclosed: str = ""
+    # Whether the reply has any thinking tag, also around nothing.
+    has_tags: bool = False
+
+    @property
+    def calls_in_unclosed(self) -> bool:
+        """Whether a call was started in thinking that never closes."""
+        return any(
+            _CALL_BODY.match(self.unclosed, match.end())
+            for match in _TAG_OR_CALL.finditer(self.unclosed)
+            if match.lastgroup == "call"
+        )
 
 
 def split_thinking(text: str) -> SplitReply:
@@ -134,6 +159,10 @@ def split_thinking(text: str) -> SplitReply:
     - Any later closing tag without an opening one is a stray. The text before
       it stays in the answer, but calls are only read from the text after it.
     - Tags inside the JSON of a complete call in the answer are just data.
+    - A tag in quotes or backticks is only mentioned, so it splits nothing. It
+      still leaves open where thinking ends. So no call is read when thinking
+      quotes the tag that opened it, or before a quoted closing tag when no real
+      tag came first.
     """
     text = text or ""
     answer: List[str] = []
@@ -152,6 +181,14 @@ def split_thinking(text: str) -> SplitReply:
     while match := _TAG_OR_CALL.search(text, position):
         kind = match.lastgroup or ""
         position = match.end()
+        quoted = kind.startswith(("open", "close")) and _is_quoted(text, match, since=max(start, callable_start))
+        if quoted is None:
+            certain = False
+        if quoted and kind.startswith("open"):
+            certain = certain and kind[len("open"):] != inside
+            continue
+        if quoted and (inside is not None or seen_tag):
+            continue
         if kind == "call":
             end = json_end(text, position)
             if end is not None:
@@ -184,7 +221,7 @@ def split_thinking(text: str) -> SplitReply:
                 certain = certain and not seen_tag and before.count("<function=") == before.count("</function>")
             callable_parts = []
             callable_start = position
-            if not seen_tag:
+            if not seen_tag and not quoted:
                 thinking.append(text[start:match.start()])
                 seen_tag, start = True, position
             open_call = begun_call = False
@@ -202,7 +239,30 @@ def split_thinking(text: str) -> SplitReply:
         thinking=_join(thinking),
         answer=_join(answer),
         callable_text=_join(callable_parts) if certain else "",
+        unclosed="" if inside is None else text[start:],
+        has_tags=seen_tag,
     )
+
+
+def _is_quoted(text: str, tag: "re.Match[str]", *, since: int) -> Optional[bool]:
+    """Whether a tag stands in quotation marks. ``None``: the marks don't say.
+
+    ``since`` is the end of the last real tag.
+    """
+    before = text[max(text.rfind("\n", 0, tag.start()) + 1, since):tag.start()]
+    after = text[tag.end():]
+    if (before[-1:], after[:1]) in _QUOTE_PAIRS:
+        return True
+    mark = _STRAIGHT_QUOTE.search(before)
+    if mark is None or _STRAIGHT_QUOTE_AFTER.match(after + " ")[0] != mark[0]:
+        return False
+    # The mark must open a quote. In 'a'</think>'b' it seems to end one.
+    previous = before[:mark.start()][-1:]
+    if not previous or previous.isspace() or previous in "([{/*_|:=":
+        return True
+    # Some scripts put no space before a quote. There, only an odd one opens it.
+    odd = _ANY_STRAIGHT_QUOTE.findall(before).count(mark[0]) % 2 == 1
+    return True if odd and not previous.isascii() else None
 
 
 def reply_after_prompt(prompt: str, reply: str) -> str:
