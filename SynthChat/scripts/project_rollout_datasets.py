@@ -667,6 +667,16 @@ def _build_full_sft_row(
     if not _is_quality_positive(metadata):
         return None
 
+    environment = metadata.get("environment") or {}
+    episode_trace = environment.get("episode_trace") or {}
+    config = metadata.get("resolved_environment_config")
+    loop = config.get("loop") if isinstance(config, dict) else None
+    # A post-loop response retry can pass one-shot validation and replace the
+    # environment result, but it does not replay or update conversation_trace.
+    # Without episode validation, neither SFT mode may supervise that old loop.
+    if isinstance(loop, dict) and loop.get("enabled") and not episode_trace:
+        return None
+
     if not _passes_filters(row, "sft", filter_set, stats):
         return None
 
@@ -679,8 +689,6 @@ def _build_full_sft_row(
     if not has_assistant or not has_user:
         return None
 
-    environment = metadata.get("environment") or {}
-    episode_trace = environment.get("episode_trace") or {}
     row_metadata = {
         "source_artifact": path.name,
         "seed_id": ((metadata.get("environment_seed") or {}).get("seed_id")),
@@ -1106,8 +1114,9 @@ def main() -> int:
         default=None,
         help=(
             "Optional output JSONL path for full multi-turn SFT records. When "
-            "provided, each quality-positive rollout is projected into a single "
-            "multi-turn conversation (system/user/assistant/tool turns). Omit to "
+            "provided, each quality-positive rollout with episode validation for "
+            "loop-enabled scenarios is projected into a single multi-turn "
+            "conversation (system/user/assistant/tool turns). Omit to "
             "skip SFT projection (keeps the existing canonical/KTO/GRPO invocation)."
         ),
     )

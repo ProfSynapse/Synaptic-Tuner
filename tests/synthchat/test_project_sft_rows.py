@@ -12,7 +12,10 @@ Covers:
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
+
+import pytest
 
 from SynthChat.scripts import project_rollout_datasets as proj
 from shared.validation import FilterStats, RolloutFilterSet
@@ -195,3 +198,49 @@ class TestSftFiltering:
         rec = _multi_turn_record(total_turns=1)
         row = proj._build_sft_row(Path("a.jsonl"), 0, rec, None, None)
         assert row is not None
+
+
+class TestLoopValidationEvidence:
+    @pytest.mark.parametrize("projection", ["full", "per_turn"])
+    def test_repaired_loop_does_not_project_the_original_failed_trace(self, projection, tmp_path, monkeypatch):
+        # The response retry validates just its replacement answer; the old loop
+        # trace remains, while the one-shot validation no longer has episode_trace.
+        rec = _multi_turn_record()
+        rec["conversation_trace"] = [
+            {"role": "user", "kind": "prompt_message", "content": "please act"},
+            {
+                "role": "assistant",
+                "kind": "assistant_response",
+                "content": "Already done.",
+                "raw": {"role": "assistant", "content": "Already done."},
+                "turn_index": 0,
+            },
+        ]
+        rec["conversations"] = [
+            {"role": "user", "content": "please act"},
+            {"role": "assistant", "content": None, "tool_calls": [_tool_call()]},
+        ]
+        rec["metadata"]["resolved_environment_config"] = {"loop": {"enabled": True}}
+        del rec["metadata"]["environment"]["episode_trace"]
+
+        source = tmp_path / "rollout.jsonl"
+        source.write_text(json.dumps(rec) + "\n", encoding="utf-8")
+        sft = tmp_path / "sft.jsonl"
+        monkeypatch.setattr(sys, "argv", [
+            "project_rollout_datasets.py", "--input", str(source),
+            "--canonical-output", str(tmp_path / "canonical.jsonl"),
+            "--kto-output", str(tmp_path / "kto.jsonl"),
+            "--grpo-output", str(tmp_path / "grpo.jsonl"),
+            "--sft-output", str(sft), "--sft-projection", projection,
+        ])
+        assert proj.main() == 0
+        assert sft.read_text(encoding="utf-8") == ""
+
+    def test_validated_loop_still_projects_both_sft_modes(self):
+        rec = _multi_turn_record()
+        rec["metadata"]["resolved_environment_config"] = {"loop": {"enabled": True}}
+        for index, turn in enumerate(rec["conversation_trace"]):
+            if turn["kind"] == "assistant_response":
+                turn["turn_index"] = index
+        assert proj._build_sft_row(Path("a.jsonl"), 0, rec) is not None
+        assert proj._build_sft_turn_rows(Path("a.jsonl"), 0, rec)
