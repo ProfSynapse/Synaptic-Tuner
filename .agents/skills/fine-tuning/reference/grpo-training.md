@@ -621,9 +621,26 @@ The rollout runs calls the model writes as JSON in `<tool_call>` tags, as a
 Mistral `[TOOL_CALLS]` JSON list, or in Qwen3.5's native
 `<function=NAME><parameter=ARGUMENT>` format. The native format carries no
 types and escapes nothing, so its values are read with the schemas in
-`tool_loading.tools`. If a reply's native calls can't be read without guessing,
-none of them runs. The model then gets an `unreadable_tool_call` error that
-says why.
+`tool_loading.tools`. If a reply's native calls are unclear, none of them runs.
+The model then gets an `unreadable_tool_call` error that says why, and
+`rewards.unreadable_tool_call_penalty` is subtracted once per such turn. Unclear
+means, for example, broken tags, a value that doesn't fit its type, text after a
+call, or a reply that was stopped before its end.
+
+Two kinds of text imitate the native format perfectly, and nothing can tell them
+from real calls. Both need text that contains the format's own tags, for example
+a note about this very format:
+
+- text that ends its own call and starts another one: both calls run;
+- text that ends its own value and starts another argument the tool knows: the
+  call runs with shortened text and an invented argument.
+
+If tools take free text that may contain such tags, train with JSON calls.
+
+Other native formats aren't read yet, for example those of Llama, Gemma 4,
+LFM2.5, gpt-oss and newer Mistral models; issue #325 lists them. The evaluator
+can't read native Qwen3.5 calls from plain text either. It needs a server that
+returns structured `tool_calls`.
 
 Mid-conversation episodes (scenario `environment.history`) need no extra
 config: the prompt carries the earlier turns, and the rollout replays their

@@ -51,7 +51,7 @@ class EpisodeRolloutResult:
     # result / user feedback) that the model conditioned on but did not emit.
     # Empty when the legacy flattened representation is used.
     env_mask: List[int] = field(default_factory=list)
-    # The model's turns as the rollout read them: ``{"text", "tool_calls"}`` each.
+    # The model's turns as the rollout read them: ``{"text", "tool_calls", "unreadable"}`` each.
     parsed_turns: List[Dict[str, Any]] = field(default_factory=list)
     # Number of turn transitions whose recorded prompt did not extend the
     # previous turn's prompt + sampled completion (see _assemble_faithful_sequence).
@@ -509,7 +509,10 @@ def _run_single_episode(
             turn_segments.append((prompt_ids, completion_ids, logprobs))
             completion_text_parts.append(completion_text)
 
-            parsed = parse_response(completion_text, tool_schemas=session.argument_schemas)
+            # Without a stop token the model was not done, for example at the
+            # token limit.
+            cut_off = bool(completion_ids and stop_token_ids) and completion_ids[-1] not in stop_token_ids
+            parsed = parse_response(completion_text, tool_schemas=session.argument_schemas, cut_off=cut_off)
             has_tool_calls = parsed.tries_tool_calls
             # The reply itself: thinking alone is not an answer.
             text_content = parsed.text_content.strip()
@@ -517,6 +520,7 @@ def _run_single_episode(
                 {
                     "text": text_content,
                     "tool_calls": [{"name": call.name, "arguments": call.arguments} for call in parsed.tool_calls],
+                    "unreadable": bool(parsed.unreadable_calls),
                 }
             )
 
@@ -537,7 +541,7 @@ def _run_single_episode(
                 stop_reason = "environment_passed_final_text"
                 break
 
-            step = session.execute_response(completion_text)
+            step = session.execute_response(completion_text, cut_off=cut_off)
             if step.hard_error:
                 stop_reason = "environment_execution_failed"
                 break

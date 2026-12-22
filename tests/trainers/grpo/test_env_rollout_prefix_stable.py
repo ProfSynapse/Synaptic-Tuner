@@ -138,7 +138,7 @@ class _ScriptedSession:
         self.steps: List[Any] = []
         self.executed_tools: List[Any] = []
 
-    def execute_response(self, _text):
+    def execute_response(self, _text, cut_off=False):
         self.steps.append(object())
         return types.SimpleNamespace(hard_error=False, recoverable_error=False, executed_tools=[], issues=[])
 
@@ -149,10 +149,10 @@ class _ScriptedSession:
         pass
 
 
-def _fake_parse_response(text, tool_schemas=None):
+def _fake_parse_response(text, tool_schemas=None, cut_off=False):
     """Tool call iff the visible content (after any think block) starts with CALL."""
     visible = text.split("</think>")[-1].strip()
-    return types.SimpleNamespace(tries_tool_calls=visible.startswith("CALL"), text_content=visible, tool_calls=[])
+    return types.SimpleNamespace(tries_tool_calls=visible.startswith("CALL"), text_content=visible, tool_calls=[], unreadable_calls=[])
 
 
 class _RecordingVLLM:

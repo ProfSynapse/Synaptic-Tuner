@@ -2,6 +2,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "Trainers" / "grpo" / "src"))
@@ -84,3 +85,24 @@ def test_the_reward_uses_the_turns_as_the_rollout_read_them():
     ]
     scores = reward([CALL] * 3, parsed_turns=turns, env_passed=[True] * 3, expected_tool_names=[["beds_list"]] * 3)
     assert scores == [pytest.approx(0.5), pytest.approx(0.75), pytest.approx(1.1)]
+
+
+def test_unreadable_calls_are_never_cheaper_than_wrong_arguments_with_the_shipped_rewards():
+    config = yaml.safe_load((ROOT / "Trainers/grpo/configs/env_config.yaml").read_text(encoding="utf-8"))["rewards"]
+    reward = build_env_reward_function(config)
+
+    def score(turns, statuses, passed):
+        return reward(
+            [""], parsed_turns=[turns], env_passed=[passed], final_text_satisfied=[passed], total_turns=[len(turns)],
+            executed_tool_statuses=[statuses], environment_issue_levels=[["error"] * statuses.count("error")],
+        )[0]
+
+    good = {"text": "", "tool_calls": [{"name": "beds_list", "arguments": {}}], "unreadable": False}
+    broken = {"text": "", "tool_calls": [], "unreadable": True}
+    for passed in (True, False):
+        wrong_arguments = score([good, good], ["error", "ok"], passed)
+        unreadable = reward(
+            [""], parsed_turns=[[broken, good]], env_passed=[passed], final_text_satisfied=[passed], total_turns=[2],
+            executed_tool_statuses=[["ok"]], environment_issue_levels=[["error"]],
+        )[0]
+        assert unreadable < wrong_arguments

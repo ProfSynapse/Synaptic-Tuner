@@ -373,7 +373,7 @@ class _StubSession:
         self.steps = []
         self.executed_tools = []
 
-    def execute_response(self, _text):
+    def execute_response(self, _text, cut_off=False):
         self.steps.append(object())
         return types.SimpleNamespace(
             hard_error=False, recoverable_error=False, executed_tools=[], issues=[]

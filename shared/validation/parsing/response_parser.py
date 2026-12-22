@@ -191,6 +191,7 @@ def parse_response(
     *,
     wrapper_specs=None,
     tool_schemas: Optional[Mapping[str, Mapping[str, Any]]] = None,
+    cut_off: bool = False,
 ) -> ParsedResponse:
     """Parse a model response into normalized components.
 
@@ -205,6 +206,9 @@ def parse_response(
         response: The raw model response (string or dict)
         tool_schemas: Tool name to the JSON Schema of its arguments. Calls in
             Qwen3.5's native format can't be read without it.
+        cut_off: The model was stopped before it ended its reply. In the native
+            format, which escapes nothing, even a complete-looking call may
+            then be only the start of a longer one.
 
     Returns:
         ParsedResponse with all extracted components
@@ -223,7 +227,7 @@ def parse_response(
     if isinstance(response, dict):
         _parse_openai_format(response, result)
     elif isinstance(response, str):
-        _parse_string_format(response, result, tool_schemas or {})
+        _parse_string_format(response, result, tool_schemas or {}, cut_off)
 
     # Determine response type based on content
     result.response_type = _classify_response_type(result)
@@ -263,29 +267,29 @@ def _parse_openai_format(response: Dict[str, Any], result: ParsedResponse) -> No
 
 
 def _parse_string_format(
-    response: str, result: ParsedResponse, tool_schemas: Mapping[str, Mapping[str, Any]]
+    response: str, result: ParsedResponse, tool_schemas: Mapping[str, Mapping[str, Any]], cut_off: bool
 ) -> None:
     """Parse string format response (Qwen, ChatML, or Mistral)."""
     # A call inside thinking is only a draft: read calls from the answer alone.
     split = split_thinking(response)
     result.thinking = split.thinking.strip()
-    _parse_answer(split.answer, result, tool_schemas)
+    _parse_answer(split.answer, result, tool_schemas, cut_off)
     if split.callable_text != split.answer:
         # Some of the answer may be thinking. Its text counts, its calls don't.
         text_content, tried = result.text_content, result.tries_tool_calls
         result.tool_calls, result.unreadable_calls = [], []
-        _parse_answer(split.callable_text, result, tool_schemas)
+        _parse_answer(split.callable_text, result, tool_schemas, cut_off)
         result.text_content = text_content
         if tried and not split.callable_text:
             result.unreadable_calls = ["it is unclear whether the call belongs to the thinking"]
 
 
 def _parse_answer(
-    target_response: str, result: ParsedResponse, tool_schemas: Mapping[str, Mapping[str, Any]]
+    target_response: str, result: ParsedResponse, tool_schemas: Mapping[str, Mapping[str, Any]], cut_off: bool
 ) -> None:
     """Read tool calls and text from the part of a reply that is not thinking."""
     if has_native_tool_call(target_response):
-        _parse_native_format(target_response, result, tool_schemas)
+        _parse_native_format(target_response, result, tool_schemas, cut_off)
     elif "<tool_call>" in target_response:
         _parse_qwen_format(target_response, result)
     elif "[TOOL_CALLS]" in target_response:
@@ -299,13 +303,13 @@ def _parse_answer(
 
 
 def _parse_native_format(
-    response: str, result: ParsedResponse, tool_schemas: Mapping[str, Mapping[str, Any]]
+    response: str, result: ParsedResponse, tool_schemas: Mapping[str, Mapping[str, Any]], cut_off: bool
 ) -> None:
     """Parse Qwen3.5 format: <tool_call><function=NAME><parameter=ARGUMENT>VALUE</parameter>…"""
     result.format_detected = ToolCallFormat.QWEN_NATIVE
     result.text_content = re.split("<tool_call>|<function=", response, maxsplit=1)[0].strip()
     try:
-        calls = parse_native_tool_calls(response, tool_schemas)
+        calls = parse_native_tool_calls(response, tool_schemas, cut_off=cut_off)
     except UnreadableToolCall as problem:
         result.unreadable_calls = [str(problem)]
         return

@@ -129,6 +129,7 @@ ENV_GRPO_CONFIG_SCHEMA = {
         "final_text_satisfied_reward": None,
         "max_progress_reward": None,
         "tool_text_mix_penalty": None,
+        "unreadable_tool_call_penalty": None,
         "placeholder_path_penalty": None,
         "invalid_wrapper_arg_penalty": None,
         "tool_status_rewards": None,

@@ -350,7 +350,6 @@ def is_qwen_tool_call(content: str) -> bool:
 _NATIVE_TAG = re.compile(r"<\s*/?\s*(?:tool_call|function|parameter)\s*(?:=[^<>]*)?>", re.IGNORECASE)
 _NATIVE_START = re.compile(r"\s*<function=")
 _NATIVE_WITHOUT_WRAPPER = re.compile(r"^[ \t]*<function=[^<>\n]+>", re.MULTILINE)
-_CUT_OFF_TAG = re.compile(r"</?[a-z_]*\s*\Z", re.IGNORECASE)
 _JSON_NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?P<fraction>\.[0-9]+)?(?P<exponent>[eE][+-]?[0-9]+)?")
 _JSON_TYPES = frozenset({"string", "integer", "number", "boolean", "null", "object", "array"})
 _PLAIN_WORDS = {"true": "boolean", "false": "boolean", "null": "null", "none": "null"}
@@ -375,17 +374,21 @@ def has_native_tool_call(content: str) -> bool:
 
 
 def parse_native_tool_calls(
-    content: str, tool_schemas: Mapping[str, Mapping[str, Any]]
+    content: str, tool_schemas: Mapping[str, Mapping[str, Any]], *, cut_off: bool = False
 ) -> List[Tuple[str, Dict[str, Any], str]]:
     """Read every native call as ``(name, arguments, raw)``, typed by the tools' schemas.
 
     ``tool_schemas`` maps each tool name to the JSON Schema of its arguments.
     It is all or nothing: one unclear call may have swallowed or produced the
-    next one, so then none is returned.
+    next one, so then none is returned. Text after a call is refused too. The
+    model is told to write none, so it may be the rest of a value that held the
+    closing tags. ``cut_off`` says that the model was stopped before it was done.
 
     Raises:
         UnreadableToolCall: If any call, or any tag around the calls, is unclear.
     """
+    if cut_off:
+        raise UnreadableToolCall("the reply was cut off, so its last value may be too")
     calls: List[Tuple[str, Dict[str, Any], str]] = []
     tags = [(match.group(0), match.start(), match.end()) for match in _NATIVE_TAG.finditer(content)]
     index = 0
@@ -428,9 +431,9 @@ def parse_native_tool_calls(
             )
         _, position = expect("</function>", where, position)
         _, position = expect("</tool_call>", where, position)
+        if content[position:tags[index][1] if index < len(tags) else None].strip():
+            raise UnreadableToolCall(f"text follows {where}")
         calls.append((name, arguments, content[begin:position]))
-    if _CUT_OFF_TAG.search(content):
-        raise UnreadableToolCall("the reply is cut off in the middle of a tag")
     return calls
 
 

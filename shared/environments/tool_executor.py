@@ -66,6 +66,7 @@ def execute_response_tool_calls(
     safe_errors=False,
     call_gate: Optional[Callable[[str, Dict[str, Any]], Optional[CallGateDecision]]] = None,
     argument_schemas: Optional[Mapping[str, Mapping[str, Any]]] = None,
+    cut_off: bool = False,
 ) -> Tuple[List[ExecutedToolCall], List[EnvironmentIssue]]:
     """Parse a model response and execute supported tool calls.
 
@@ -76,11 +77,12 @@ def execute_response_tool_calls(
 
     ``argument_schemas`` (tool name to JSON Schema) types calls written in a
     format without types of its own. If the calls can't be read without
-    guessing, none of them runs.
+    guessing, none of them runs. ``cut_off`` says that the model was stopped
+    before it ended the reply.
     """
     wrapper_specs = None if wrapper_specs is None else tuple(deepcopy(tuple(wrapper_specs)))
     catalog = None if catalog is None else deepcopy(dict(catalog))
-    parsed = parse_response(response, wrapper_specs=wrapper_specs, tool_schemas=argument_schemas)
+    parsed = parse_response(response, wrapper_specs=wrapper_specs, tool_schemas=argument_schemas, cut_off=cut_off)
     if parsed.unreadable_calls:
         return [], [
             EnvironmentIssue(
