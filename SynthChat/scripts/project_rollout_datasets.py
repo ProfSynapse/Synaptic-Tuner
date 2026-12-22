@@ -18,6 +18,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+from SynthChat.try_rows import failed_tries, had_feedback, is_unjudged, left_out_reasons, try_info, try_link
 from shared.environments.history import (
     HISTORY_TRACE_KINDS,
     TRACE_HISTORY_ASSISTANT,
@@ -551,6 +552,10 @@ def _build_dpo_rows(
     skipped. Only quality-positive rollouts are projected.
     """
     metadata = row.get("metadata") or {}
+    if had_feedback(metadata):
+        # A proposal that was replaced is in no transcript, so no judge has
+        # looked whether it mentions the feedback. Neither side is used.
+        return []
     review = ((metadata.get("environment") or {}).get("harness_review")) or {}
     turns = review.get("turns") if isinstance(review, dict) else None
     if not turns or not _is_quality_positive(metadata):
@@ -892,7 +897,8 @@ def _build_kto_row(
 ) -> Optional[Dict[str, Any]]:
     metadata = row.get("metadata") or {}
     label = _kto_label(metadata)
-    if label is None:
+    if label is None or is_unjudged(metadata):
+        # Nobody could say whether an unjudged answer was good or bad.
         return None
     if _has_history(row):
         # The first user/assistant messages would be the scripted history's.
@@ -1163,6 +1169,14 @@ def main() -> int:
         help="Reject per_turn targets whose reasoning matches this case-insensitive regex. Repeatable.",
     )
     parser.add_argument(
+        "--include-failed-tries",
+        action="store_true",
+        help=(
+            "Let tries the final judge failed into the KTO export, under the same rules as any other "
+            "rollout. By default a failed try is in no training export."
+        ),
+    )
+    parser.add_argument(
         "--dpo-output",
         default=None,
         help=(
@@ -1214,9 +1228,30 @@ def main() -> int:
         leak_patterns=list(args.sft_reasoning_leak_pattern),
     )
     reasoning_stats: Dict[str, Any] = {}
+    failed_tries_left_out = 0
+    left_out: List[Dict[str, Any]] = []
 
     for path, line_index, row in _iter_records(input_paths):
         canonical_rows.append(_build_canonical_row(path, row))
+        for earlier in failed_tries(row):
+            if not args.include_failed_tries:
+                failed_tries_left_out += 1
+                continue
+            kto_row = _build_kto_row(path, line_index, earlier, filter_set, filter_stats, history_stats)
+            if kto_row is not None:
+                kto_row["source_example_id"] += f":try{earlier['metadata']['tries']['number']}"
+                kto_row["metadata"]["try"] = try_link(earlier["metadata"])
+                kto_rows.append(kto_row)
+        tries = try_info(row["metadata"])
+        reasons = left_out_reasons(row["metadata"])
+        if reasons:
+            if tries.get("verdict") != "failed":
+                left_out.append({"source_example_id": f"{path.name}:{line_index}", "reasons": reasons})
+                continue
+            if not args.include_failed_tries:
+                failed_tries_left_out += 1
+                continue
+        starts = [(rows, len(rows)) for rows in (kto_rows, sft_rows, dpo_rows, grpo_rows)]
         kto_row = _build_kto_row(path, line_index, row, filter_set, filter_stats, history_stats)
         if kto_row is not None:
             kto_rows.append(kto_row)
@@ -1251,6 +1286,10 @@ def main() -> int:
             grpo_row = _build_grpo_row(path, line_index, row, filter_set, filter_stats, history_stats)
             if grpo_row is not None:
                 grpo_rows.append(grpo_row)
+        if tries is not None:
+            for rows, start in starts:
+                for new_row in rows[start:]:
+                    new_row["metadata"]["try"] = try_link(row["metadata"])
 
     canonical_count = _write_jsonl(Path(args.canonical_output), canonical_rows)
     kto_count = _write_jsonl(Path(args.kto_output), kto_rows)
@@ -1269,6 +1308,11 @@ def main() -> int:
         "kto_history_episodes_dropped": history_stats["kto_dropped_episodes"],
         "grpo_history_episodes_dropped": history_stats["grpo_dropped_episodes"],
     }
+    if failed_tries_left_out:
+        summary["failed_tries_left_out"] = failed_tries_left_out
+    if left_out:
+        # Right answers that mention their feedback, and answers without a verdict.
+        summary["left_out_of_training"] = left_out
     if args.sft_output:
         sft_count = _write_jsonl(Path(args.sft_output), sft_rows)
         summary["sft_output"] = str(Path(args.sft_output))
