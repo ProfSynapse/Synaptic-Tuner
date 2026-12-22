@@ -39,7 +39,9 @@ Reply on stdout, one JSON object::
 
 ``output`` (status ok) and ``error`` (status error) are strings shown to the
 model. ``classification`` is optional; ``wrong_arguments`` counts the call as a
-wrong-arguments event.
+wrong-arguments event. In ``tool_list`` delivery the built-in answer to such a
+call leaves ``error`` out; an application shows it with its own
+``invalid_arguments`` template (``{message}``).
 """
 
 from __future__ import annotations

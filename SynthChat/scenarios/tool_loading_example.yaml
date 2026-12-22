@@ -179,6 +179,52 @@ scenarios:
         Continue the task. Call only tools in this request's tool list; load a
         tool group first when the task needs one of its tools.
 
+  # Same task with delivery: tool_list and the application's own answers: plain
+  # text instead of the built-in JSON. Each answer is the whole tool message.
+  # Scoring does not read these texts, so any layout and language works.
+  tool_loading_garden_watering_own_answers:
+    type: tool
+    environment_mode: provided
+    tool_call_format: openai_native
+    assistant_generation:
+      schema: use_tools_response
+    environment:
+      loop: *garden_loop
+      tool_loading:
+        <<: *garden_tool_loading
+        expected_groups: [watering]
+        presentation:
+          delivery: tool_list
+          tool_list_answers:
+            loaded: "The {group} tools are ready: {tool_names_csv}. Use them in your next step."
+            already_loaded: "The {group} tools were ready before: {tool_names_csv}."
+            not_loaded: "{instruction}"
+            unknown_tool: "There is no tool called {tool}."
+            invalid_arguments: "Not done. Check these:\n{problems}\n{message}"
+            tool_error: "Not done: {message}"
+          problem_template: "- {path}: {code}"
+          problem_separator: "\n"
+          problem_codes: {required: missing, pattern: wrong format}
+          problem_limit: 5
+      assertions:
+        - {type: group_loaded, group: watering}
+        - type: tool_called
+          tool: watering_set_schedule
+          arguments: {bed: bed-2, time: "07:00", minutes: 10}
+    prompts:
+      assistant_system: |
+        You help a home gardener look after their garden. Use tools when you
+        need information or need to change something, and answer in plain
+        text otherwise.
+      user: |
+        OUTPUT ONLY the user request text.
+
+        Write a short, natural request from a gardener asking for bed-2 to be
+        watered every morning at 07:00 for 10 minutes.
+      assistant: |
+        Continue the task. Call only tools in this request's tool list; load a
+        tool group first when the task needs one of its tools.
+
   # Same task, teacher answering natively (assistant_generation.mode: native).
   # Each request is exactly what the trained model will be sent: the messages
   # and the tool list in force, tool_choice auto, nothing else (no response
