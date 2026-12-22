@@ -42,11 +42,12 @@ class BaseLLMClient(ABC):
     """
 
     @staticmethod
-    def _parse_structured(text: str, *, enforce_schema: bool = False) -> Any:
-        """Parse a structured reply. With ``enforce_schema`` a repeated key is an error.
+    def _parse_structured(text: str) -> Any:
+        """Parse a structured reply. A repeated key is an error, at any depth.
 
         JSON parsing keeps the last of two equal keys, so a reply that says two
-        things about one field would silently lose the first.
+        things about one field would silently lose the first. That could change
+        a verdict, or the arguments of a tool call that is run.
         """
         from .exceptions import LLMResponseError
 
@@ -58,7 +59,7 @@ class BaseLLMClient(ABC):
                 found[key] = value
             return found
 
-        return json.loads(text, object_pairs_hook=unique if enforce_schema else None)
+        return json.loads(text, object_pairs_hook=unique)
 
     @staticmethod
     def _http_error(message: str, response: Any) -> Exception:

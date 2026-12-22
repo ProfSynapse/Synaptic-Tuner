@@ -419,10 +419,6 @@ def test_an_item_sent_twice_gives_no_verdict_and_keeps_the_text(client):
     assert verdict.passed is None and "'grounded' twice" in verdict.error
     assert verdict.failed_attempts[0]["raw_reply"] == twice
     assert _first_read(client, {"content": good}).passed is True
-    # Every other caller reads such a reply as before.
-    assert client.structured_output([{"role": "user", "content": "u"}], {}).value == _reply()
-    client._make_request = lambda _payload: {"choices": [{"message": {"content": twice}}], "message": {"content": twice}}
-    assert client.structured_output([{"role": "user", "content": "u"}], {}).value == _reply()
 
 
 @pytest.mark.parametrize("client", _clients(), ids=lambda client: client.provider_name)

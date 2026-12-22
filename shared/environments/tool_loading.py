@@ -779,10 +779,16 @@ class ToolLoadingSession:
 
     # -- the gate -------------------------------------------------------------
 
-    def gate(self, name: str, arguments: Mapping[str, Any]) -> CallGateDecision:
-        """Decide one concrete tool call. Always returns a decision when enabled."""
+    def gate(self, name: str, arguments: Mapping[str, Any], unreadable: Optional[str] = None) -> CallGateDecision:
+        """Decide one concrete tool call. Always returns a decision when enabled.
+
+        ``unreadable`` says why the call's arguments could not be read. Such a
+        call never runs and counts as one with wrong arguments.
+        """
         args = dict(arguments) if isinstance(arguments, Mapping) else {}
         if name == self.config.loader.name:
+            if unreadable:
+                return self._unreadable(name, unreadable, group=None)
             return self._handle_loader(name, args)
 
         spec = self.config.tools.get(name)
@@ -809,6 +815,8 @@ class ToolLoadingSession:
             )
         group = loaded_groups[0] if loaded_groups else None
 
+        if unreadable:
+            return self._unreadable(name, unreadable, group=group)
         problems = _schema_problems(spec.parameters, args)
         if problems:
             message = self.config.message("wrong_arguments", {"tool": name, "problems": problems})
@@ -879,6 +887,14 @@ class ToolLoadingSession:
             else:
                 record.model_content = self._answer(ANSWER_TOOL_ERROR, tool=name, message=reply.error)
         return CallGateDecision(record=record, issues=[issue], authorized=True, group=group)
+
+    def _unreadable(self, name: str, why: str, *, group: Optional[str]) -> CallGateDecision:
+        message = self.config.message("wrong_arguments", {"tool": name, "problems": why})
+        return self._blocked(
+            name, {}, EVENT_WRONG_ARGUMENTS, message, group=group, status="error",
+            # The arguments as a whole are not the object the schema asks for.
+            problem_list=[{"path": "", "code": "type"}],
+        )
 
     def _handle_loader(self, name: str, args: Dict[str, Any]) -> CallGateDecision:
         loader = self.config.loader
