@@ -12,7 +12,7 @@ from typing import Any, Dict, Optional
 
 from .judge_rubrics import RubricSource, build_rubric_judge
 from .stage_gates import run_stage_gates
-from .template_utils import _make_json_safe
+from .template_utils import _make_json_safe, environment_for_prompt
 from .workspace.fixture_helpers import _merged_fixture_from_config
 from shared.stage_judges import ConfigurableStageJudge
 
@@ -200,6 +200,8 @@ def build_stage_judge_template_vars(
 ) -> Dict[str, str]:
     """Build the template variable dict for a stage judge prompt."""
     safe_payload = _make_json_safe(payload or {})
+    if safe_payload.get("environment_result"):
+        safe_payload["environment_result"] = environment_for_prompt(safe_payload["environment_result"])
     safe_scenario = _make_json_safe(scenario or {})
     safe_task_context = _make_json_safe(task_context or {})
     return {
