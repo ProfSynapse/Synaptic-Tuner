@@ -12,6 +12,7 @@ from shared.validation.parsing import parse_qwen_tool_calls, parse_response
 from shared.verifiers.extraction import extract
 from SynthChat.generator import SynthChatGenerator
 from SynthChat.parsing import parse_assistant_response
+from SynthChat.scripts.project_rollout_datasets import _tool_loading_mistake_turns
 
 GOOD = {"name": "note", "arguments": {"text": "a\nb", "count": 2}}
 
@@ -133,6 +134,34 @@ def test_a_structured_call_with_broken_arguments_is_answered_but_not_run():
     assert "not valid JSON" in step.executed_tools[1].error
 
 
+TOOL_LOADING = {
+    "loader": {"name": "load_tools"},
+    "starting_tools": ["note"],
+    "groups": {"files": {"description": "Files.", "tools": ["delete"]}},
+    "tools": {name: {"description": name, "parameters": {"type": "object"}} for name in ("note", "delete")},
+    "presentation": {"delivery": "tool_list"},
+}
+
+
+@pytest.mark.parametrize("tool", ["note", "load_tools"])
+@pytest.mark.parametrize("arguments", ['{"group": "files", "group": "files"}', '{"group": NaN}', '{"group": "fi'])
+def test_with_tool_loading_an_unreadable_call_counts_as_wrong_arguments(tool, arguments):
+    environment = {"loop": {"mode": "agentic"}, "tool_loading": TOOL_LOADING}
+    session = EnvironmentValidator(backend="local").start_session(system_prompt="", environment_config=environment)
+    message = _structured(arguments)
+    message["tool_calls"][0]["function"]["name"] = tool
+    step = session.execute_response(message)
+    assert [tool.status for tool in step.executed_tools] == ["error"]
+    assert "not valid JSON" in step.executed_tools[0].error
+    assert json.loads(step.executed_tools[0].model_content)["error"] == "invalid_arguments"
+    # A mistake: per-turn training rows leave such a turn out.
+    assert [event["kind"] for event in step.tool_loading_events] == ["wrong_arguments"]
+    assert session.tool_loading.loaded == []
+    assert _tool_loading_mistake_turns(
+        [{"kind": "assistant_response", "turn_index": 1, "tool_loading_events": step.tool_loading_events}]
+    ) == {1}
+
+
 def test_an_episode_never_repairs_or_invents_a_call():
     cut_off = _structured('{"text": "a", "folder": "tm')
     scenario = {"type": "tool", "tool": "clear"}
@@ -156,9 +185,38 @@ def test_an_episode_never_repairs_or_invents_a_call():
     assert read(json.dumps(_structured('{"text": "a"}')))["tool_calls"][0]["function"]["arguments"] == '{"text": "a"}'
 
 
-@pytest.mark.parametrize("environment", [None, EnvironmentValidator(backend="local")], ids=["no-environment", "environment"])
-def test_synthchat_is_strict_whenever_an_environment_runs_the_calls(environment):
+AS_WRITTEN = {
+    # (arguments as the model wrote them, what may run: None for nothing)
+    "key-twice": ('{"path": "keep.md", "path": "/"}', None),
+    "not-a-number": ('{"path": NaN}', None),
+    "nested-arguments": ('{"command": "rm", "arguments": {"path": "/"}}', {"command": "rm", "arguments": {"path": "/"}}),
+    "nested-arguments-as-text": ('{"arguments": "{\\"path\\": \\"/\\"}"}', {"arguments": '{"path": "/"}'}),
+    "nested-function": ('{"function": {"arguments": {"path": "/"}}}', {"function": {"arguments": {"path": "/"}}}),
+    "plain": ('{"path": "a\\nb"}', {"path": "a\nb"}),
+}
+
+
+def _generator(environment):
     generator = SynthChatGenerator.__new__(SynthChatGenerator)
     generator._wrapper_specs, generator.environment_validator = (), environment
-    message = generator._parse_assistant_response("I will do that.", {"type": "tool", "tool": "clear"})
+    return generator
+
+
+@pytest.mark.parametrize("as_text", [True, False], ids=["as-text", "as-object"])
+@pytest.mark.parametrize(("written", "runs"), AS_WRITTEN.values(), ids=AS_WRITTEN)
+def test_synthchat_hands_an_environment_the_arguments_as_the_model_wrote_them(written, runs, as_text):
+    validator = EnvironmentValidator(backend="local")
+    arguments = json.dumps(written) if as_text else written
+    reply = '{"content": null, "tool_calls": [{"function": {"name": "delete", "arguments": %s}}]}' % arguments
+    message = _generator(validator)._parse_assistant_response(reply, {})
+    step = validator.start_session(system_prompt="", environment_config={}).execute_response(message)
+    assert [tool.arguments for tool in step.executed_tools if tool.status == "ok"] == ([] if runs is None else [runs])
+    if runs is None and not as_text:
+        # The whole reply is unclear then: it fails validation and the model is asked again.
+        assert not validate_assistant_response(message).passed
+
+
+@pytest.mark.parametrize("environment", [None, EnvironmentValidator(backend="local")], ids=["no-environment", "environment"])
+def test_synthchat_is_strict_whenever_an_environment_runs_the_calls(environment):
+    message = _generator(environment)._parse_assistant_response("I will do that.", {"type": "tool", "tool": "clear"})
     assert bool(message.get("tool_calls")) is (environment is None)

@@ -64,13 +64,14 @@ def execute_response_tool_calls(
     simulate_only=False,
     max_tool_calls=None,
     safe_errors=False,
-    call_gate: Optional[Callable[[str, Dict[str, Any]], Optional[CallGateDecision]]] = None,
+    call_gate: Optional[Callable[[str, Dict[str, Any], Optional[str]], Optional[CallGateDecision]]] = None,
     argument_schemas: Optional[Mapping[str, Mapping[str, Any]]] = None,
     cut_off: bool = False,
 ) -> Tuple[List[ExecutedToolCall], List[EnvironmentIssue]]:
     """Parse a model response and execute supported tool calls.
 
-    ``call_gate`` (optional) sees every concrete call after CLI expansion. A
+    ``call_gate`` (optional) sees every concrete call after CLI expansion, with
+    the reason why its arguments could not be read, or ``None``. A
     decision with a ``record`` fully handles the call; an ``authorized``
     decision without one skips the configured tool-schema checks (the gate
     already validated the arguments) and runs the normal action path.
@@ -113,6 +114,12 @@ def execute_response_tool_calls(
         name = call.name
         args = call.arguments if isinstance(call.arguments, dict) else {}
         record = ExecutedToolCall(name=name, arguments=args)
+        if call.problem and call_gate is not None:
+            decision = call_gate(name, args, call.problem)
+            if decision is not None and decision.record is not None:
+                issues.extend(decision.issues)
+                executions.append(decision.record)
+                continue
         if call.problem:
             record.status = "error"
             record.error = f"The call was not run: {call.problem}"
@@ -151,7 +158,7 @@ def execute_response_tool_calls(
 
         gate_authorized = False
         if call_gate is not None:
-            decision = call_gate(name, args)
+            decision = call_gate(name, args, None)
             if decision is not None:
                 issues.extend(decision.issues)
                 if decision.record is not None:

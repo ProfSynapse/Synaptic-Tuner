@@ -18,6 +18,7 @@ from shared.validation.parsing.configured_formats import (
     match_configured_wrapper,
     sanitize_wrapper_string_fields,
 )
+from shared.validation.parsing.tool_call_parser import UnreadableToolCall, read_json_arguments
 
 
 def _repair_truncated_json(json_str: str) -> str:
@@ -62,21 +63,14 @@ def _repair_truncated_json(json_str: str) -> str:
     return "".join(result)
 
 
-def _normalize_tool_arguments(
-    args_raw: Any, function_name: Optional[str] = None, *, wrapper_specs=None, repair: bool = True
-) -> Any:
-    """Unwrap common nested argument wrapper shapes into the actual args object.
-
-    Without ``repair``, arguments that are not valid JSON are returned as they are.
-    """
+def _normalize_tool_arguments(args_raw: Any, function_name: Optional[str] = None, *, wrapper_specs=None) -> Any:
+    """Unwrap common nested argument wrapper shapes into the actual args object."""
     args = args_raw
 
     if isinstance(args, str):
         try:
             args = json.loads(args)
         except json.JSONDecodeError:
-            if not repair:
-                return args_raw
             lenient = extract_lenient_wrapper_arguments(args, specs=wrapper_specs)
             if lenient:
                 return lenient
@@ -105,8 +99,6 @@ def _normalize_tool_arguments(
                     args = json.loads(inner)
                     continue
                 except json.JSONDecodeError:
-                    if not repair:
-                        return args_raw
                     try:
                         args = json.loads(_repair_truncated_json(inner))
                         continue
@@ -121,6 +113,19 @@ def _normalize_tool_arguments(
         args = sanitize_wrapper_string_fields(args, function_name=function_name, specs=wrapper_specs)
 
     return args
+
+
+def _arguments_as_written(args_raw: Any, function_name: str, *, wrapper_specs=None) -> Any:
+    """The arguments of a call that will run: exactly the object the model wrote.
+
+    What can't be read without guessing is returned unchanged, so the
+    environment refuses it and tells the model why.
+    """
+    try:
+        args = read_json_arguments(args_raw)
+    except UnreadableToolCall:
+        return args_raw
+    return sanitize_wrapper_string_fields(args, function_name=function_name, specs=wrapper_specs)
 
 
 def _order_wrapper_arguments(args: Dict[str, Any], wrapper_spec: Dict[str, Any]) -> Dict[str, Any]:
@@ -188,8 +193,8 @@ def parse_assistant_response(content: str, scenario: Dict, *, wrapper_specs=None
     4. Thinking+tool: content contains <thinking>...</thinking>, tool_calls present
 
     With ``will_run`` the calls go to an environment. Then only complete JSON
-    counts: nothing is repaired, and no call is taken from prose or from the
-    scenario.
+    counts: nothing is repaired or unwrapped, a key written twice is refused,
+    and no call is taken from prose or from the scenario.
 
     Returns:
         Assistant message dict with role, content, and optional tool_calls
@@ -209,16 +214,18 @@ def parse_assistant_response(content: str, scenario: Dict, *, wrapper_specs=None
             content_stripped = content_stripped.rstrip()[:-3].strip()
 
     if content_stripped.startswith('{') and '"tool_calls"' in content_stripped:
-        try:
-            # A raw line break inside a string is clear.
-            parsed = json.loads(content_stripped, strict=not will_run)
-        except json.JSONDecodeError:
-            fixed = content_stripped
-            fixed = re.sub(r'\n\s*', ' ', fixed)
+        if will_run:
+            parsed = _whole_json_object(content_stripped)
+        else:
             try:
-                parsed = None if will_run else json.loads(fixed)
+                parsed = json.loads(content_stripped)
             except json.JSONDecodeError:
-                parsed = None
+                fixed = content_stripped
+                fixed = re.sub(r'\n\s*', ' ', fixed)
+                try:
+                    parsed = json.loads(fixed)
+                except json.JSONDecodeError:
+                    parsed = None
 
         if parsed and "tool_calls" in parsed and isinstance(parsed["tool_calls"], list):
                 message = {"role": "assistant"}
@@ -235,7 +242,8 @@ def parse_assistant_response(content: str, scenario: Dict, *, wrapper_specs=None
                     normalized_tc["function"]["name"] = fn.get("name", "")
 
                     args = fn.get("arguments", "{}")
-                    normalized_args = _normalize_tool_arguments(args, function_name=fn.get("name", ""), wrapper_specs=wrapper_specs, repair=not will_run)
+                    read_arguments = _arguments_as_written if will_run else _normalize_tool_arguments
+                    normalized_args = read_arguments(args, function_name=fn.get("name", ""), wrapper_specs=wrapper_specs)
                     normalized_name = fn.get("name", "")
                     wrapper_spec = match_configured_wrapper(normalized_args, function_name=normalized_name, specs=wrapper_specs)
                     if wrapper_spec is not None:
@@ -361,11 +369,11 @@ def parse_assistant_response(content: str, scenario: Dict, *, wrapper_specs=None
 
 
 def _whole_json_object(text: str) -> Optional[Dict[str, Any]]:
+    """The object the whole text stands for, read as strictly as a call's arguments."""
     try:
-        parsed = json.loads(text, strict=False)
-    except json.JSONDecodeError:
+        return read_json_arguments(text)
+    except UnreadableToolCall:
         return None
-    return parsed if isinstance(parsed, dict) else None
 
 
 def parse_json_object(content: str) -> Optional[Dict[str, Any]]:

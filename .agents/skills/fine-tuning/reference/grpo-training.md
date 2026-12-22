@@ -629,6 +629,13 @@ call, or a reply that was stopped before its end.
 
 Broken JSON calls are refused the same way: they are never repaired or run with
 empty arguments, and a sentence that only mentions `tool_call:` is plain text.
+A reply that mentions `<tool_call>` or `[TOOL_CALLS]` without a complete call
+counts as a broken one, also when it was meant as the final reply.
+
+**Limit:** a complete `<tool_call>` or `[TOOL_CALLS]` call runs wherever it
+stands, also when the model only quotes it in a sentence, a code block, a list or
+a blockquote. A complete `tool_call:` call runs when it starts its line, so also
+in a code block.
 
 Two kinds of text imitate the native format perfectly, and nothing can tell them
 from real calls. Both need text that contains the format's own tags, for example
