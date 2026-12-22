@@ -714,7 +714,7 @@ def _run_assertions(runtime: EnvironmentRuntime, assertions: List[Dict[str, Any]
                 issues.append(EnvironmentIssue("error", error))
                 continue
             actual = frontmatter.get(field)
-            if same_form(actual) != same_form(expected):
+            if actual != expected and same_form(actual) != same_form(expected):
                 issues.append(
                     EnvironmentIssue(
                         "error",
@@ -1143,14 +1143,14 @@ def same_form(value: Any) -> Any:
 
 
 def _value_contains(actual: Any, expected: Any) -> bool:
-    actual, expected = same_form(actual), same_form(expected)
     if isinstance(actual, list):
-        return expected in actual or (isinstance(expected, str) and expected in [str(item) for item in actual])
+        numbers = [str(item) for item in actual if isinstance(item, (int, float)) and not isinstance(item, bool)]
+        return expected in actual or same_form(expected) in same_form(actual) or expected in numbers
     if isinstance(actual, str):
         return str(expected) in actual
     if isinstance(actual, dict):
-        return expected in actual
-    return actual == expected
+        return expected in actual or same_form(expected) in same_form(actual)
+    return actual == expected or same_form(actual) == same_form(expected)
 
 
 def _read_file(runtime: EnvironmentRuntime, path: str) -> tuple[str, Optional[str]]:

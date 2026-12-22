@@ -23,19 +23,26 @@ _WHERE = "final_judge.checks"
 _KEYS = {"id", "name", "feedback", "assertion"}
 # Also "{ task_total }" and "{task-total}", which nothing would ever fill.
 _VARIABLE = re.compile(r"\{\s*[^\W\d][\w.-]*\s*\}")
+_IN_DOUBLE_BRACES = re.compile(r"\{\{\s*[^\W\d][\w.-]*\s*\}\}")
 
 
 def _refuse_misplaced(scenario: Mapping[str, Any]) -> None:
     """A block that nothing reads would let every answer through unchecked."""
+    if isinstance(scenario.get("final_judge"), list):
+        raise ValueError(f"final_judge must be a mapping, not a list; an answer's checks go in {_WHERE}")
     places: List[Tuple[str, Any]] = [("", scenario)]
     for key, value in scenario.items():
-        if key in (*STAGES_WITH_JUDGES, "judge", "environment") or get_close_matches(str(key).lower(), ["final_judge"], cutoff=0.8):
+        if key in (*STAGES_WITH_JUDGES, "judge", "environment", "final") or get_close_matches(str(key).lower(), ["final_judge"], cutoff=0.8):
             places.append((f"{key}.", value))
             if isinstance(value, Mapping):
-                places += [(f"{key}.{inner}.", value.get(inner)) for inner in ("judge", "in_loop")]
+                places += [(f"{key}.{inner}.", value.get(inner)) for inner in ("judge", "in_loop", "final_judge")]
     for where, block in places:
         for key in block if isinstance(block, Mapping) else ():
-            if f"{where}{key}" != _WHERE and get_close_matches(str(key).lower(), ["checks"], cutoff=0.8):
+            name = str(key).lower()
+            alike = bool(get_close_matches(name, ["checks"], cutoff=0.8))
+            if where.startswith("final"):  # nothing else in there has such a name, but for judge.feedback_checks
+                alike = ("check" in name or "assertion" in name) and not name.startswith("feedback")
+            if alike and f"{where}{key}" != _WHERE:
                 raise ValueError(f"{where}{key} is not read: an answer's checks go in {_WHERE}")
 
 
@@ -110,10 +117,13 @@ def _texts(value: Any) -> Iterator[str]:
 
 
 def _unfilled(text: str, template_vars: Mapping[str, str], task_context: Optional[Mapping[str, Any]]) -> Optional[str]:
+    double = _IN_DOUBLE_BRACES.search(text)
+    if double:
+        return f"{double.group(0)} has double braces: a variable takes single ones"
     for found in _VARIABLE.findall(text):
         name = found[1:-1]
         if name not in template_vars:
-            return f"nothing fills {found}. To look for these very characters, use file_matches_regex with \\{{ and \\}}"
+            return f"nothing fills {found}. To find these very characters in a file, use file_matches_regex with \\{{ and \\}}"
         if name.startswith("task_") and name != "task_context_json" and (task_context or {}).get(name[len("task_"):]) is None:
             return f"{found} has no value in this task"
     return None

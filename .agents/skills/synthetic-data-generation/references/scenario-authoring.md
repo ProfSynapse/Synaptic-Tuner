@@ -155,7 +155,8 @@ final_judge:
   without them.
 - A failed check fails the answer whatever the judge says, also when the judge gives
   no verdict, and also with `final_judge.enforce: false`: that lets only a fail by the
-  judge or a gate through. With `tries` above 1, it starts the next try.
+  judge or a gate through, never an answer whose check failed or couldn't run. With
+  `tries` above 1, a failed check starts the next try.
 - The next try is told `name: feedback` for each failed check, then the judge's
   reasoning if the judge failed the answer too. Both are fixed texts that the model
   reads, so don't put the right answer in them. What the assertion found stays in
@@ -174,9 +175,11 @@ final_judge:
   block in the wrong place. A model-written, seeded or document-based scenario is looked
   at when its turn comes.
 - So does a tool, group or argument that the environment doesn't have. The tools are
-  those in `tool_loading`; without that block, the ones in the environment's tool schema
-  and in `environment.allowed_tools`. If a check needs a tool that neither lists, add it
-  to `allowed_tools` (which then blocks every tool that isn't in it).
+  those in `tool_loading`; without that block, the ones in the environment's tool schema,
+  by their full name (`agent_tool`), and in `environment.allowed_tools`. If a check needs
+  a tool that neither lists, add it to `allowed_tools` (which then blocks every tool that
+  isn't in it). With `tool_loading`, `tool_not_called` may name a tool that doesn't
+  exist, to see that the model didn't invent it, unless the name is nearly a real one.
 - They need the tool loop (`environment.loop.enabled: true`) and can't be combined with
   `rubrics.response`, which rewrites the answer afterwards. They work without a judge
   too, but `tries` needs a judge with a rubric.

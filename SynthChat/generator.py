@@ -84,7 +84,7 @@ from .parsing import (
     normalize_generated_environment,
     _normalize_generated_assertion,
 )
-from .checks import FAIL, checks_of, filled_checks, weigh_checks, with_result
+from .checks import PASS, checks_of, filled_checks, weigh_checks
 from .judge_rubrics import check_judge_rubrics, rubric_judges, rubric_source
 from shared.judge_attempts import without_failed_attempts
 from .llm.client_pool import LLMClientPool
@@ -1544,8 +1544,9 @@ class SynthChatGenerator:
         )
         if final_review is not None:
             stage_reviews["final"] = final_review
-            # ``enforce: false`` lets the judge's fail through, not a check's.
-            if final_review.get("passed") is False and (final_review.get("enforce", True) or with_result(final_review, FAIL)):
+            # ``enforce: false`` lets the judge's fail through, never a check that failed or could not run.
+            checks_hold = all(check["result"] == PASS for check in final_review.get("checks") or [])
+            if final_review.get("passed") is False and (final_review.get("enforce", True) or not checks_hold):
                 stage_failures.append("final")
         unjudged_steps = review_unjudged_steps(in_loop_trace)
         if unjudged_steps is not None:

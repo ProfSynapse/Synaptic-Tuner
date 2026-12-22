@@ -14,7 +14,6 @@ from difflib import get_close_matches
 from typing import Any, Dict, Mapping, Optional, Tuple
 
 from .final_text import VALUE_KINDS
-from .tool_executor import _build_tool_index
 from .tool_loading import ToolLoadingConfig, _schema_problems
 from .validator import same_form
 
@@ -44,6 +43,8 @@ ASSERTION_KEYS: Dict[str, Tuple[Tuple[str, ...], Tuple[str, ...]]] = {
     "final_text_grounded": ((), ("kinds", "allowed", "arithmetic")),
 }
 _CALL_STATUSES = ("ok", "error", "blocked")
+# Keywords that let a call take arguments beyond the listed properties.
+_OPEN_SCHEMA = {"anyOf", "oneOf", "allOf", "if", "$ref", "dependentSchemas", "patternProperties"}
 _ONLY_A_VARIABLE = re.compile(r"\{\w+\}")
 
 
@@ -110,6 +111,8 @@ def _value_problem(atype: str, key: str, value: Any, filled: bool) -> Optional[s
     if key == "pattern":
         return _pattern_problem(value, filled)
     problem = _text_problem(value, filled)
+    if key == "path" and not problem and ".." in re.split(r"[\\/]", str(value)):
+        return "must stay inside the environment, without '..'"
     if key == "status" and not problem and value not in _CALL_STATUSES:
         return f"must be one of: {', '.join(_CALL_STATUSES)}"
     return problem
@@ -146,7 +149,7 @@ def assertion_name_problem(
     """Whether a filled assertion names a tool, group or argument that its environment doesn't have.
 
     The tools are those of ``tool_loading``, else ``allowed_tools`` and the
-    environment's tool schema.
+    environment's tool schema, under the full names that calls are recorded with.
     """
     loading = ToolLoadingConfig.from_environment_config(environment_config)
     if "group" in assertion:
@@ -158,23 +161,33 @@ def assertion_name_problem(
     name = str(assertion["tool"])
     if loading is None:
         allowed = (environment_config or {}).get("allowed_tools")
-        names = {*(allowed if isinstance(allowed, list) else []), *_build_tool_index(dict(tool_schema or {}))}
-        return _unlisted("tool", name, names, "in the environment's tool schema or allowed_tools")
+        names = {str(item) for item in allowed} if isinstance(allowed, list) else set()
+        for agent, tools in ((tool_schema or {}).get("tools") or {}).items():
+            names |= {f"{agent}_{tool['name']}" for tool in tools or [] if isinstance(tool, Mapping) and tool.get("name")}
+        problem = _unlisted("tool", name, names, "in the environment's tool schema or allowed_tools")
+        return problem and f"{problem} If calls do use this name, list it in environment.allowed_tools; that blocks every tool not listed"
+    if assertion["type"] == "tool_not_called" and not get_close_matches(name, loading.all_tool_names(), n=1, cutoff=0.9):
+        return None  # A tool that doesn't exist can still be tried. Only a near miss is taken for a misspelling.
     problem = _unlisted("tool", name, loading.all_tool_names(), "in tool_loading")
     if problem or assertion.get("status", "ok") != "ok" or not assertion.get("arguments"):
         return problem
-    schema, arguments = loading.argument_schemas()[name], same_form(assertion["arguments"])
-    listed = schema.get("properties")
-    if listed and "additionalProperties" not in schema and "patternProperties" not in schema:
-        problem = next((found for key in arguments if (found := _unlisted("argument", key, listed, f"in tool '{name}'"))), None)
     # A call with arguments that the tool doesn't take is refused, so it never ends ``ok``.
-    wrong = problem or _schema_problems({**schema, "required": []}, arguments)
+    # The check may name only some of them, so rules about the whole call don't apply here.
+    schema, arguments = loading.argument_schemas()[name], same_form(assertion["arguments"])
+    listed = schema.get("properties") or {}
+    if (listed or schema.get("additionalProperties") is False) and not schema.get("additionalProperties") and not _OPEN_SCHEMA & set(schema):
+        problem = next((found for key in arguments if (found := _unlisted("argument", key, listed, f"in tool '{name}'"))), None)
+    each = {key: schema[key] for key in ("properties", "$defs", "definitions") if key in schema}
+    given = {key: value for key, value in arguments.items() if value is not None}  # null: the call leaves it out
+    wrong = problem or _schema_problems(each, given)
     return f"no call to '{name}' can end ok with these arguments: {wrong}" if wrong else None
 
 
 def _unlisted(kind: str, name: str, known: Any, where: str) -> Optional[str]:
     if name in known:
         return None
-    close = get_close_matches(name, [str(item) for item in known], n=1)
-    return f"there is no {kind} '{name}'" + (f" {where}" if where else "") + (f"; did you mean '{close[0]}'?" if close else "")
+    names = sorted(str(item) for item in known)
+    close = [item for item in names if item.endswith(f"_{name}")][:3] or get_close_matches(name, names, n=1)
+    meant = "; did you mean " + " or ".join(f"'{item}'" for item in close) + "?" if close else "."
+    return f"there is no {kind} '{name}'" + (f" {where}" if where else "") + meant
 

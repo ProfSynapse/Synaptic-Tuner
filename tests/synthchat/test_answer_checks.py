@@ -152,6 +152,14 @@ def test_a_failed_check_fails_the_answer_where_the_judges_fail_is_let_through(ru
     assert let_through.success is True
 
 
+@pytest.mark.parametrize("tries", [1, 2])
+def test_a_check_that_could_not_run_never_lets_an_answer_through(rubrics, breaks, tries):
+    judge, low = {**JUDGE, "tries": tries}, [*BAD_REPLIES, _verdict(0.2)]
+    again = [*BAD_REPLIES, _verdict(0.2, **CLEAN)] if tries == 2 else []
+    result, _ = _run([USER, *low, *again], rubrics, judge=judge, final_judge={"enforce": False})
+    assert result.success is False and "kto_candidate:positive" not in result.example["metadata"]["labels"]["flat"]
+
+
 def test_a_passed_check_does_not_save_an_answer_the_judge_failed(rubrics):
     result, _ = _run([USER, *NATIVE_REPLIES, _verdict(0.2)], rubrics, judge={**JUDGE, "tries": 1})
     assert result.stage_failures == ["final"]
@@ -195,8 +203,11 @@ def test_a_check_uses_the_task_of_the_scenario(rubrics):
     check = {**SAYS_TIME, "assertion": {"type": "final_text_contains_any", "texts": ["{task_time}"]}}
     result, _ = _run([USER, *NATIVE_REPLIES], rubrics, judge=None, checks=[check], task_context={"time": "07:00"})
     assert result.success, result.stage_failures
-    for variable in ("{task_tiem}", "{time}", "{ task_time }", "{task-time}"):
-        with pytest.raises(ValueError, match="nothing fills"):
+    # What the variable holds is looked at too: these texts are fine until {task_time} turns out to be a list.
+    with pytest.raises(ValueError, match="texts has a bad entry"):
+        _run([], rubrics, checks=[check], task_context={"time": ["07:00"]})
+    for variable in ("{task_tiem}", "{time}", "{ task_time }", "{task-time}", "{{task_time}}"):
+        with pytest.raises(ValueError, match="nothing fills|double braces"):
             _run([], rubrics, checks=_with(assertion={**check["assertion"], "texts": [variable]}), task_context={"time": "07:00"})
     with pytest.raises(ValueError, match="has no value in this task"):
         _run([], rubrics, checks=[check], task_context={"time": None})
@@ -258,6 +269,7 @@ def test_a_date_is_the_same_date_however_it_was_written(rubrics, tries, value, w
         (_with(assertion={"type": "tool_arguments_match", "tool": "beds_list", "fields": {"time": 750}}), "'time' must be a text"),
         (_with(assertion={"type": "tool_arguments_match", "tool": "beds_list", "equal_except": {"fields": ["a", "b"], "ignroe": "x"}}),
          "takes fields and ignore, nothing else"),
+        (_with(assertion={"type": "path_exists", "path": "../../x.md"}), "must stay inside the environment"),
         # Names that this scenario's tools don't have.
         (_with(assertion={"type": "tool_not_called", "tool": "watering_set_schedul"}), "did you mean 'watering_set_schedule'"),
         (_with(assertion={"type": "tool_arguments_match", "tool": "nope", "fields": {"a": "b"}}), "there is no tool 'nope'"),
@@ -286,6 +298,10 @@ def test_checks_need_a_finished_tool_loop_and_an_answer_that_stays(rubrics):
         lambda checks: {"final_judge": {"judge": {"checks": checks}}},
         lambda checks: {"final_judges": {"checks": checks}},
         lambda checks: {"checks": checks},
+        lambda checks: {"final_judge": {"answer_checks": checks}},
+        lambda checks: {"final_judge": {"assertions": checks}},
+        lambda checks: {"final": {"checks": checks}},
+        lambda checks: {"environment": {"final_judge": {"checks": checks}}},
         lambda checks: {"assistant_generation": {"checks": checks}},
         lambda checks: {"judge": {"in_loop": {"checks": checks}}},
         lambda checks: {"environment": {"checks": checks}},
@@ -294,6 +310,13 @@ def test_checks_need_a_finished_tool_loop_and_an_answer_that_stays(rubrics):
 def test_checks_in_a_place_that_nothing_reads_are_refused(place):
     with pytest.raises(ValueError, match="is not read: an answer's checks go in final_judge.checks"):
         checks_of(place([SAYS_TIME]))
+
+
+def test_a_check_block_left_empty_or_in_a_list_is_refused():
+    with pytest.raises(ValueError, match="at least one check"):
+        checks_of({"final_judge": {"checks": None}})
+    with pytest.raises(ValueError, match="must be a mapping, not a list"):
+        checks_of({"final_judge": [{"checks": [SAYS_TIME]}]})
 
 
 def test_the_repos_own_scenarios_have_no_checks_out_of_place():
@@ -319,6 +342,69 @@ def test_without_tool_loading_a_name_is_looked_up_in_the_schema_and_the_allowed_
             _filled({"type": "tool_not_called", "tool": "file_delete"}, known, schema)
     with pytest.raises(ValueError, match="requires a tool_loading block"):
         _filled({"type": "group_loaded", "group": "watering"}, {})
+    # Calls are recorded under the full name, so the bare one would match nothing.
+    with pytest.raises(ValueError, match="did you mean 'files_delete'.* list it in environment.allowed_tools"):
+        _filled({"type": "tool_not_called", "tool": "delete"}, {}, schema)
+    assert _filled({"type": "tool_not_called", "tool": "delete"}, {"allowed_tools": ["delete"]}, schema)
+
+
+def _one_tool(**schema):
+    tools = {"find": {"description": "Find.", "parameters": {"type": "object", **schema}}}
+    return {"tool_loading": {
+        "loader": {"name": "load_tool_group"}, "starting_tools": ["find"], "tools": tools,
+        "groups": {"more": {"description": "More.", "tools": ["add"]}},
+    }}
+
+
+def _find(**arguments):
+    return {"type": "tool_called", "tool": "find", "arguments": arguments}
+
+
+TWO = {"id": {"type": "string"}, "limit": {"type": "integer"}}
+
+
+@pytest.mark.parametrize(
+    ("schema", "arguments"),
+    [
+        ({"properties": TWO, "required": ["id"]}, {"limit": 3}),
+        ({"properties": TWO, "anyOf": [{"required": ["id"]}, {"required": ["name"]}]}, {"limit": 3}),
+        ({"oneOf": [{"properties": {"id": {"type": "string"}}}, {"properties": {"name": {"type": "string"}}}]}, {"name": "a"}),
+        ({"properties": TWO, "anyOf": [{"properties": {"name": {"type": "string"}}}, {"required": ["id"]}]}, {"name": "a"}),
+        ({"properties": TWO, "minProperties": 2}, {"limit": 3}),
+        ({"properties": TWO, "dependentRequired": {"limit": ["id"]}}, {"limit": 3}),
+        ({"properties": {"limit": {"$ref": "#/$defs/n"}}, "$defs": {"n": {"type": "integer"}}}, {"limit": 3}),
+        ({"properties": TWO, "additionalProperties": True}, {"other": 3}),
+        # Null means that the call leaves it out.
+        ({"properties": TWO}, {"limit": None}),
+    ],
+)
+def test_a_check_may_name_some_of_a_calls_arguments(schema, arguments):
+    environment = _one_tool(**schema)
+    environment["tool_loading"]["tools"]["add"] = {"description": "Add."}
+    assert _filled(_find(**arguments), environment)
+
+
+@pytest.mark.parametrize(
+    ("schema", "arguments"),
+    [
+        ({"properties": TWO}, {"limt": 3}),
+        ({"properties": TWO, "additionalProperties": False}, {"limt": 3}),
+        ({"properties": TWO, "anyOf": [{"required": ["id"]}]}, {"limit": "3"}),
+        ({"properties": {"limit": {"$ref": "#/$defs/n"}}, "$defs": {"n": {"type": "integer"}}}, {"limit": "3"}),
+    ],
+)
+def test_an_argument_that_no_call_can_have_is_refused(schema, arguments):
+    environment = _one_tool(**schema)
+    environment["tool_loading"]["tools"]["add"] = {"description": "Add."}
+    with pytest.raises(ValueError, match="can end ok"):
+        _filled(_find(**arguments), environment)
+
+
+def test_a_check_may_say_that_an_invented_tool_was_not_tried():
+    environment = ScenarioLoader(SCENARIOS).get_scenario(NATIVE_SCENARIO)["environment"]
+    assert _filled({"type": "tool_not_called", "tool": "watering_delete_schedule"}, environment)
+    with pytest.raises(ValueError, match="there is no tool 'watering_delete_schedule'"):
+        _filled({"type": "tool_called", "tool": "watering_delete_schedule"}, environment)
 
 
 @pytest.mark.parametrize(
@@ -328,7 +414,7 @@ def test_without_tool_loading_a_name_is_looked_up_in_the_schema_and_the_allowed_
         # A model writes the environment, so only what is in the scenario can be looked at yet.
         ({"checks": _with(id=" "), "environment_mode": "hybrid"}, "id must be a non-empty text"),
         ({"checks": _with(assertion={"type": "final_text_contains_any", "texts": ["{task_tiem}"]})}, "nothing fills"),
-        ({"checks": _with(assertion={"type": "tool_not_called", "tool": "nope"})}, "there is no tool 'nope'"),
+        ({"checks": _with(assertion={"type": "tool_called", "tool": "nope"})}, "there is no tool 'nope'"),
         ({"loop": {"enabled": False}}, "the loop is off"),
     ],
 )
@@ -400,6 +486,40 @@ def test_a_check_that_raises_could_not_run(session, monkeypatch):
 
     monkeypatch.setattr(session.runtime, "exists", raises)
     assert session.run_check({"type": "path_exists", "path": "budget.md"}) == ("error", "OSError: disk on fire")
+
+
+MOMENT = datetime.datetime(2026, 12, 22, 10, tzinfo=datetime.timezone.utc)
+
+
+@pytest.mark.parametrize(
+    ("kind", "written", "value", "result"),
+    [
+        # The same moment in another time zone.
+        ("equals", "2026-12-22T12:00:00+02:00", MOMENT, "pass"),
+        ("contains", "2026-12-22T12:00:00+02:00", MOMENT, "pass"),
+        ("contains", "[2026-12-22T12:00:00+02:00]", MOMENT, "pass"),
+        ("contains", "2026-12-22", "2026-12-22", "pass"),
+        ("contains", "[2026-12-22]", "2026-12-22", "pass"),
+        ("contains", "2026-12-22", datetime.date(2026, 12, 22), "pass"),
+        ("contains", "2026-12-23", "2026-12-22", "fail"),
+        # Part of a date is no date.
+        ("contains", "2026-12-22", "1", "fail"),
+        ("contains", "2026-12-22", 1, "fail"),
+        ("contains", "2026-12-22", "", "fail"),
+        # The text of a number in a list.
+        ("contains", "[2024, 2025]", "2024", "pass"),
+        ("contains", "[2024, 2025]", "202", "fail"),
+        ("contains", "[yes]", "True", "fail"),
+    ],
+)
+def test_dates_and_numbers_in_front_matter(kind, written, value, result):
+    environment = {"fixture": {"files": {"bill.md": f"---\ndue: {written}\n---\n"}}}
+    session = EnvironmentValidator(backend="local").start_session(system_prompt="", environment_config=environment)
+    try:
+        assertion = {"type": f"frontmatter_field_{kind}", "path": "bill.md", "field": "due", "value": value}
+        assert session.run_check(assertion)[0] == result
+    finally:
+        session.close()
 
 
 def test_a_tool_call_holds_a_date_as_text():
