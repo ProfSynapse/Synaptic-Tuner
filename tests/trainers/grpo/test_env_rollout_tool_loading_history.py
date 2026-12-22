@@ -276,6 +276,24 @@ def test_first_live_turn_can_call_a_tool_loaded_in_the_history():
     assert result.executed_tool_names == ["planting_list"]
 
 
+def test_grpo_rollout_starts_with_a_group_no_shown_turn_loaded():
+    environment = _environment()
+    environment["tool_loading"]["loaded_groups"] = ["planting"]
+    environment["history"] = [HISTORY[0], *HISTORY[2:]]
+    environment["assertions"] = [{"type": "tool_called", "tool": "planting_list", "arguments": {"bed": "bed-2"}}]
+    episode, _ = _synthchat_episode(environment)
+    prompt_messages = _extract_initial_messages_with_history(_row(episode)["conversation_trace"])
+    assert "load_tool_group" not in json.dumps(prompt_messages)
+    completions = [
+        _assistant_text(_tool_message("planting_list", {"bed": "bed-2"}, "c1")) + "<|im_end|>",
+        "Bed-2 has tomato and basil.<|im_end|>",
+    ]
+    result, _, _ = _grpo_episode(environment, prompt_messages, completions)
+    assert result.env_passed is True
+    assert result.executed_tool_names == ["planting_list"]
+    assert result.tool_loading_counts["call_before_load"] == 0
+
+
 def test_rollout_refuses_a_prompt_whose_history_disagrees_with_the_environment():
     environment = _environment()
     episode, _ = _synthchat_episode(environment)

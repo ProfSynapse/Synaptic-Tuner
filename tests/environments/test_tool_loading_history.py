@@ -212,6 +212,129 @@ def test_a_history_that_does_not_replay_cleanly_fails_loudly(history, message):
         _start(_environment(history=history))
 
 
+# ---------------------------------------------------------------------------
+# Groups loaded before anything the episode shows
+# ---------------------------------------------------------------------------
+
+EARLIER_TALK = [
+    {"user": "Which crops are in bed-1?"},
+    {"tool_calls": [{"name": "planting_list", "arguments": {"bed": "bed-1"}}]},
+    {"assistant": "Bed-1 has tomato and basil."},
+]
+
+
+def _names(tool_list):
+    return [tool["function"]["name"] for tool in tool_list]
+
+
+def test_loaded_groups_are_callable_at_once_and_follow_the_loader_in_the_given_order():
+    environment = _environment(
+        history=None, loaded_groups=["planting", "watering"], presentation={"delivery": "tool_list"}
+    )
+    session, _ = _start(environment)
+    try:
+        assert _names(session.tool_loading.tool_list()) == ["beds_list", "load_tool_group", "planting_list", "watering_set"]
+        step = session.execute_response(_response(_call("watering_set", {"bed": "bed-2", "time": "07:00"})))
+        assert step.executed_tools[0].status == "ok"
+    finally:
+        session.close()
+
+
+def test_earlier_turns_can_use_a_loaded_group_without_showing_its_load():
+    session, follow_ups = _start(_environment(history=EARLIER_TALK, loaded_groups=["planting"]))
+    try:
+        assert "tomato" in follow_ups[0][0]["content"]
+        summary = session.finalize().tool_loading
+        assert summary["start_loaded_groups"] == ["planting"]
+        assert summary["history_events"] == [] and summary["events"] == []
+    finally:
+        session.close()
+
+
+def test_groups_the_history_loads_come_after_the_loaded_ones_and_none_is_loaded_twice():
+    watering = [{"user": "hi"}, {"tool_calls": [{"name": "load_tool_group", "arguments": {"group": "watering"}}]}]
+    session, _ = _start(_environment(history=watering, loaded_groups=["planting"]))
+    try:
+        assert session.tool_loading.start_loaded == ["planting", "watering"]
+    finally:
+        session.close()
+    with pytest.raises(EnvironmentHistoryError, match="already loaded"):
+        _start(_environment(loaded_groups=["planting"]))
+
+
+def test_the_catalogue_shows_loaded_tools_as_callable_and_is_unchanged_without_any():
+    plain = ToolLoadingConfig.from_environment_config(_environment()).render_catalogue()
+    empty = ToolLoadingConfig.from_environment_config(_environment(loaded_groups=[])).render_catalogue()
+    loaded = ToolLoadingConfig.from_environment_config(_environment(loaded_groups=["planting"])).render_catalogue()
+    assert empty == plain and '"planting_list"' not in plain
+    assert '"planting_list"' in loaded.split("More tools are available")[0]
+
+
+@pytest.mark.parametrize(
+    "loaded_groups, message",
+    [
+        (["planting", "nope"], "loaded_groups names unknown group 'nope'"),
+        (["planting", "planting"], "loaded_groups lists 'planting' twice"),
+        ("planting", "loaded_groups must be a list of names"),
+        ({"planting": True}, "loaded_groups must be a list of names"),
+        (None, "loaded_groups must be a list of names"),
+        ([3], "loaded_groups must contain non-empty strings"),
+    ],
+)
+def test_malformed_loaded_groups_fail_naming_the_problem(loaded_groups, message):
+    with pytest.raises(ToolLoadingConfigError, match=message):
+        ToolLoadingConfig.from_environment_config(_environment(loaded_groups=loaded_groups))
+
+
+# What the model did, and what the summary must say about it. The episode
+# starts with planting loaded and the task needs planting and watering.
+SET = ("watering_set", {"bed": "bed-2", "time": "07:00"})
+LOAD_WATERING = ("load_tool_group", {"group": "watering"})
+LIST_CROPS = ("planting_list", {"bed": "bed-2"})
+GRADED = {
+    "used what was there and loaded the rest": ([LIST_CROPS, LOAD_WATERING, SET], ["planting"], {"load": 1}, []),
+    "did not use what was there": ([LOAD_WATERING, SET], [], {"load": 1}, []),
+    "never loaded what it needed": ([LIST_CROPS], ["planting"], {}, ["watering"]),
+    "loaded again what was there": (
+        [("load_tool_group", {"group": "planting"}), LIST_CROPS], ["planting"], {"needless_load": 1}, ["watering"],
+    ),
+    "loaded something it did not need": (
+        [("load_tool_group", {"group": "tools_shed"})], [], {"wrong_group": 1}, ["watering"],
+    ),
+    "a refused call is no use": ([("planting_list", {})], [], {"wrong_arguments": 1}, ["watering"]),
+}
+
+
+@pytest.mark.parametrize("earlier", ["loaded_groups", "history"])
+@pytest.mark.parametrize(("calls", "used", "counts", "missing"), GRADED.values(), ids=GRADED)
+def test_a_grader_can_tell_what_the_model_did_with_the_groups(calls, used, counts, missing, earlier):
+    start = {"history": None, "loaded_groups": ["planting"]} if earlier == "loaded_groups" else {}
+    environment = _environment(expected_groups=["planting", "watering"], **start)
+    environment["tool_loading"]["groups"]["tools_shed"] = {"description": "Borrow tools.", "tools": ["shed_borrow"]}
+    environment["tool_loading"]["tools"]["shed_borrow"] = {"description": "Borrow a tool."}
+    session, _ = _start(environment)
+    try:
+        for call in calls:
+            session.execute_response(_response(_call(*call)))
+        summary = session.finalize().tool_loading
+    finally:
+        session.close()
+    assert summary["start_loaded_groups"] == ["planting"]
+    assert summary["start_groups_used"] == used
+    assert {kind: count for kind, count in summary["counts"].items() if count} == counts
+    assert summary["efficiency"]["required_loads"] == ["watering"]
+    assert summary["efficiency"]["missing_loads"] == missing
+
+
+def test_a_cold_start_says_nothing_about_groups_at_the_start():
+    session, _ = _start(_environment(history=None, loaded_groups=[]))
+    try:
+        summary = session.finalize().tool_loading
+        assert not {"start_loaded_groups", "start_groups_used", "history_events"} & set(summary)
+    finally:
+        session.close()
+
+
 def test_history_cannot_be_replayed_after_a_live_turn():
     session, _ = _start(_environment(history=None))
     try:

@@ -55,7 +55,7 @@ NATIVE_REPLIES = [
 ]
 
 
-def _generate():
+def _generate(scenario_key=SCENARIO_KEY):
     with fake_openai_server([USER, *NATIVE_REPLIES]) as (port, requests_seen, pending):
         generator = SynthChatGenerator(
             config_dir=ROOT / "SynthChat" / "config",
@@ -67,8 +67,8 @@ def _generate():
             enable_stage_validation=False,
         )
         result = generator.generate_single(
-            scenario_key=SCENARIO_KEY,
-            scenario=ScenarioLoader(SCENARIOS).get_scenario(SCENARIO_KEY),
+            scenario_key=scenario_key,
+            scenario=ScenarioLoader(SCENARIOS).get_scenario(scenario_key),
             max_iterations=1,
             randomize_params=False,
         )
@@ -98,6 +98,21 @@ def test_history_is_native_and_the_first_tool_list_includes_groups_it_loaded():
     assert summary["efficiency"]["score"] == 1.0
     kinds = [turn["kind"] for turn in result.example["conversation_trace"]]
     assert kinds.count("history_tool_result") == 2 and "history_tool_feedback" not in kinds
+
+
+def test_a_group_loaded_before_the_shown_turns_is_listed_without_a_load_in_sight():
+    result, requests_seen, pending = _generate("tool_loading_garden_midstream_loaded")
+    assert pending == []
+    assert result.success is True and result.stage_failures == []
+    first = requests_seen[1]["body"]
+    assert [message["role"] for message in first["messages"]] == ["system", "user", "assistant", "tool", "assistant", "user"]
+    assert "load_tool_group" not in json.dumps(first["messages"])
+    assert [tool["function"]["name"] for tool in first["tools"]] == [
+        "garden_list_beds", "load_tool_group", "planting_list_crops", "planting_add_crop",
+    ]
+    summary = result.example["metadata"]["environment"]["tool_loading"]
+    assert summary["start_loaded_groups"] == summary["start_groups_used"] == ["planting"]
+    assert summary["efficiency"]["score"] == 1.0
 
 
 def _row(result):

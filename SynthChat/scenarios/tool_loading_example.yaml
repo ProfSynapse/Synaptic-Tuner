@@ -10,6 +10,8 @@
 #   should be like this, to teach finding the tools a task needs.
 # - mid-conversation (tool_loading_garden_midstream): scripted earlier turns
 #   already loaded a group; the new request needs that group plus one more.
+#   In tool_loading_garden_midstream_loaded the group was loaded before the
+#   turns the example shows (loaded_groups).
 # best_path states the fewest tool calls (loads included) the task needs from
 # that start, so the summary can score how efficiently the model got there.
 # Set the mix with a targets file, for example
@@ -340,6 +342,53 @@ scenarios:
         - user: What is planted in bed-1 at the moment?
         - tool_calls:
             - {name: load_tool_group, arguments: {group: planting}}
+        - tool_calls:
+            - {name: planting_list_crops, arguments: {bed: bed-1}}
+        - assistant: Bed-1 has tomato and basil.
+      assertions:
+        - {type: group_loaded, group: watering}
+        - type: tool_called
+          tool: planting_add_crop
+          arguments: {bed: bed-2, crop: lettuce}
+        - type: tool_called
+          tool: watering_set_schedule
+          arguments: {bed: bed-2, time: "07:00", minutes: 10}
+    prompts:
+      assistant_system: |
+        You help a home gardener look after their garden. Use tools when you
+        need information or need to change something, and answer in plain
+        text otherwise.
+      user: |
+        OUTPUT ONLY the user request text.
+
+        The gardener just asked what is planted in bed-1 and got an answer.
+        Write their short, natural follow-up: they have planted lettuce in
+        bed-2, want it recorded, and want bed-2 watered every morning at 07:00
+        for 10 minutes.
+
+  # Mid-conversation start further into the talk: planting was loaded before
+  # the first turn shown here, so no load is in sight, yet its tools are in
+  # every request's tool list and the earlier turns use one of them.
+  tool_loading_garden_midstream_loaded:
+    type: tool
+    environment_mode: provided
+    tool_call_format: openai_native
+    assistant_generation:
+      mode: native
+      temperature: 0.7
+      max_tokens: 4096
+    environment:
+      loop: *garden_loop
+      tool_loading:
+        <<: *garden_tool_loading
+        loaded_groups: [planting]
+        expected_groups: [planting, watering]
+        # Record the crop, load watering, set the schedule.
+        best_path: {tool_calls: 3}
+        presentation:
+          delivery: tool_list
+      history:
+        - user: What is planted in bed-1 at the moment?
         - tool_calls:
             - {name: planting_list_crops, arguments: {bed: bed-1}}
         - assistant: Bed-1 has tomato and basil.
