@@ -35,18 +35,22 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from .external_executor import (
-    _HALF_CHARACTER, ExternalExecutorConfigError, ExternalToolExecutorConfig, ExternalToolExecutorError, _names, run_command,
+    ExternalExecutorConfigError, ExternalToolExecutorConfig, ExternalToolExecutorError, _names, run_command,
 )
 
 PROTOCOL = "synaptic-answer-check/v1"
 CONFIG_KEY = "answer_checker"
 RESULTS = ("pass", "fail", "error")
 _COMMAND_KEYS = {"argv", "timeout_seconds", "max_output_bytes", "max_stderr_bytes", "cwd", "env_passthrough"}
+# Half of a character that takes two units in UTF-16: what is left when a program cuts a text in the middle of
+# an emoji and writes it as JSON. It can't be saved as UTF-8.
+_HALF_CHARACTER = re.compile("[\ud800-\udfff]")
 
 
 @dataclass(frozen=True)
