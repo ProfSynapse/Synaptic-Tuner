@@ -3,6 +3,8 @@ Parser for native tool call formats (Mistral, Qwen, Gemma).
 
 Converts text-based tool calls to OpenAI-compatible structured format.
 
+A call inside the model's thinking is only a draft and is never returned.
+
 Supported formats:
 - Mistral: [TOOL_CALLS] [{"name": "...", "arguments": {...}}]
 - Qwen: <tool_call>{"name": "...", "arguments": {...}}</tool_call>
@@ -14,7 +16,7 @@ import json
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-from .utilities import fix_json_newlines
+from .utilities import fix_json_newlines, split_thinking
 
 
 def parse_mistral_tool_calls(content: str) -> Optional[List[Dict[str, Any]]]:
@@ -33,7 +35,8 @@ def parse_mistral_tool_calls(content: str) -> Optional[List[Dict[str, Any]]]:
     Returns:
         List of OpenAI-format tool calls, or None if no [TOOL_CALLS] found
     """
-    if not content or "[TOOL_CALLS]" not in content:
+    content = split_thinking(content).callable_text
+    if "[TOOL_CALLS]" not in content:
         return None
 
     # Extract the JSON array after [TOOL_CALLS]
@@ -182,7 +185,8 @@ def parse_qwen_tool_calls(content: str) -> Optional[List[Dict[str, Any]]]:
     Returns:
         List of OpenAI-format tool calls, or None if no <tool_call> found
     """
-    if not content or "<tool_call>" not in content:
+    content = split_thinking(content).callable_text
+    if "<tool_call>" not in content:
         return None
 
     # Find all <tool_call>...</tool_call> blocks
@@ -357,7 +361,8 @@ def parse_gemma_tool_calls(content: str) -> Optional[List[Dict[str, Any]]]:
     Returns:
         List of OpenAI-format tool calls, or None if no Gemma tool calls found
     """
-    if not content or "<|tool_call>" not in content:
+    content = split_thinking(content).callable_text
+    if "<|tool_call>" not in content:
         return None
 
     openai_tool_calls = []

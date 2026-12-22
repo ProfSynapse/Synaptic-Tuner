@@ -7,9 +7,11 @@ from typing import Any, Dict, List, Mapping, Optional
 
 try:
     from shared.validation.parsing import parse_qwen_tool_calls
+    from shared.validation.parsing.utilities import split_thinking
     from shared.validation.parsing.tool_call_parser import parse_gemma_tool_calls, is_gemma_tool_call
 except Exception:  # pragma: no cover - optional parsing helpers
     parse_qwen_tool_calls = None
+    split_thinking = None
     parse_gemma_tool_calls = None
     is_gemma_tool_call = None
 
@@ -103,6 +105,9 @@ def _extract_tool_calls_from_text(text: str) -> List[Dict[str, Any]]:
     if not isinstance(text, str) or not text.strip():
         return calls
 
+    if split_thinking is not None:
+        # A call inside the model's thinking is only a draft.
+        text = split_thinking(text).callable_text
     calls.extend(_extract_plain_tool_call_blocks(text))
 
     if is_gemma_tool_call is not None and parse_gemma_tool_calls is not None:

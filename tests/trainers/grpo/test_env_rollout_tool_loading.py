@@ -42,7 +42,9 @@ class ChatMLTokenizer:
     SPECIAL = {"<|im_start|>": 1, "<|im_end|>": 2, "<|endoftext|>": 3}
     OFFSET = 100
 
-    def __init__(self):
+    def __init__(self, opens_thinking: bool = False):
+        # Like templates that start every reply inside the model's thinking.
+        self.reply_prefix = "<think>\n" if opens_thinking else ""
         self.inverse = {v: k for k, v in self.SPECIAL.items()}
         self.eos_token_id = self.SPECIAL["<|im_end|>"]
         self.all_special_ids = list(self.SPECIAL.values())
@@ -75,7 +77,7 @@ class ChatMLTokenizer:
         assert tokenize is False
         text = "".join(f"<|im_start|>{m['role']}\n{m.get('content') or ''}<|im_end|>\n" for m in messages)
         if add_generation_prompt:
-            text += "<|im_start|>assistant\n"
+            text += "<|im_start|>assistant\n" + self.reply_prefix
         return text
 
 
@@ -182,8 +184,8 @@ def _synthchat_episode(environment):
         session.close()
 
 
-def _grpo_episode(environment, completions):
-    tokenizer = ChatMLTokenizer()
+def _grpo_episode(environment, completions, opens_thinking=False):
+    tokenizer = ChatMLTokenizer(opens_thinking)
     generator = ScriptedVLLM(tokenizer, completions)
     trainer = types.SimpleNamespace(
         processing_class=tokenizer,

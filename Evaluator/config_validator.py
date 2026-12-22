@@ -21,6 +21,7 @@ import yaml
 
 from shared.validation.parsing.cli_commands import CliCommandSpec, parse_cli_commands
 from shared.validation.parsing.configured_formats import match_configured_wrapper
+from shared.validation.parsing.utilities import split_thinking
 from shared.validation.parsing.tool_call_parser import parse_gemma_tool_calls, is_gemma_tool_call
 
 
@@ -628,7 +629,9 @@ class ConfigDrivenValidator:
     def _parse_string_response(self, response: str) -> ParsedResponse:
         """Parse string response with various tool call formats."""
         tool_calls = []
-        text_content = response
+        raw = text_content = response
+        # A call inside the model's thinking is only a draft.
+        response = split_thinking(raw).callable_text
 
         # Try to extract tool calls based on configured wrapper
         wrapper = self.tool_schema.get("tool_format", {}).get("wrapper")
@@ -706,7 +709,7 @@ class ConfigDrivenValidator:
                     pass
 
         return ParsedResponse(
-            raw=response,
+            raw=raw,
             text_content=text_content,
             tool_calls=tool_calls,
             wrapper_name=wrapper,

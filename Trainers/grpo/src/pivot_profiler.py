@@ -13,6 +13,8 @@ from typing import Any, Callable, Dict, Tuple
 
 import torch
 
+from shared.validation.parsing.utilities import split_thinking
+
 logger = logging.getLogger(__name__)
 
 @dataclass
@@ -50,6 +52,7 @@ def _safe_args(args: Any) -> dict:
 
 def _extract_tool_info(text: str) -> Tuple[str | None, str | None]:
     """Return (tool_name, args_json) from an assistant message."""
+    text = split_thinking(text).callable_text
     m = _QWEN_RE.search(text)
     if m:
         try:

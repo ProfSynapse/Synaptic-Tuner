@@ -217,7 +217,7 @@ def run_environment_episode(
             if _response_has_tool_calls(validation, response.message):
                 stop_reason = "final_text_tool_calls_emitted"
                 break
-            if not _extract_text_content(response.message).strip():
+            if not strip_reasoning(_extract_text_content(response.message)).strip():
                 stop_reason = "final_text_missing"
                 break
             final_text_satisfied = True
@@ -362,7 +362,7 @@ def run_environment_episode(
             if final_text_pending:
                 # The model replied on its own after the work; the final
                 # finalize judges that reply.
-                final_text_satisfied = True
+                final_text_satisfied = bool(strip_reasoning(_extract_text_content(response.message)).strip())
             break
 
     final_text, transcript = _final_reply_and_sources(messages, final_response, validation_ok=bool(turns) and _validation_passed(turns[-1].validation))

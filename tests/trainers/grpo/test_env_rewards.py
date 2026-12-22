@@ -57,7 +57,12 @@ def test_thinking_before_a_tool_call_is_not_mixed_text(before_call, score):
 def test_thinking_in_a_multi_turn_episode_costs_nothing_and_hides_no_call():
     reward = build_env_reward_function({"tool_text_mix_penalty": 0.35, "tool_call_parse_reward": 0.1, "no_tool_call_penalty": 0.5})
     episode = f"First the beds.\n</think>\n\n{CALL}\ntool result\nNow I know.\n</think>\n\nBed-2 is free."
-    assert reward([episode], env_passed=[True], expected_tool_names=[["beds_list"]]) == [pytest.approx(1.1)]
+    turns = [
+        {"text": "", "tool_calls": [{"name": "beds_list", "arguments": {}}]},
+        {"text": "Bed-2 is free.", "tool_calls": []},
+    ]
+    scores = reward([episode], parsed_turns=[turns], env_passed=[True], expected_tool_names=[["beds_list"]])
+    assert scores == [pytest.approx(1.1)]
 
 
 def test_thinking_without_a_call_still_counts_as_no_call():
@@ -67,3 +72,15 @@ def test_thinking_without_a_call_still_counts_as_no_call():
         env_passed=[True, True], expected_tool_names=[["beds_list"]] * 2,
     )
     assert scores == [0.5, 0.5]
+
+
+def test_the_reward_uses_the_turns_as_the_rollout_read_them():
+    reward = build_env_reward_function({"tool_text_mix_penalty": 0.35, "tool_call_parse_reward": 0.1, "no_tool_call_penalty": 0.5})
+    look = {"name": "beds_list", "arguments": {}}
+    turns = [
+        [{"text": "Which bed?", "tool_calls": []}],
+        [{"text": "Sure, let me look.</think>", "tool_calls": [look]}],
+        [{"text": "", "tool_calls": [look]}, {"text": "Bed-2 is free.", "tool_calls": []}],
+    ]
+    scores = reward([CALL] * 3, parsed_turns=turns, env_passed=[True] * 3, expected_tool_names=[["beds_list"]] * 3)
+    assert scores == [pytest.approx(0.5), pytest.approx(0.75), pytest.approx(1.1)]
