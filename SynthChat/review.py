@@ -95,14 +95,13 @@ def run_stage_review(
     return review
 
 
-def review_unjudged_steps(environment_trace: Any) -> Optional[Dict[str, Any]]:
+def review_unjudged_steps(judge_trace: Any) -> Optional[Dict[str, Any]]:
     """A review for steps that a rubric judge in the loop could not judge, or None.
 
     Like a final judge without a verdict, this is not a fail, but the example
     must not pass for a judged one.
     """
-    trace = environment_trace.get("judge_trace") if isinstance(environment_trace, dict) else None
-    steps = [entry["turn_index"] for entry in trace or [] if entry.get("passed", True) is None]
+    steps = [entry["turn_index"] for entry in judge_trace or [] if entry.get("passed", True) is None]
     if not steps:
         return None
     return {"stage": "judge_in_loop", "enforce": True, "passed": False, "unjudged": True, "unjudged_steps": steps}

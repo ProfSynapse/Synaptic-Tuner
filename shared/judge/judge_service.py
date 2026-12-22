@@ -85,7 +85,7 @@ def _read_broken_off(
 
     decoder = json.JSONDecoder(object_pairs_hook=unique)
     rest = text.rsplit("</think>", 1)[-1]
-    if "{" not in rest:
+    if "{" not in rest or "<think>" in rest:
         return None
     rest = rest[rest.index("{") + 1 :].lstrip()
     while rest and not rest.startswith("}"):

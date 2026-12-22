@@ -135,8 +135,9 @@ judge_prompt: |
   `metadata.judge.trace[*]`, one entry per step.
 - `prompt`, `system`, `output_schema` and `min_quality_score` cannot sit next to
   `rubric`, and an in-loop rubric does not support `feedback_visible_to_model`
-  or `stop_on_hard_failure`. Naming a rubric switches the judge on; `enabled:
-  false` switches it off.
+  or `stop_on_hard_failure`. It judges the steps of the tool loop, so it is refused when
+  `environment.loop` is off or there is no environment backend. Naming a rubric
+  switches the judge on; `enabled: false` switches it off.
 - `judge_prompt` uses the judge's variables, not the table below: see
   [scenario-authoring.md](scenario-authoring.md). `{transcript}`,
   `{environment_issues_json}`, `{assistant_response_json}` and

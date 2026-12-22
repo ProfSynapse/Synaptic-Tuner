@@ -136,8 +136,8 @@ class OllamaClient(BaseLLMClient):
         try:
             data = self._make_request(payload)
             usage = _ollama_usage(data)
-            content = data["message"]["content"]
-            raw = self._unread_reply(content, data["message"].get("thinking"))
+            content = data["message"].get("content")
+            raw = self._unread_reply(data["message"])
 
             # Parse JSON response
             if not content or not content.strip():

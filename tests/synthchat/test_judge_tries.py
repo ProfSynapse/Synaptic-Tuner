@@ -269,6 +269,8 @@ def test_trouble_anywhere_else_still_gives_no_verdict(rubrics):
         unknown[:-3],  # cut inside an item that is neither the rubric's nor one of the two marks
         whole[: whole.index("Nothing in the thinking")] + '", "score": 1.0, "score": 0.0}, "passed": false}',
         '{"complete": {"reasoning": "x", "score": 0.0}, ' + whole[1:],  # a rubric item twice
+        f"<think>{whole[:-9]}",  # a draft in thinking that never ended
+        f"{whole}\nNo, wait: {whole[:40]}",  # a second answer that broke off
     ]:
         assert _raw_second(rubrics, reply)[0] == "unjudged", reply
 
