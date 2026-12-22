@@ -84,6 +84,9 @@ class RubricLoader:
                 f"Rubric '{rubric_key}' missing required fields: {', '.join(missing)}"
             )
 
+        if dimensions and isinstance(data["pass_threshold"], bool):
+            raise ValueError(f"Rubric '{rubric_key}' pass_threshold must be a number, got {data['pass_threshold']!r}")
+
         return RubricDef(
             key=rubric_key,
             name=data["name"],

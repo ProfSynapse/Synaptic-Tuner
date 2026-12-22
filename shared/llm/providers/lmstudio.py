@@ -161,8 +161,8 @@ class LMStudioClient(BaseLLMClient):
             data = self._make_request(payload)
             usage = usage_from_openai_block(data.get("usage"))
             message = data["choices"][0]["message"]
-            content = message["content"]
-            raw = self._unread_reply(content, message.get("reasoning_content"))
+            content = message.get("content")
+            raw = self._unread_reply(message)
 
             # Parse JSON response
             if not content or not content.strip():

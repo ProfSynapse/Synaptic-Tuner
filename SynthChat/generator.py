@@ -71,7 +71,7 @@ from .parsing import (
     normalize_generated_environment,
     _normalize_generated_assertion,
 )
-from .judge_rubrics import check_judge_rubrics, rubric_source
+from .judge_rubrics import check_judge_rubrics, rubric_judges, rubric_source
 from shared.judge_attempts import without_failed_attempts
 from .llm.client_pool import LLMClientPool
 from .llm.caller import call_llm, call_llm_structured
@@ -624,6 +624,13 @@ class SynthChatGenerator:
         """
         self._validate_snapshot_selection(scenario_key, scenario, max_iterations=max_iterations)
         self._check_judge_rubrics(scenario)
+        if seed_bundle is not None or self._resolve_environment_mode(scenario) not in {"generated", "hybrid"}:
+            # Known before any model call, unless a model still has to write the environment.
+            environment = _deep_merge_dicts((seed_bundle or {}).get("resolved_environment_config"), scenario.get("environment"))
+            loop = (environment or {}).get("loop")
+            self._check_in_loop_rubric(
+                scenario, loop_is_on=self.environment_validator is not None and isinstance(loop, dict) and bool(loop.get("enabled"))
+            )
         prompts = scenario.get("prompts", {})
         # Get all rubrics from scenario config - fully config-driven
         scenario_rubrics = scenario.get("rubrics", {})
@@ -1111,6 +1118,7 @@ class SynthChatGenerator:
             and loop_cfg.get("enabled")
         )
 
+        self._check_in_loop_rubric(scenario, loop_is_on=use_agentic_loop)
         if use_agentic_loop:
             assistant_msg, example, environment_trace = self._generate_agentic_episode(
                 scenario_key=scenario_key,
@@ -1188,6 +1196,9 @@ class SynthChatGenerator:
 
         # Add metadata
         environment_trace = locals().get("environment_trace")
+        # A repair below replaces this record. What the in-loop judge said, or
+        # failed to say, about the episode still holds.
+        in_loop_trace = (environment_trace or {}).get("judge_trace")
         if self.environment_validator is not None and environment_trace is None:
             try:
                 assistant_msg = next(
@@ -1317,10 +1328,10 @@ class SynthChatGenerator:
             example["metadata"]["derivation_summary"] = derived_task_spec.derivation_summary
         if environment_trace is not None:
             example["metadata"]["environment"] = environment_trace
-            if isinstance(environment_trace.get("judge_trace"), list):
+            if isinstance(in_loop_trace, list):
                 example["metadata"]["judge"] = {
                     "in_loop": True,
-                    "trace": environment_trace.get("judge_trace", []),
+                    "trace": in_loop_trace,
                     "feedback_visible_to_model": bool(
                         ((scenario.get("judge") or {}).get("in_loop") or {}).get("feedback_visible_to_model", False)
                     ),
@@ -1349,7 +1360,7 @@ class SynthChatGenerator:
             stage_reviews["final"] = final_review
             if final_review.get("passed") is False and final_review.get("enforce", True):
                 stage_failures.append("final")
-        unjudged_steps = review_unjudged_steps(environment_trace)
+        unjudged_steps = review_unjudged_steps(in_loop_trace)
         if unjudged_steps is not None:
             stage_reviews["judge_in_loop"] = unjudged_steps
         # Without a verdict nothing passes, not even where ``enforce: false`` lets a fail through.
@@ -1413,6 +1424,17 @@ class SynthChatGenerator:
             logger=self.logger,
             load_rubric=self._load_judge_rubric,
         )
+
+    @staticmethod
+    def _check_in_loop_rubric(scenario: Dict[str, Any], *, loop_is_on: bool) -> None:
+        if loop_is_on:
+            return
+        for where, config in rubric_judges(scenario):
+            if where == "judge.in_loop" and config.get("enabled", True):
+                raise ValueError(
+                    "judge.in_loop.rubric judges the steps of the tool loop, and the loop is off: set "
+                    "environment.loop.enabled: true and use an environment backend (--env-backend), or remove the judge"
+                )
 
     def _check_judge_rubrics(self, scenario: Dict[str, Any]) -> None:
         """Fail before any model call when a judge names a rubric it cannot use."""

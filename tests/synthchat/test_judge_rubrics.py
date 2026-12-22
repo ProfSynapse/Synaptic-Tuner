@@ -47,20 +47,23 @@ def _episode():
     return [USER, json.dumps({"content": None, "tool_calls": [call]}), json.dumps({"content": ANSWER, "tool_calls": None})]
 
 
-def _generate(replies, *, rubrics_dir=RUBRICS, change=None):
+def _generate(replies, *, rubrics_dir=RUBRICS, change=None, prepare=None, validator=EnvironmentValidator(backend="local")):
     scenario = ScenarioLoader(SCENARIOS).get_scenario(SCENARIO_KEY)
     if change:
         change(scenario)
     with fake_openai_server(replies) as (port, requests_seen, pending):
-        result = SynthChatGenerator(
+        generator = SynthChatGenerator(
             config_dir=ROOT / "SynthChat" / "config",
             scenarios_dir=SCENARIOS,
             rubrics_dir=rubrics_dir,
             llm_client=LMStudioClient(host="127.0.0.1", port=port, model="local-test-model"),
             engine=None,
-            environment_validator=EnvironmentValidator(backend="local"),
+            environment_validator=validator,
             enable_stage_validation=False,
-        ).generate_single(scenario_key=SCENARIO_KEY, scenario=scenario, max_iterations=1, randomize_params=False)
+        )
+        if prepare:
+            prepare(generator)
+        result = generator.generate_single(scenario_key=SCENARIO_KEY, scenario=scenario, max_iterations=1, randomize_params=False)
     assert pending == []
     return result, [request["body"] for request in requests_seen]
 
@@ -177,6 +180,58 @@ def test_an_in_loop_judge_without_a_verdict_keeps_the_example_out_of_positive_ro
     assert all(_rows(judged).values())
 
 
+def test_a_repaired_episode_keeps_what_its_in_loop_judge_said():
+    """The improver replaces an answer that failed the environment. The missing verdict stays missing."""
+    def in_loop(scenario):
+        del scenario["final_judge"]
+        scenario["judge"] = {"in_loop": {"rubric": "helpdesk_answer", "max_retries": 1}}
+        scenario["rubrics"] = {"response": ["response_quality"]}
+
+    call = json.loads(_episode()[1])["tool_calls"]
+
+    def improver_repairs(generator):
+        generator.enable_stage_validation = True
+
+        def repair(example, stage, rubrics, max_iterations, prompt_context=None, environment_config=None):
+            repaired = {**example, "conversations": [dict(message) for message in example["conversations"]]}
+            if prompt_context is not None:  # the repair of a failed environment
+                repaired["conversations"][-1] = {"role": "assistant", "content": None, "tool_calls": call}
+            return repaired, 1, True
+
+        generator._improve_stage = repair
+
+    guess = json.dumps({"content": "Yes, it is in.", "tool_calls": None})
+    results = [
+        _generate([USER, guess, reply], change=in_loop, prepare=improver_repairs)[0]
+        for reply in ("no idea LOST", json.dumps(_reply()))
+    ]
+    unjudged, judged = results
+    for result in results:
+        assert result.example["metadata"]["environment"]["passed"] is True  # repaired
+        assert len(result.example["metadata"]["judge"]["trace"]) == 1
+    assert unjudged.success is False and unjudged.stage_failures == ["judge_in_loop"]
+    assert unjudged.example["metadata"]["labels"]["filter"]["kto_candidate_label"] is None
+    assert unjudged.example["metadata"]["judge"]["trace"][0]["failed_attempts"][0]["raw_reply"] == "no idea LOST"
+    assert not any(_rows(unjudged).values())
+    assert judged.success is True
+
+
+def test_an_in_loop_rubric_without_a_loop_is_refused_before_any_model_call():
+    def without_loop(scenario):
+        scenario["judge"] = {"in_loop": {"rubric": "helpdesk_answer"}}
+        scenario["environment"]["loop"] = {**scenario["environment"]["loop"], "enabled": False}
+
+    def switched_off(scenario):
+        without_loop(scenario)
+        scenario["judge"]["in_loop"]["enabled"] = False
+
+    with pytest.raises(ValueError, match="judge.in_loop.rubric judges the steps of the tool loop, and the loop is off"):
+        _generate([], change=without_loop)
+    with pytest.raises(ValueError, match="the loop is off"):
+        _generate([], change=lambda scenario: scenario.update(judge={"in_loop": {"rubric": "helpdesk_answer"}}), validator=None)
+    _generate([USER, json.dumps({"content": ANSWER, "tool_calls": None}), json.dumps(_reply())], change=switched_off)
+
+
 def test_no_verdict_is_never_a_success_even_when_the_judge_is_not_enforced():
     def relaxed(scenario):
         scenario["final_judge"] = {"enforce": False, "judge": {"rubric": "helpdesk_answer", "max_retries": 1}}
@@ -260,6 +315,7 @@ def _rubric(change=lambda data: None):
     [
         (lambda data: data.update(judge_prompt="{transcipt}"), r"uses \{transcipt\}, which this judge does not fill"),
         (lambda data: data.update(pass_threshold=75), "pass_threshold must be a number from 0.0 to 1.0"),
+        (lambda data: data.update(pass_threshold=True), "pass_threshold must be a number, got True"),
         (lambda data: data["quality_gate"].update(floor_dims=["honest"]), "names 'honest', which is not one of its dimensions"),
         (lambda data: data["quality_gate"].pop("floor_threshold"), "floor_threshold must be a number"),
         (lambda data: data["quality_gate"].update(floor_dim=["clear"]), "unknown entry: 'floor_dim'"),
@@ -369,12 +425,51 @@ def test_an_item_sent_twice_gives_no_verdict_and_keeps_the_text(client):
     assert client.structured_output([{"role": "user", "content": "u"}], {}).value == _reply()
 
 
-@pytest.mark.parametrize("client,field", [(LMStudioClient(model="m"), "reasoning_content"), (OllamaClient(model="m"), "thinking")])
-def test_a_reply_that_was_only_thinking_is_kept_and_marked(client, field):
-    verdict = _first_read(client, {"content": "", field: "It invented the shelf."})
+@pytest.mark.parametrize("client", _clients(), ids=lambda client: client.provider_name)
+@pytest.mark.parametrize("field", ["reasoning_content", "reasoning", "thinking"])
+@pytest.mark.parametrize("content", [{"content": ""}, {"content": None}, {}], ids=["empty", "null", "absent"])
+def test_a_reply_that_was_only_thinking_is_kept_and_marked(client, field, content):
+    verdict = _first_read(client, {**content, field: "It invented the shelf."})
     assert verdict.passed is None
     assert verdict.failed_attempts[0]["raw_reply"] == "<think>It invented the shelf.</think>"
-    assert _first_read(client, {"content": "", field: ""}).failed_attempts[0]["raw_reply"] is None
+    assert _first_read(client, {**content, field: ""}).failed_attempts[0]["raw_reply"] is None
+
+
+def _unsloth(reply):
+    from shared.llm.providers.unsloth import UnslothClient
+    from shared.llm.usage import LLMCompletionV1
+
+    client = UnslothClient.__new__(UnslothClient)
+    client._adapter_path, client._model = Path("adapter"), None
+    client.chat = lambda *_, **__: LLMCompletionV1(reply, None)
+    return client
+
+
+GOOD, BAD = json.dumps(_reply()), json.dumps(_reply(0.0))
+
+
+@pytest.mark.parametrize(
+    "reply,passed",
+    [
+        (f"<think>Draft: ```json\n{GOOD}\n```</think>```json\n{BAD}\n```", False),  # the final answer counts
+        (f"<think>{BAD}</think>{GOOD}", True),
+        (f"```json\n{GOOD}\n```\nOn reflection:\n```json\n{BAD}\n```", None),  # two answers
+        (f"{GOOD}\nNo, wait: {BAD[:60]}", None),  # a second one that broke off
+        (f"<think>{GOOD}", None),  # never got to an answer
+        (f"Here it is: ```json\n{GOOD}\n``` Done.", True),
+        (json.dumps({**_reply(), "clear": {"reasoning": "It says ```x``` {y}.", "score": 1.0}}), True),
+    ],
+)
+def test_the_unsloth_client_reads_the_final_answer_or_none(reply, passed):
+    verdict = RubricJudge(rubric=_rubric(), llm_clients=[_unsloth(reply)], max_retries=1).judge({})
+    assert verdict.passed is passed
+    if passed is None:
+        assert verdict.failed_attempts[0]["raw_reply"] == reply
+
+
+def test_other_callers_of_the_unsloth_client_read_as_before():
+    fenced = f"```json\n{GOOD}\n```\n```json\n{BAD}\n```"
+    assert _unsloth(fenced).structured_output([{"role": "user", "content": "u"}], {}).value == _reply()
 
 
 def test_a_total_exactly_at_the_threshold_passes():
