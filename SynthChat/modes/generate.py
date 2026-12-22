@@ -8,6 +8,7 @@ Usage: Called by SynthChat.run.main() when command is 'generate'.
 """
 
 import json
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
@@ -20,6 +21,7 @@ from ..utils.logger import get_logger
 from ..engine import ImprovementEngine
 from ..generator import SynthChatGenerator
 from ..targets import _extract_shared_seed_spec, _normalize_target_spec
+from ..tries_file import TriesFile
 from ..result_writer import StreamingResultWriter, generate_output_path, print_summary
 from ..parallel.workers import (
     run_parallel_generation,
@@ -151,6 +153,13 @@ def generate_mode(
         enable_interactions=settings["logging"]["save_interactions"]
     )
 
+    if getattr(args, "resume_tries", False) and not args.output:
+        raise ValueError("--resume-tries needs --output: the file of the run that was interrupted")
+    output_file = Path(args.output) if args.output else generate_output_path(settings)
+    # Workers build their own generators and find the run's output file here.
+    settings["output"] = {**settings["output"], "file": str(output_file)}
+    tries_file = TriesFile(output_file)
+
     # Create generator
     generator = SynthChatGenerator(
         config_dir=config_dir,
@@ -162,7 +171,11 @@ def generate_mode(
         enable_stage_validation=settings["generation"]["stage_validation"],
         logger=logger,
         privacy_settings=settings.get("privacy_preprocess"),
+        tries_file=tries_file,
     )
+    if getattr(args, "resume_tries", False):
+        _resume_tries(generator, tries_file, settings)
+        return
     prompt_opt_metadata = _prepare_prompt_optimization(
         args=args,
         generator=generator,
@@ -234,10 +247,7 @@ def generate_mode(
         args.workers = 1
     results = []
 
-    # Determine output path early so we can stream results to disk
-    output_file = Path(args.output) if args.output else generate_output_path(settings)
-
-    with StreamingResultWriter(output_file, settings) as writer:
+    with _reporting_interrupted_tries(tries_file), StreamingResultWriter(output_file, settings) as writer:
         result_writer = _PromptOptimizationResultWriter(writer.write, prompt_opt_metadata)
         if docs and num_workers > 1:
             # Parallel docs-based generation with multiple workers
@@ -288,6 +298,48 @@ def generate_mode(
 
     # Print summary
     print_summary(results, output_file)
+
+
+@contextmanager
+def _reporting_interrupted_tries(tries_file: TriesFile):
+    """However the run ends, drop the tries file when it is complete or say how to finish it."""
+    try:
+        yield
+    finally:
+        if not tries_file.remove_if_complete():
+            interrupted = tries_file.interrupted()
+            if interrupted:
+                print(
+                    f"\n{len(interrupted)} example(s) stopped before their last try. They have no row in "
+                    f"{tries_file.output_file}; their finished tries are in {tries_file.path}. To go on from the next "
+                    "try, run the same command with --resume-tries and the same --output."
+                )
+
+
+def _resume_tries(generator: SynthChatGenerator, tries_file: TriesFile, settings: Dict[str, Any]) -> None:
+    """Finish the interrupted examples of an earlier run. Starts no new ones."""
+    interrupted = tries_file.interrupted()
+    print(f"Resuming {len(interrupted)} interrupted example(s) from {tries_file.path}")
+    if not interrupted:
+        tries_file.remove_if_complete()
+        return
+    results = []
+    with _reporting_interrupted_tries(tries_file), StreamingResultWriter(tries_file.output_file, settings) as writer:
+        for episode in interrupted:
+            scenario_key = episode.job["scenario_key"]
+            if generator.scenario_edited(episode):
+                print(
+                    f"\nScenario '{scenario_key}' was edited after this example started. The example goes on with the "
+                    "scenario it started with; new examples use the edited one."
+                )
+            try:
+                result = generator.continue_tries(episode)
+            except Exception as exc:  # one bad example must not hold up the others
+                print(f"\nCould not go on with an example of '{scenario_key}': {exc}\nIt is kept for the next resume.")
+                continue
+            writer.write(result)
+            results.append(result)
+    print_summary(results, tries_file.output_file)
 
 
 def _prepare_prompt_optimization(args, *, generator, scenarios_dir: Path, config_dir: Path) -> Optional[Dict[str, Any]]:
