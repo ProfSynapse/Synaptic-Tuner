@@ -855,6 +855,7 @@ def _build_sft_turn_rows(
     ``reasoning_tokens``. Rejected targets stay as context, and so does a step
     whose thinking the limit ended or that is longer than the limit: without
     its thinking, also where ``reasoning.include_earlier`` keeps the others'.
+    With ``resend_reasoning`` the steps after it are no targets either.
     """
     _init_tool_loading_stats(tool_loading_stats)
     reasoning = reasoning or ReasoningOptions()
@@ -868,6 +869,10 @@ def _build_sft_turn_rows(
     mistake_turns = set() if keep_tool_loading_mistakes else _tool_loading_mistake_turns(trace)
     limited_turns = left_out_by_limit(trace)
     limited_positions = {assistant_positions[turn] for turn in limited_turns if turn in assistant_positions}
+    native = (((row.get("metadata") or {}).get("environment") or {}).get("native_teacher")) or {}
+    if limited_turns and native.get("resend_reasoning"):
+        # The model read that thought again in every later step, and their rows can't hold it.
+        limited_turns = {turn for turn in assistant_positions if turn >= min(limited_turns)}
     tool_lists = _tool_lists_by_turn(trace)
     captured = _captured_reasoning(trace)
     rows: List[Dict[str, Any]] = []

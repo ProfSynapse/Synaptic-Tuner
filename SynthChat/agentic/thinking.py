@@ -5,19 +5,23 @@ Purpose: ``assistant_generation.thinking``: thinking switched on or off with
          every request for an answer, and optionally a limit after which the
          server ends the thought with a closing line. The judge never gets it.
          A step whose thought the limit ended, or that is longer than the limit,
-         is marked, so it is not trained on.
+         is marked, so it is not trained on. Thinking longer than the limit
+         fails the example.
 Usage: Checked by generator.py before any model call, used by NativeTeacher in
        episode.py; scripts/project_rollout_datasets.py reads the mark.
 """
 
+import re
 from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from ..tries import CHAT_MARKER
 
 # On an assistant message: whether the limit ended its thinking.
 LIMIT_MARK = "thinking_ended_by_limit"
-# On an assistant message whose thinking is longer than the limit without the closing line in it.
+# On an assistant message with thinking longer than the limit.
 OVER_MARK = "thinking_over_limit"
+# Any tag. Which one ends a thought depends on the model's chat template, so no list of names can be complete.
+_TAG = re.compile(r"</?[A-Za-z_][^<>\s]*>")
 _WHERE = "assistant_generation.thinking"
 _KEYS = {"enabled", "limit_tokens", "closing"}
 
@@ -45,12 +49,12 @@ def thinking_settings(scenario: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
             raise ValueError(f"{_WHERE}.limit_tokens must be below assistant_generation.max_tokens, which also holds the answer")
         if not isinstance(closing, str) or not closing.strip():
             raise ValueError(f"{_WHERE}.closing must be a non-empty text")
-        marker = CHAT_MARKER.search(closing)
+        marker = CHAT_MARKER.search(closing) or _TAG.search(closing)
         if marker:
             # The server ends the thought itself, and stops writing the line where an end tag begins.
             raise ValueError(
-                f"{_WHERE}.closing can't hold a chat marker ({closing[marker.start():marker.start() + 12].split()[0]}): "
-                "the saved thinking would never have the whole line, so no step could be recognised. Leave the tag out"
+                f"{_WHERE}.closing can't hold a tag or chat marker ({closing[marker.start():marker.start() + 24].split()[0]}): "
+                "the saved thinking would never have the whole line, so no step could be recognised. Leave it out"
             )
     return dict(raw)
 
@@ -95,12 +99,13 @@ class ThinkingLimit:
         limit = self.settings["limit_tokens"]
         closing = self.settings["closing"].strip()
         # Anywhere in it: some servers join several thoughts of one reply, and the limit can end any of them.
-        ended = closing in thinking
-        over = False
-        # Fewer characters than tokens allowed can't be too many tokens. Counted again, a text
-        # can take a few more tokens than the model used for it.
-        if not ended and len(thinking.encode("utf-8")) > limit:
-            over = self.client.count_tokens(thinking) > limit + max(8, limit // 10)
+        *cut, rest = thinking.split(closing)
+        ended = bool(cut)
+        # No stretch of the thinking may be longer than the limit, also when a closing line is there:
+        # a model can write that line itself and go on. The server cut the stretches before a closing
+        # line at the limit, and counted again a text can take a few more tokens than the model used
+        # for it, so those get a tenth more. They are never trained on.
+        over = self._longer(rest, limit) or any(self._longer(part, limit + max(8, limit // 10)) for part in cut)
         if isinstance(message, dict):
             message[LIMIT_MARK] = ended
             if over:
@@ -110,6 +115,10 @@ class ThinkingLimit:
         if not ended and closing in reply:
             return "the closing line is in the reply itself: the server doesn't keep thinking apart from it"
         return None
+
+    def _longer(self, text: str, tokens: int) -> bool:
+        # Fewer bytes than tokens allowed can't be too many tokens, so that needs no request.
+        return len(text.encode("utf-8")) > tokens and self.client.count_tokens(text) > tokens
 
     def summary(self) -> Dict[str, Any]:
         summary = dict(self.settings)

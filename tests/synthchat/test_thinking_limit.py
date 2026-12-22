@@ -83,9 +83,11 @@ def rubrics(tmp_path):
     return tmp_path
 
 
-def _scenario(thinking, **changes):
+def _scenario(thinking, resend_reasoning=False, **changes):
     scenario = ScenarioLoader(SCENARIOS).get_scenario(SCENARIO)
     generation = {**scenario["assistant_generation"], **({} if thinking is None else {"thinking": thinking})}
+    if resend_reasoning:
+        generation["resend_reasoning"] = True
     return {**scenario, "assistant_generation": generation, **changes}
 
 
@@ -163,46 +165,120 @@ def test_thinking_that_was_switched_off_fails_the_answer_and_is_not_exported(rub
     assert "THOUGHT" not in json.dumps([rows[name] for name in ("sft", "kto", "grpo", "dpo")])
 
 
-def test_thinking_longer_than_the_limit_is_left_out_without_failing_the_answer(rubrics, tmp_path, monkeypatch, capsys):
-    # The server ignores the limit, or the reply had several thoughts that each stayed below it: nobody can tell.
-    result, _, counted = _run([USER, *_thinks("Load it.", "Set it.", "word " * 59 + "TOOLONG")], rubrics)
-    assert result.success, result.stage_failures
+def _steps(result):
     raw = [turn["raw"] for turn in result.example["conversation_trace"] if turn["kind"] == "assistant_response"]
-    assert [(step["thinking_ended_by_limit"], step.get("thinking_over_limit", False)) for step in raw] == [
-        (False, False), (False, False), (False, True),
-    ]
-    assert _summary(result) == {**LIMITED, "steps_ended_by_limit": 0, "steps_over_limit": 1, "problems": []}
-    assert len(counted) == 1 and counted[0]["model"] == "local-test-model"
-    summary, rows = _export(tmp_path, monkeypatch, capsys, result, "--sft-projection", "per_turn", "--grpo-projection", "tool_turns")
-    assert [row["metadata"]["turn_index"] for row in rows["sft"]] == [1, 2] and "TOOLONG" not in json.dumps(rows["sft"])
-    assert rows["kto"] == rows["grpo"] == rows["dpo"] == []
-    assert summary["sft_thinking_limit_turns_skipped"] == 1 and summary["thinking_limit_episodes"] == 1
+    return [(step["thinking_ended_by_limit"], step.get("thinking_over_limit", False)) for step in raw]
 
 
-def test_two_fair_thoughts_in_one_reply_do_not_fail_the_answer(rubrics):
-    # Some servers join them into one field. Each stayed below the limit of 100.
-    limit = {"enabled": True, "limit_tokens": 100, "closing": CLOSING}
-    result, _, _ = _run([USER, *_thinks("Load it.", "word " * 160, "Say it.")], rubrics, thinking=limit)
+FINE, ENDED, OVER, ENDED_AND_OVER = (False, False), (True, False), (False, True), (True, True)
+ALL_FLAGS = (("--sft-projection", "per_turn"), ("--sft-projection", "per_turn", "--grpo-projection", "tool_turns"), ("--include-failed-tries",), ())
+
+
+@pytest.mark.parametrize(
+    ("limit", "thought", "step"),
+    [
+        (20, "word " * 20 + "TOOLONG", OVER),  # one token more
+        (100, "word " * 160, OVER),  # also two fair thoughts of 80 that a server joined: nobody can tell
+        # What a server leaves that stops writing the closing line at a tag it takes for the end of the thought.
+        (20, "word " * 20 + "Enough thought,", OVER),
+        # The model wrote the closing line itself and went on.
+        (20, f"{CLOSING} " + "word " * 21, ENDED_AND_OVER),
+        (20, "word " * 60 + CLOSING, ENDED_AND_OVER),
+    ],
+    ids=["one token over", "several thoughts in one reply", "half a closing line", "closing line quoted early", "closing line quoted late"],
+)
+def test_thinking_longer_than_the_limit_fails_the_answer_and_is_not_exported(rubrics, tmp_path, monkeypatch, capsys, limit, thought, step):
+    settings = {**LIMITED, "limit_tokens": limit}
+    result, requests, _ = _run([USER, *_thinks("Load it.", "Set it.", thought)], rubrics, thinking=settings)
+    assert result.success is False and result.stage_failures == ["native_thinking_over_limit"]
+    # Found at the end: the answer was finished, and its environment passed.
+    assert len(requests) == 4 and result.example["metadata"]["environment"]["passed"] is True
+    assert _steps(result) == [FINE, FINE, step]
+    assert _summary(result) == {**settings, "steps_ended_by_limit": int(step[0]), "steps_over_limit": 1, "problems": []}
+    # No KTO positive, and no negative either: the answer itself was right.
+    assert result.example["metadata"]["labels"]["filter"]["kto_candidate_label"] is None
+    for flags in ALL_FLAGS:
+        _, rows = _export(tmp_path, monkeypatch, capsys, result, *flags)
+        assert rows["sft"] == rows["kto"] == rows["grpo"] == rows["dpo"] == [], flags
+
+
+@pytest.mark.parametrize(
+    ("thought", "step", "counted"),
+    [
+        ("word " * 20, FINE, 1),  # exactly the limit
+        ("Short thought.", FINE, 0),  # fewer bytes than tokens allowed: not even counted
+        # The server cut it at the limit. Counted again, that text can take a few more tokens.
+        ("word " * 20 + CLOSING, ENDED, 1),
+        ("word " * 28 + CLOSING, ENDED, 1),
+        # A second thought after the one that the limit ended.
+        (f"{CUT} One more thing. Fine.", ENDED, 2),
+    ],
+    ids=["at the limit", "short", "ended by the limit", "ended, counted a few tokens higher", "ended, then a second thought"],
+)
+def test_thinking_within_the_limit_or_ended_by_it_is_a_pass(rubrics, tmp_path, monkeypatch, capsys, thought, step, counted):
+    result, _, requests = _run([USER, *_thinks("Load it.", thought, "Say it.")], rubrics)
     assert result.success, result.stage_failures
-    assert _summary(result) == {**limit, "steps_ended_by_limit": 0, "steps_over_limit": 1, "problems": []}
-
-
-def test_the_closing_line_counts_wherever_it_is_in_the_thinking(rubrics, tmp_path, monkeypatch, capsys):
-    # A second thought after the one that the limit ended.
-    result, _, counted = _run([USER, *_thinks("Load it.", f"{CUT} One more thing. Fine.", "Say it.")], rubrics)
-    raw = [turn["raw"] for turn in result.example["conversation_trace"] if turn["kind"] == "assistant_response"]
-    assert [step["thinking_ended_by_limit"] for step in raw] == [False, True, False] and counted == []
-    assert result.success and _summary(result)["steps_ended_by_limit"] == 1
-    _, rows = _export(tmp_path, monkeypatch, capsys, result, "--sft-projection", "per_turn")
-    assert [row["metadata"]["turn_index"] for row in rows["sft"]] == [1, 3] and CLOSING not in json.dumps(rows["sft"])
-
-
-def test_a_thought_near_the_limit_is_fine_and_a_short_one_is_not_even_counted(rubrics):
-    # Counted again, a text can take a few more tokens than the model used for it.
-    result, _, counted = _run([USER, *_thinks("word " * 28, "Short thought.", "")], rubrics)
-    assert result.success and len(counted) == 1
-    assert _summary(result)["steps_ended_by_limit"] == _summary(result)["steps_over_limit"] == 0
+    assert _steps(result) == [FINE, step, FINE] and len(requests) == counted
+    assert _summary(result) == {**LIMITED, "steps_ended_by_limit": int(step[0]), "steps_over_limit": 0, "problems": []}
     assert "thinking_over_limit" not in json.dumps(result.example["conversation_trace"])
+    # Only the step that the limit ended is no training target.
+    _, rows = _export(tmp_path, monkeypatch, capsys, result, "--sft-projection", "per_turn")
+    assert [row["metadata"]["turn_index"] for row in rows["sft"]] == ([1, 3] if step is ENDED else [1, 2, 3])
+    assert CLOSING not in json.dumps(rows["sft"])
+
+
+def test_the_token_count_names_the_model(rubrics):
+    _, _, counted = _run([USER, *_thinks("Load it.", "word " * 20, "Say it.")], rubrics)
+    assert counted == [{"model": "local-test-model", "content": ("word " * 20).strip(), "add_special": False}]
+
+
+def _whole_run(tmp_path, monkeypatch, capsys, replies, examples):
+    """``generate`` and then the export, as a person runs them. Returns what was printed and the exported rows."""
+    from SynthChat import run
+
+    (tmp_path / "garden_reply.yaml").write_text(yaml.safe_dump(RUBRIC), encoding="utf-8")
+    (tmp_path / "scenarios").mkdir()
+    (tmp_path / "scenarios" / "one.yaml").write_text(yaml.safe_dump({"scenarios": {"garden": _scenario(LIMITED)}}), encoding="utf-8")
+    (tmp_path / "targets.json").write_text(json.dumps({"garden": examples}), encoding="utf-8")
+    output = tmp_path / "run.jsonl"
+    with llama_server(replies) as (port, _, pending):
+        client = LlamaServerClient(host="127.0.0.1", port=port, model="local-test-model")
+        monkeypatch.setattr(run, "create_llm_client", lambda *_, **__: client)
+        argv = ["synthchat", "generate", "--output", str(output), "--rubrics-dir", str(tmp_path), "--env-backend", "local"]
+        argv += ["--config-dir", str(ROOT / "SynthChat" / "config"), "--scenarios-dir", str(tmp_path / "scenarios")]
+        monkeypatch.setattr(sys, "argv", [*argv, "--targets-file", str(tmp_path / "targets.json"), "--max-iterations", "1"])
+        run.main()
+        assert pending == []
+    printed = capsys.readouterr().out
+    names = ("canonical", "kto", "grpo", "sft", "dpo")
+    outputs = [part for name in names for part in (f"--{name}-output", str(tmp_path / f"{name}.jsonl"))]
+    monkeypatch.setattr(sys, "argv", ["project", "--input", str(output), *outputs, "--sft-projection", "per_turn"])
+    assert proj.main() == 0
+    capsys.readouterr()
+    return printed, {name: [json.loads(line) for line in (tmp_path / f"{name}.jsonl").read_text(encoding="utf-8").splitlines()] for name in names}
+
+
+LONG = "word " * 400
+
+
+def test_a_run_on_a_server_that_ignores_the_limit_passes_nothing_and_says_why(tmp_path, monkeypatch, capsys):
+    replies = [reply for _ in range(3) for reply in (USER, *_thinks(LONG, LONG, LONG))]
+    printed, rows = _whole_run(tmp_path, monkeypatch, capsys, replies, examples=3)
+    assert "Passed: 0 (0.0%)" in printed and "Failed: 3 (100.0%)" in printed
+    assert printed.count("[garden] thinking over the limit, or several thoughts in one reply (steps=3)") == 3
+    assert len(rows["canonical"]) == 3 and rows["sft"] == rows["kto"] == rows["grpo"] == rows["dpo"] == []
+
+
+def test_a_run_counts_only_the_answer_over_the_limit_as_failed(tmp_path, monkeypatch, capsys):
+    clean, ended, over = _thinks("Load it.", "Set it.", "Say it."), _thinks("Load it.", CUT, "Say it."), _thinks("Load it.", LONG, "Say it.")
+    printed, rows = _whole_run(tmp_path, monkeypatch, capsys, [USER, *clean, USER, *ended, USER, *over], examples=3)
+    assert "Passed: 2 (66.7%)" in printed and "Failed: 1 (33.3%)" in printed
+    assert printed.count("thinking over the limit") == 1
+    # The clean answer whole, and the one the limit ended without that step.
+    assert [row["source_example_id"] for row in rows["sft"]] == [
+        "run.jsonl:0:turn1", "run.jsonl:0:turn2", "run.jsonl:0:turn3", "run.jsonl:1:turn1", "run.jsonl:1:turn3",
+    ]
+    assert LONG.strip() not in json.dumps(rows["sft"]) and CLOSING not in json.dumps(rows["sft"])
 
 
 def test_a_server_that_does_not_keep_thinking_apart_fails_the_answer(rubrics):
@@ -245,8 +321,13 @@ def test_an_answer_that_failed_on_its_last_step_is_in_no_training_export(rubrics
         ({**LIMITED, "limit_tokens": 4096}, "must be below assistant_generation.max_tokens"),
         ({**LIMITED, "closing": " "}, "closing must be a non-empty text"),
         # The server stops writing the line at the end tag, so the whole line would never be found.
-        ({**LIMITED, "closing": "I have to give the solution now.\n</think>\n\n"}, r"closing can't hold a chat marker \(</think>\)"),
-        ({**LIMITED, "closing": "Enough.<|im_end|>"}, "closing can't hold a chat marker"),
+        ({**LIMITED, "closing": "I have to give the solution now.\n</think>\n\n"}, r"closing can't hold a tag or chat marker \(</think>\)"),
+        ({**LIMITED, "closing": "Enough.<|im_end|>"}, "closing can't hold a tag or chat marker"),
+        # Which tag ends a thought depends on the model, so every tag is refused, not a list of names.
+        ({**LIMITED, "closing": "Enough.</seed:think>"}, r"closing can't hold a tag or chat marker \(</seed:think>\)"),
+        ({**LIMITED, "closing": "Enough.\n</longcat_think>\n"}, r"closing can't hold a tag or chat marker \(</longcat_think>\)"),
+        ({**LIMITED, "closing": "Enough. </thought>"}, r"closing can't hold a tag or chat marker \(</thought>\)"),
+        ({**LIMITED, "closing": "Enough. <answer>"}, r"closing can't hold a tag or chat marker \(<answer>\)"),
     ],
 )
 def test_bad_settings_are_named(rubrics, thinking, message):
@@ -298,6 +379,15 @@ def test_only_the_step_that_the_limit_ended_stays_out_of_per_turn_rows(rubrics, 
     assert summary["sft_thinking_limit_turns_skipped"] == 1 and summary["thinking_limit_episodes"] == 1
     # The other rows stand for the whole answer.
     assert rows["kto"] == rows["grpo"] == rows["dpo"] == [] and len(rows["canonical"]) == 1
+
+
+def test_steps_that_read_the_cut_off_thought_again_stay_out_too(rubrics, tmp_path, monkeypatch, capsys):
+    # With resend_reasoning the model gets its earlier thinking back with every request.
+    result, requests, _ = _run([USER, *_thinks("Load it.", CUT, "As I worked out above. Say it.")], rubrics, resend_reasoning=True)
+    assert result.success and CUT in [message.get("reasoning_content") for message in requests[3]["messages"]]
+    summary, rows = _export(tmp_path, monkeypatch, capsys, result, "--sft-projection", "per_turn", "--sft-include-earlier-reasoning")
+    assert [row["metadata"]["turn_index"] for row in rows["sft"]] == [1]
+    assert summary["sft_thinking_limit_turns_skipped"] == 2 and "worked out above" not in json.dumps(rows["sft"])
 
 
 def test_the_cut_off_thought_is_not_kept_as_context_either(rubrics, tmp_path, monkeypatch, capsys):

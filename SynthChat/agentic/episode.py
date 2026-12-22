@@ -574,6 +574,10 @@ def generate_agentic_episode(
         environment_trace["native_teacher"] = native.summary()
         if native.thinking is not None and native.thinking.problems:
             stage_failures.append("native_thinking_settings_ignored")
+        if native.thinking is not None and native.thinking.steps_over_limit:
+            # Found at the end and not at the step: the answer is finished and kept, but it is no pass.
+            stage_failures.append("native_thinking_over_limit")
+            log_stage(scenario_key, "thinking", "over the limit, or several thoughts in one reply", extra=f"steps={native.thinking.steps_over_limit}")
         if native.invalid_calls:
             stage_failures.append("native_call_invalid")
         if native.truncated_replies:
