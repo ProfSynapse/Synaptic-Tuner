@@ -294,8 +294,9 @@ assistant_generation:
   steps and any `limit_problems`.
 - Such a step is never a training target, since its last words are not the model's own.
   Per-turn SFT rows leave out that step and keep the others
-  (`sft_thinking_limit_turns_skipped`). Every other export stands for the whole answer
-  and leaves out the episode (`thinking_limit_episodes`).
+  (`sft_thinking_limit_turns_skipped`). Every other export has the whole episode in one
+  row, which would teach the cut-off thinking with it, so it leaves out the episode
+  (`thinking_limit_episodes`).
 - Any other provider is refused before the first model call. The server itself ignores the
   limit without saying so when the model's chat template has no thinking, or when it is
   too old to know the setting. Thinking that is longer than the limit without the closing
