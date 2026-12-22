@@ -193,6 +193,10 @@ class JudgeService:
         if not rubric.dimensions:
             raise ValueError(f"{where} has no dimensions: list each one with a key, a name and a weight")
         self.schema_builder.build([rubric])
+        for dimension in rubric.dimensions:
+            name = dimension.get("name")
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError(f"{where} dimension '{dimension['key']}' needs a name: the label a person reads beside its score")
         self._validate_dimension_weights(rubric)
         if rubric.guidance is not None and not isinstance(rubric.guidance, (bool, str)):
             raise ValueError(f"{where} guidance must be true, or the instructions for writing it")
