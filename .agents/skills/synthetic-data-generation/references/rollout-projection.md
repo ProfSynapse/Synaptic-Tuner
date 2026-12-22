@@ -2,6 +2,10 @@
 
 The [rollout dataset projector](../../../SynthChat/scripts/project_rollout_datasets.py) turns saved environment-rollout artifacts into training datasets. It always writes canonical, KTO, and GRPO outputs, and can optionally write a full multi-turn SFT output. A config-driven filter engine lets you curate which rollouts reach each projection target.
 
+A rollout is a **quality positive** when its environment passed and nothing in its generation failed: no stage in `metadata.labels.filter.stage_failures`, and no failed review in `metadata.stage_reviews`. `generate` also writes examples that failed. One that failed for any reason, such as a reply cut off at the token limit on its last step, is in no SFT, GRPO or DPO output and is no KTO positive.
+
+An earlier projector only looked at the environment and the reviews, so files it wrote can hold rows from failed examples. [find_failed_example_rows.py](../../../SynthChat/scripts/find_failed_example_rows.py) lists them: `python SynthChat/scripts/find_failed_example_rows.py --rollouts run.jsonl --export sft.jsonl --export grpo.jsonl`. `--rollouts` takes the files `generate` wrote, or the canonical output. Without them it can only list rows whose last thought stops in the middle of a sentence, which is a hint and no proof.
+
 This reference covers three things:
 
 1. The generic, config-driven **rollout-filter engine** (`--filter-config`)

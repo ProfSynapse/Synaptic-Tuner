@@ -160,9 +160,19 @@ def _attach_judge_metadata(projected: Dict[str, Any], source: Dict[str, Any]) ->
     return projected
 
 
+def _failed_stages(metadata: Dict[str, Any]) -> List[str]:
+    """Every stage that generation said failed, also one without a review or an environment result of its own.
+
+    A reply cut off at the token limit on the last step is such a failure: the
+    environment has passed by then, and no review looks at it.
+    """
+    failed = ((metadata.get("labels") or {}).get("filter") or {}).get("stage_failures") or []
+    return sorted({str(stage) for stage in failed} | set(_stage_failures(metadata)))
+
+
 def _is_quality_positive(metadata: Dict[str, Any]) -> bool:
     environment = metadata.get("environment") or {}
-    return bool(environment.get("passed")) and not _stage_failures(metadata)
+    return bool(environment.get("passed")) and not _failed_stages(metadata)
 
 
 def _is_meaningful_negative(metadata: Dict[str, Any]) -> bool:
