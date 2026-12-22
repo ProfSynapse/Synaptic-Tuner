@@ -16,8 +16,13 @@ canonical output. Without them nothing says which example failed; then
 sentence, which is only a hint.
 
 It also lists the rows that hold half of a character, as a text cut in the
-middle of an emoji leaves it. An earlier export wrote such rows, and one of
-them makes the whole file unreadable for ``datasets``.
+middle of an emoji leaves it, also inside JSON kept as text such as tool
+arguments. An earlier export wrote such rows, and one of them makes the whole
+file unreadable for ``datasets`` or stops the tokenizer.
+
+Rows are named after their input file, so two ``--rollouts`` files with the
+same name are refused. A canonical output made from two such files can't be
+checked.
 
 Prints one JSON report and returns 1 when a row was found.
 """
@@ -35,7 +40,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from SynthChat.scripts.project_rollout_datasets import _HALF_CHARACTER, _iter_records, _stage_failures  # noqa: E402
+from SynthChat.scripts.project_rollout_datasets import _iter_records, _stage_failures, holds_half_character  # noqa: E402
 
 # "run.jsonl:4", "run.jsonl:4:turn2" (SFT), "run.jsonl:4:turn:2" (GRPO) and "run.jsonl:4:try1" (KTO).
 _EXAMPLE_ID = re.compile(r"^(.*?:\d+)(?::(?:turn:?\d+|try\d+))*$")
@@ -96,7 +101,7 @@ def check_export(path: Path, failed: Dict[str, Dict[str, Any]], with_rollouts: b
             thought = last_thought(row)
             if thought is not None and not _ENDS_A_SENTENCE.search(thought.strip()):
                 mid_sentence.append(row_id)
-            if _HALF_CHARACTER.search(json.dumps(row, ensure_ascii=False)):
+            if holds_half_character(row):
                 half_character.append(row_id)
     report: Dict[str, Any] = {"rows": rows}
     if with_rollouts:
@@ -113,6 +118,11 @@ def main() -> int:
     args = parser.parse_args()
     if not args.rollouts and not args.export:
         parser.error("give --rollouts, --export or both")
+    names = [Path(item).name for item in args.rollouts]
+    twice = sorted({name for name in names if names.count(name) > 1})
+    if twice:
+        # Rows are named after their file, so two files with one name can't be told apart.
+        parser.error(f"two --rollouts files are called {twice[0]}: check them one at a time")
     failed = failed_examples([Path(item) for item in args.rollouts])
     exports = {item: check_export(Path(item), failed, bool(args.rollouts)) for item in args.export}
     report: Dict[str, Any] = {}
