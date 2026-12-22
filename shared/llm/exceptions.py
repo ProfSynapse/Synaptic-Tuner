@@ -18,6 +18,30 @@ class LLMResponseError(LLMError):
         self.raw_response = raw_response
 
 
+class LLMRequestRefused(LLMResponseError):
+    """The server refused this very request, for example because it does not fit the context.
+
+    Sending the same request again gets the same answer. ``detail`` is what the
+    server said, when it said something.
+    """
+    def __init__(self, message: str, *, status_code: int, detail: str | None = None):
+        super().__init__(message)
+        self.status_code = status_code
+        self.detail = detail
+
+
+def request_refused(error: BaseException) -> LLMRequestRefused | None:
+    """The refusal behind an error, however often it was wrapped on the way up."""
+    seen = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        if isinstance(current, LLMRequestRefused):
+            return current
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return None
+
+
 class LLMConfigError(LLMError):
     """Raised when LLM client configuration is invalid."""
     pass

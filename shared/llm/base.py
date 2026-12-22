@@ -11,6 +11,7 @@ the return value as a bare ``str`` or ``dict``.
 """
 
 import json
+import re
 from abc import ABC, abstractmethod
 from typing import Dict, Any, List, Optional
 
@@ -43,6 +44,25 @@ class BaseLLMClient(ABC):
             return found
 
         return json.loads(text, object_pairs_hook=unique if enforce_schema else None)
+
+    @staticmethod
+    def _http_error(message: str, response: Any) -> Exception:
+        """The error for a failed HTTP request: a refusal when repeating it cannot help."""
+        from .exceptions import LLMRequestRefused, LLMResponseError
+
+        status = getattr(response, "status_code", None)
+        try:
+            detail = str(response.text or "").strip()[:500]
+        except Exception:
+            detail = ""
+        too_long = re.search(
+            r"context.{0,20}(?:length|size|window|overflow)|prompt is too long|too many tokens|maximum.{0,20}tokens",
+            detail,
+            re.IGNORECASE,
+        )
+        if isinstance(status, int) and (status in (400, 413, 422) or (status >= 400 and too_long)):
+            return LLMRequestRefused(message, status_code=status, detail=detail or None)
+        return LLMResponseError(message)
 
     @staticmethod
     def _unread_reply(content: Any, thinking: Any = None) -> Optional[str]:

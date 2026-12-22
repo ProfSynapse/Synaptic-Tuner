@@ -10,7 +10,8 @@ Usage: modes/generate.py opens it next to the output; tries.py writes it;
 One JSON object per line. A ``job`` record holds everything before the answer
 (so a resumed try starts from exactly the same point) and each ``try`` record a
 whole try, its verdict and the private feedback for the next one.
-``episode_finished`` is true on an episode's last try. An episode without such
+``episode_finished`` is true on an episode's last try, and a ``stopped`` record
+says why no further try could be made. An episode without such
 a record, or whose row never reached the output, was interrupted: it has no row
 in the output, so nothing can take it for a pass or export it. The file is not
 a dataset: its records have no top-level metadata and its name does not end in
@@ -40,6 +41,8 @@ class SavedEpisode:
     attempts: List[Dict[str, Any]] = field(default_factory=list)
     next_feedback: Optional[str] = None
     finished: bool = False
+    # Why the next try could not be made, when the server refused it.
+    stopped: Optional[Dict[str, Any]] = None
 
 
 class TriesFile:
@@ -62,6 +65,9 @@ class TriesFile:
                 "next_feedback": next_feedback,
             }
         )
+
+    def write_stopped(self, episode_id: str, stopped: Dict[str, Any]) -> None:
+        self._append({"record": "stopped", "episode_id": episode_id, "stopped": stopped})
 
     def _append(self, record: Dict[str, Any]) -> None:
         line = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
@@ -87,6 +93,9 @@ class TriesFile:
                 found[record["episode_id"]] = SavedEpisode(record["episode_id"], record["job"])
                 continue
             episode = found[record["episode_id"]]
+            if record["record"] == "stopped":
+                episode.stopped, episode.finished = record["stopped"], True
+                continue
             episode.attempts.append(record["attempt"])
             episode.next_feedback = record["next_feedback"]
             episode.finished = record["episode_finished"]

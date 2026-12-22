@@ -36,6 +36,8 @@ class RubricVerdict:
     failed_floors: List[str] = field(default_factory=list)
     # Marks beside the rubric ({key, name, reasoning, score}); no part of its verdict.
     side_items: Optional[List[Dict[str, Any]]] = None
+    # The reply as it came, when it went wrong inside those marks only.
+    broken_off_reply: Optional[str] = None
     raw_output: Optional[Dict[str, Any]] = None
     error: Optional[str] = None
     latency_s: Optional[float] = None
@@ -63,6 +65,7 @@ class RubricVerdict:
             "metadata": dict(self.metadata),
             "failed_attempts": [dict(item) for item in self.failed_attempts],
             **({} if self.side_items is None else {"side_items": [dict(item) for item in self.side_items]}),
+            **({} if self.broken_off_reply is None else {"broken_off_reply": self.broken_off_reply}),
         }
 
 
@@ -159,6 +162,7 @@ class RubricJudge:
                 verdict.failed_floors = list(score.failed_floors or [])
                 verdict.raw_output = result.raw_output
                 verdict.side_items = result.side_items
+                verdict.broken_off_reply = result.raw_text
                 verdict.metadata = {
                     "client_index": client_index,
                     "attempt": attempt,

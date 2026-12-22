@@ -11,6 +11,7 @@ Architecture:
     Integrates with engine.py for quality control
 """
 
+import hashlib
 import json
 import uuid
 from datetime import datetime, timezone
@@ -36,7 +37,16 @@ from .targets import (
     _normalize_target_spec,
     _apply_stage_review_result,
 )
-from .tries import OUTPUT_CHECK, THINKING_CHECK, TrySettings, check_clean_worlds, run_tries, try_settings, with_private_text
+from .tries import (
+    OUTPUT_CHECK,
+    THINKING_CHECK,
+    HadFeedback,
+    check_clean_worlds,
+    run_tries,
+    standing_instructions,
+    try_settings,
+    with_private_text,
+)
 from .tries_file import SavedEpisode, TriesFile
 from .workspace.renderer import render_workspace_prompt
 from shared.environments.history import parse_history
@@ -227,6 +237,7 @@ class SynthChatGenerator:
                 scenarios that allow more than one (final_judge.judge.tries).
         """
         self.tries_file = tries_file
+        self._rubrics_dir = Path(rubrics_dir)
         if input_snapshot is not None:
             if type(input_snapshot) is not WorkflowInputSnapshot:
                 raise TypeError("input_snapshot must be an exact WorkflowInputSnapshot")
@@ -1111,7 +1122,7 @@ class SynthChatGenerator:
         self._check_judge_rubrics(scenario)
         started_with = job.pop("rubrics")
         for where, sha256 in self._rubric_hashes(scenario).items():
-            if sha256 != started_with.get(where):
+            if where not in started_with or sha256 != started_with[where]:
                 raise ValueError(
                     f"[{job['scenario_key']}] the rubric of {where} changed since this example started: its "
                     "tries would be judged by different rules. Put the old rubric back to go on"
@@ -1444,7 +1455,11 @@ class SynthChatGenerator:
         final_review = self._run_stage_review(
             stage_name="final",
             stage_config=scenario.get("final_judge"),
-            try_settings=None if private_text is None else try_settings(scenario),
+            had_feedback=None if private_text is None else HadFeedback(
+                settings=try_settings(scenario),
+                conversation=tuple(example.get("conversations") or []),
+                instructions=standing_instructions(scenario, assistant_prompt),
+            ),
             scenario_key=scenario_key,
             scenario=scenario,
             task_context=resolved_task_context or {},
@@ -1517,7 +1532,7 @@ class SynthChatGenerator:
         scenario: Dict[str, Any],
         task_context: Dict[str, Any],
         payload: Dict[str, Any],
-        try_settings: Optional[TrySettings] = None,
+        had_feedback: Optional[HadFeedback] = None,
     ) -> Optional[Dict[str, Any]]:
         return run_stage_review(
             stage_name=stage_name,
@@ -1530,12 +1545,24 @@ class SynthChatGenerator:
             get_stage_llm_clients=self._get_stage_llm_clients,
             logger=self.logger,
             load_rubric=self._load_judge_rubric,
-            had_feedback=try_settings,
+            had_feedback=had_feedback,
         )
 
     def _rubric_hashes(self, scenario: Dict[str, Any]) -> Dict[str, Optional[str]]:
-        """The hash of every rubric a judge of this scenario names, by its place in the config."""
-        return {where: self._load_judge_rubric(config["rubric"]).sha256 for where, config in rubric_judges(scenario)}
+        """The hash of every rubric this scenario names, by its place in the config.
+
+        Those are the judges' rubrics and the ones under ``rubrics:``, which
+        judge and rewrite a stage. None for a file that is not there.
+        """
+        hashes: Dict[str, Optional[str]] = {
+            where: self._load_judge_rubric(config["rubric"]).sha256 for where, config in rubric_judges(scenario)
+        }
+        for stage, names in (scenario.get("rubrics") or {}).items():
+            for name in names or []:
+                path = self._rubrics_dir / f"{name}.yaml"
+                raw = path.read_bytes().replace(b"\r\n", b"\n") if path.is_file() else None
+                hashes[f"rubrics.{stage} ({name})"] = None if raw is None else hashlib.sha256(raw).hexdigest()
+        return hashes
 
     def scenario_edited(self, episode: SavedEpisode) -> bool:
         """Whether the scenario file differs from what an interrupted example started with."""

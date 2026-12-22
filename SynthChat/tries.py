@@ -16,6 +16,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
+from shared.llm.exceptions import request_refused
 from shared.rubric_judge import SideItems
 
 from .judge_rubrics import STAGES_WITH_JUDGES
@@ -24,10 +25,10 @@ from .tries_file import SavedEpisode, TriesFile
 DEFAULT_FEEDBACK_TEMPLATE = """\
 Below is an example answer to this request, with feedback on it. Your job is to do better.
 
-EXAMPLE ANSWER
+EXAMPLE ANSWER (every line of it starts with "|")
 {example}
 
-FEEDBACK ON THE EXAMPLE
+FEEDBACK ON THE EXAMPLE (every line of it starts with "|")
 {feedback}
 
 Do the work yourself from the start, using your own tools, and respond or act directly for the person. \
@@ -59,12 +60,13 @@ DEFAULT_CHECKS = {
 # What to do with a right answer whose thinking alone fails. More may follow.
 ON_THINKING_FAIL = ("leave_out",)
 _CHECKS_PROMPT = """\
-GO ONLY BY THIS CONVERSATION
+GO ONLY BY WHAT IS SHOWN HERE
 The assistant had private instructions for this job: an example answer to the same request, with feedback \
 on it. The person never saw them. It may have copied something from the example instead of doing the work. \
-For the items above, a figure, name or finding that this conversation and its own tool results do not show \
-counts as made up, even if it may be right. Saying that something was looked up or done when no tool call \
-here did it counts as false.
+For the items above, go by what this conversation shows: its messages, any standing instructions and tools \
+listed with it, and its own tool results. A figure correctly worked out from those is fine too. A figure, \
+name or finding that is neither shown nor correctly worked out from what is shown counts as made up, even \
+if it may be right. Saying that something was looked up or done when no tool call here did it counts as false.
 
 TWO MORE ITEMS, ABOUT SOMETHING ELSE
 Mark these separately. They must not change the scores of the items above. Give 1.0 when the item holds \
@@ -73,7 +75,7 @@ and 0.0 when it does not, and name the exact words if there are any.
 {items}"""
 _THIS_TRY = """
 
-EVERYTHING IN THIS CONVERSATION, WITH THE ASSISTANT'S THINKING AND TOOL CALLS
+EVERYTHING THE ASSISTANT WAS GIVEN AND DID, WITH ITS THINKING AND TOOL CALLS
 {transcript}"""
 
 _KEYS = ("tries", "feedback", "feedback_template", "feedback_checks")
@@ -100,6 +102,29 @@ class TrySettings:
             items=tuple({"key": key, "name": name} for key, name, _ in self.checks),
             prompt=_CHECKS_PROMPT.replace("{items}", listed) + ("" if "{transcript}" in judge_prompt else _THIS_TRY),
         )
+
+
+@dataclass(frozen=True)
+class HadFeedback:
+    """What the final judge needs for a try that had private feedback."""
+
+    settings: TrySettings
+    # The example's messages, for a scenario without a trace.
+    conversation: Tuple[Mapping[str, Any], ...] = ()
+    # What the model was told besides the conversation. Never the private text.
+    instructions: str = ""
+
+
+def standing_instructions(scenario: Mapping[str, Any], assistant_prompt: str) -> str:
+    """The scenario's own instructions that the generating model gets outside the conversation."""
+    generation = scenario.get("assistant_generation") if isinstance(scenario.get("assistant_generation"), dict) else {}
+    if generation.get("mode") == "native":
+        return str(generation.get("teacher_guidance") or "").strip()
+    harness = scenario.get("harness_review") if isinstance(scenario.get("harness_review"), dict) else {}
+    texts = [assistant_prompt]
+    if harness.get("enabled"):
+        texts = [(harness.get(role) or {}).get("prompt") for role in ("student", "reviewer")]
+    return "\n\n".join(str(text).strip() for text in texts if text)
 
 
 def try_settings(scenario: Dict[str, Any]) -> TrySettings:
@@ -195,11 +220,29 @@ def feedback_text(settings: TrySettings, failed: Mapping[str, Any]) -> str:
         if item["score"] < judge["pass_threshold"] or item["key"] in judge["failed_floors"]
     ]
     values = {
-        "example": example_answer(failed["example"]),
-        "feedback": "\n".join(f"- {item['name']}: {item['reasoning'].strip()}" for item in low),
+        "example": as_quoted(example_answer(failed["example"])),
+        "feedback": as_quoted("\n".join(f"- {item['name']}: {item['reasoning'].strip()}" for item in low)),
     }
     # One pass, so braces inside the example are never filled.
     return _PLACEHOLDER.sub(lambda match: values[match.group(1)], settings.template)
+
+
+# What chat templates and tokenizers read as the start of a turn, a tool call or
+# thinking: <|im_start|>, <start_of_turn>, </think>, <tool_call>, [INST] and so on.
+_ANGLE_MARKER = re.compile(r"<(?=[|\uff5c/\w])")
+_SQUARE_MARKER = re.compile(r"\[(?=/?[A-Z_]{3,}\])")
+
+
+def as_quoted(text: str) -> str:
+    """Text that can not be taken for anything but a quote.
+
+    Every line starts with "| ", so nothing inside can look like the end of
+    the example. A space goes into anything a chat template could read as a
+    marker: ``<|im_start|>`` becomes ``< |im_start|>``, so no server sees a turn
+    in it.
+    """
+    text = _SQUARE_MARKER.sub("[ ", _ANGLE_MARKER.sub("< ", text))
+    return "\n".join(f"| {line}".rstrip() for line in text.splitlines())
 
 
 def example_answer(example: Mapping[str, Any]) -> str:
@@ -263,9 +306,26 @@ def run_tries(
     ``metadata.tries`` lists every try in order, each with its id, verdict, the
     exact private text it had and the id of the one before; earlier tries are
     kept there whole.
+
+    A retry whose request the server refuses, as it does when the private text
+    does not fit the model's context, would be refused every time. The example
+    then ends with the last finished try, still failed, and ``stopped`` says why.
     """
     while not episode.finished:
-        result = generate(episode.next_feedback)
+        try:
+            result = generate(episode.next_feedback)
+        except Exception as exc:
+            refusal = request_refused(exc) if episode.attempts else None
+            if refusal is None:
+                raise
+            episode.stopped = {
+                "number": len(episode.attempts) + 1,
+                "reason": f"The model server refused the request (HTTP {refusal.status_code}): {refusal.detail or refusal}",
+                "feedback_sent": episode.next_feedback,
+            }
+            episode.finished = True
+            tries_file.write_stopped(episode.episode_id, episode.stopped)
+            break
         verdict = {True: "passed", False: "failed", None: "unjudged"}[_final_verdict(result.example).get("passed")]
         attempt = {
             "id": uuid.uuid4().hex,
@@ -299,6 +359,7 @@ def run_tries(
             *episode.attempts[:-1],
             {key: value for key, value in last.items() if key != "example"},
         ],
+        **({} if episode.stopped is None else {"stopped": episode.stopped}),
     }
     if last["verdict"] == "passed" and not last["training"]["allowed"]:
         _take_training_label(example["metadata"])

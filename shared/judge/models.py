@@ -131,7 +131,8 @@ class JudgeResult:
             read as JSON (if the client kept it).
         side_items: Marks asked for beside the rubrics (JudgeService.judge
             ``side_items``): ``{key, name, reasoning, score}`` each. A mark the
-            judge left out or garbled has score None and an ``error``.
+            judge left out or garbled has score None and an ``error``. When the
+            reply itself broke off inside these marks, ``raw_text`` keeps it.
     """
 
     passed: Optional[bool]
