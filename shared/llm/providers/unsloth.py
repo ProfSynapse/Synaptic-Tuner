@@ -264,7 +264,9 @@ class UnslothClient(BaseLLMClient):
             # Try to extract JSON from the response
             # Handle cases where model might wrap in ```json ... ```
             json_match = re.search(r'```(?:json)?\s*([\s\S]*?)\s*```', response)
-            if json_match:
+            if kwargs.get("enforce_schema"):
+                json_str = self._only_answer(response)
+            elif json_match:
                 json_str = json_match.group(1)
             else:
                 # Try to find raw JSON object
