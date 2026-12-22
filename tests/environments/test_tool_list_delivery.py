@@ -297,15 +297,19 @@ def test_tool_argument_problems_follow_the_order_and_paths(args, problems):
         session.close()
 
 
-def test_problem_list_is_capped_at_eight_without_duplicates():
-    from shared.environments.tool_loading import _problem_list
-
+def test_problems_shown_are_capped_at_eight_by_default_without_duplicates():
     schema = {
         "type": "object",
         "properties": {f"p{i}": {"type": "string"} for i in range(12)},
         "required": [f"p{i}" for i in range(12)],
     }
-    problems = _problem_list(schema, {})
+    block = _block()
+    block["tools"]["notes_search"]["parameters"] = schema
+    session = _session({"loop": {"mode": "agentic"}, "tool_loading": block})
+    try:
+        problems = json.loads(_answer(session, "notes_search", {}))["problems"]
+    finally:
+        session.close()
     assert problems == [{"path": f"/p{i}", "code": "required"} for i in range(8)]
 
 
