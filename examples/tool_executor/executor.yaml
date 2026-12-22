@@ -9,4 +9,5 @@ external_tool_executor:
   max_stderr_bytes: 16000
   # cwd: path/to/app            # optional working directory
   # tools: [watering_set_schedule]   # optional: only these tools go to the command
+  # send_episode_id: true       # optional: each request also carries "episode_id"
   # env_passthrough: [MY_APP_CONFIG] # variable names the command may see (values never stored here)
