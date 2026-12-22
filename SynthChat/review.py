@@ -12,7 +12,7 @@ from typing import Any, Dict, Optional
 
 from .judge_rubrics import RubricSource, build_rubric_judge
 from .stage_gates import run_stage_gates
-from .template_utils import _make_json_safe
+from .template_utils import _make_json_safe, environment_for_prompt
 from .workspace.fixture_helpers import _merged_fixture_from_config
 from shared.stage_judges import ConfigurableStageJudge
 
@@ -29,8 +29,13 @@ def run_stage_review(
     get_stage_llm_clients: Any,
     logger: Any = None,
     load_rubric: Optional[RubricSource] = None,
+    had_feedback: Any = None,
 ) -> Optional[Dict[str, Any]]:
-    """Run gate checks and optional judge for a generation stage."""
+    """Run gate checks and optional judge for a generation stage.
+
+    ``had_feedback`` (a tries.HadFeedback) is set for a try that had private
+    feedback; see SynthChat/tries.py.
+    """
     if not isinstance(stage_config, dict):
         return None
 
@@ -66,6 +71,7 @@ def run_stage_review(
         llm_client=llm_client,
         get_stage_llm_clients=get_stage_llm_clients,
         load_rubric=load_rubric,
+        had_feedback=had_feedback,
     )
     if judge_result is not None:
         review["judge"] = judge_result
@@ -148,21 +154,27 @@ def run_configured_stage_judge(
     llm_client: Any,
     get_stage_llm_clients: Any,
     load_rubric: Optional[RubricSource] = None,
+    had_feedback: Any = None,
 ) -> Optional[Dict[str, Any]]:
     """Run an LLM-as-judge evaluation for a generation stage."""
     if isinstance(judge_config, dict) and "rubric" in judge_config:
-        rubric_judge = build_rubric_judge(judge_config, load_rubric, get_stage_llm_clients(judge_config))
+        rubric_judge = build_rubric_judge(
+            judge_config, load_rubric, get_stage_llm_clients(judge_config), had_feedback=had_feedback
+        )
         if rubric_judge is None:
             return None
-        return rubric_judge.judge(
-            build_stage_judge_template_vars(
-                stage_name=stage_name,
-                scenario_key=scenario_key,
-                scenario=scenario,
-                task_context=task_context,
-                payload=payload,
-            )
-        ).to_dict()
+        variables = build_stage_judge_template_vars(
+            stage_name=stage_name,
+            scenario_key=scenario_key,
+            scenario=scenario,
+            task_context=task_context,
+            payload=payload,
+        )
+        if had_feedback is not None:
+            # The judge is told to go only by what it is shown, so it gets all
+            # that the model was given (except the private text) and wrote.
+            variables["transcript"] = whole_transcript(payload, had_feedback)
+        return rubric_judge.judge(variables).to_dict()
     if not isinstance(judge_config, dict) or not bool(judge_config.get("enabled")):
         return None
     prompt_template = str(judge_config.get("prompt") or "").strip()
@@ -199,6 +211,8 @@ def build_stage_judge_template_vars(
 ) -> Dict[str, str]:
     """Build the template variable dict for a stage judge prompt."""
     safe_payload = _make_json_safe(payload or {})
+    if safe_payload.get("environment_result"):
+        safe_payload["environment_result"] = environment_for_prompt(safe_payload["environment_result"])
     safe_scenario = _make_json_safe(scenario or {})
     safe_task_context = _make_json_safe(task_context or {})
     return {
@@ -225,6 +239,34 @@ def build_stage_judge_template_vars(
         "hard_requirements_json": json.dumps(safe_payload.get("hard_requirements") or [], ensure_ascii=False, indent=2),
         "quality_rubric_json": json.dumps(safe_payload.get("quality_rubric") or [], ensure_ascii=False, indent=2),
     }
+
+
+def whole_transcript(payload: Dict[str, Any], had_feedback: Any) -> str:
+    """All that the model was given and wrote: the conversation with its system message and
+    reasoning, the scenario's standing instructions and the tools it could call.
+    """
+    trace = payload.get("conversation_trace") or list(had_feedback.conversation)
+    whole = []
+    tools: list = []
+    for entry in trace:
+        if entry.get("role") == "assistant":
+            tools = entry.get("tools") or tools
+            message = entry["raw"] if isinstance(entry.get("raw"), dict) else entry
+            texts = [message.get(name) for name in ("reasoning_content", "reasoning", "thinking")]
+            reasoning = "\n".join(dict.fromkeys(text for text in texts if isinstance(text, str) and text.strip()))
+            entry = {**entry, "raw": {**message, "reasoning_content": reasoning}}
+        whole.append(entry)
+    blocks = []
+    if had_feedback.instructions:
+        blocks.append(f"[standing instructions to the assistant]\n{had_feedback.instructions}")
+    if tools:
+        functions = [tool.get("function") or tool for tool in tools]
+        listed = "\n".join(
+            f"- {item.get('name')}: {_text(item.get('description'))}\n  parameters: {_text(item.get('parameters') or {})}"
+            for item in functions
+        )
+        blocks.append(f"[tools the assistant could call]\n{listed}")
+    return "\n\n".join([*blocks, render_transcript(whole)])
 
 
 def render_transcript(trace: Any) -> str:

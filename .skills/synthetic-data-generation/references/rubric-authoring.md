@@ -143,11 +143,33 @@ judge_prompt: |
   `{environment_issues_json}`, `{assistant_response_json}` and
   `{task_context_json}` work in both judges. A variable the judge does not fill
   is an error before any model call.
+- `{dimensions}` in `judge_prompt` lists each dimension's key, name and optional
+  `description`, so the criteria need writing only once.
 - A judge that thinks first needs room: raise `max_tokens` (default 2048) if
   replies are cut off.
 
 Worked example:
 [judge_rubric_example.yaml](../../../SynthChat/scenarios/judge_rubric_example.yaml).
+
+### When the answer had feedback
+
+A second try with feedback (`final_judge.judge.tries`, see
+[scenario-authoring.md](scenario-authoring.md)) is judged by the same rubric, total and
+floors as any other. The same call also:
+
+- tells the judge to go only by what it is shown, because the assistant may have copied
+  a fact from the example. Figures correctly worked out from what is shown are fine;
+- shows it all that the assistant was given and did: the system message, the
+  scenario's own instructions, the tools with their parameters, the conversation, and
+  its thinking, tool calls and results. Never the private text. It is `{transcript}`, or
+  added at the end when `judge_prompt` does not use that;
+- asks for two more marks, in the same `{reasoning, score}` form: whether the reply,
+  actions and saved documents mention an example, feedback or an earlier try, and
+  whether the thinking does. They are saved beside the verdict in `side_items` and
+  decide only whether the row may be trained on.
+
+So write each item's `reasoning` for a person, and remember that a failed item's
+reasoning is what the next try reads as feedback.
 
 ---
 

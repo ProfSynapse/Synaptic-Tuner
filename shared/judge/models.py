@@ -129,6 +129,10 @@ class JudgeResult:
         latency_s: Judge call latency in seconds.
         raw_text: With JudgeConfig.strict, the reply's text when it could not be
             read as JSON (if the client kept it).
+        side_items: Marks asked for beside the rubrics (JudgeService.judge
+            ``side_items``): ``{key, name, reasoning, score}`` each. A mark the
+            judge left out or garbled has score None and an ``error``. When the
+            reply itself broke off inside these marks, ``raw_text`` keeps it.
     """
 
     passed: Optional[bool]
@@ -137,6 +141,7 @@ class JudgeResult:
     error: Optional[str] = None
     latency_s: Optional[float] = None
     raw_text: Optional[str] = None
+    side_items: Optional[List[Dict[str, Any]]] = None
 
     def to_dict(self) -> Dict[str, Any]:
         """Serialize to a plain dict for JSON output.

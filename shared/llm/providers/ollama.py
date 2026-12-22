@@ -185,7 +185,7 @@ class OllamaClient(BaseLLMClient):
         except requests.exceptions.Timeout as e:
             raise LLMConnectionError(f"Ollama request timed out: {e}")
         except requests.exceptions.HTTPError as e:
-            raise LLMResponseError(f"Ollama HTTP error: {e}")
+            raise self._http_error(f"Ollama HTTP error: {e}", e.response)
         except Exception as e:
             raise LLMConnectionError(f"Ollama request failed: {e}")
 

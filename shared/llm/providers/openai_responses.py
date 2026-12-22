@@ -214,11 +214,11 @@ class OpenAIResponsesClient(BaseLLMClient):
         except requests.exceptions.HTTPError as e:
             try:
                 error_detail = response.json()
-                raise LLMResponseError(f"OpenAI Responses HTTP error: {e}\nDetails: {error_detail}")
+                raise self._http_error(f"OpenAI Responses HTTP error: {e}\nDetails: {error_detail}", response)
             except LLMResponseError:
                 raise
             except Exception:
-                raise LLMResponseError(f"OpenAI Responses HTTP error: {e}")
+                raise self._http_error(f"OpenAI Responses HTTP error: {e}", response)
         except Exception as e:
             raise LLMConnectionError(f"OpenAI Responses request failed: {e}")
 

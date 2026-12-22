@@ -127,6 +127,8 @@ class EnvironmentSession:
     loop_mode: str = field(init=False, default="strict")
     continue_on_execution_error: bool = field(init=False, default=False)
     tool_loading: Optional[ToolLoadingSession] = field(init=False, default=None)
+    # The id sent to an external tool executor; ``None`` unless the operator asked for ids.
+    episode_id: Optional[str] = field(init=False, default=None)
     issues: List[EnvironmentIssue] = field(init=False, default_factory=list)
     executed_tools: List[ExecutedToolCall] = field(init=False, default_factory=list)
     steps: List[EnvironmentStepResult] = field(init=False, default_factory=list)
@@ -185,7 +187,11 @@ class EnvironmentSession:
         self.tool_loading = ToolLoadingSession.from_environment_config(config)
         if self.tool_loading is not None:
             self.action_hints = _merge_dicts(self.action_hints, self.tool_loading.config.action_hints())
-            self.tool_loading.executor = getattr(self.validator, "external_executor", None)
+            executor = getattr(self.validator, "external_executor", None)
+            if isinstance(executor, ExternalToolExecutor):
+                executor = executor.for_episode()
+                self.episode_id = executor.episode_id
+            self.tool_loading.executor = executor
 
         override_key_hints = execution_overrides.get("key_hints")
         if not isinstance(override_key_hints, dict):
@@ -409,6 +415,7 @@ class EnvironmentSession:
             tool_loading=(
                 None if self.tool_loading is None else self.tool_loading.summary(tool_calls=len(self.executed_tools))
             ),
+            episode_id=self.episode_id,
         )
 
     def close(self) -> None:

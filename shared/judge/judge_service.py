@@ -8,15 +8,18 @@ Summary: Executes a single LLM judge call via BaseLLMClient.structured_output(),
          JudgeValidator) and SynthChat consumers.
 """
 
+import difflib
+import json
 import logging
 import math
+import re
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from shared.llm import BaseLLMClient
 
 from .models import JudgeConfig, JudgeResult, JudgeScore, RubricDef
-from .schema_builder import SchemaBuilder
+from .schema_builder import SchemaBuilder, dimension_schema
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +27,120 @@ logger = logging.getLogger(__name__)
 # Tolerates floating-point accumulation (e.g. 0.35+0.25+0.25+0.15) without
 # masking a genuinely mis-summed weight set.
 WEIGHT_SUM_TOLERANCE = 1e-6
+
+
+def _entry_problems(key: str, entry: Any) -> List[str]:
+    """What stops one ``{reasoning, score}`` entry from being a real mark."""
+    if not isinstance(entry, dict):
+        return [f"{key} is missing" if entry is None else f"{key} is not an object"]
+    problems = []
+    extra = sorted(str(name) for name in entry if name not in {"reasoning", "score"})
+    if extra:
+        problems.append(f"{key} has extra fields ({', '.join(extra)})")
+    reasoning, score = entry.get("reasoning"), entry.get("score")
+    if not isinstance(reasoning, str) or not reasoning.strip():
+        problems.append(f"{key} has no reasoning")
+    if isinstance(score, bool) or not isinstance(score, (int, float)) or not math.isfinite(score):
+        problems.append(f"{key} has no numeric score")
+    elif not 0.0 <= score <= 1.0:
+        problems.append(f"{key} scores {score}, outside 0.0 to 1.0")
+    return problems
+
+
+def _mark_name(key: Any, side_items: Sequence[Mapping[str, str]]) -> Optional[str]:
+    """The mark of ``side_items`` a key names; hyphens and spaces count as underscores."""
+    name = re.sub(r"[-\s]", "_", str(key).strip())
+    return name if any(item["key"] == name for item in side_items) else None
+
+
+def _marks(raw_output: Mapping[str, Any], side_items: Sequence[Mapping[str, str]]) -> Dict[str, Any]:
+    """The marks beside the rubric by their own names. One that is given twice counts as missing."""
+    marks: Dict[str, Any] = {}
+    for key, value in raw_output.items():
+        name = _mark_name(key, side_items)
+        if name is not None:
+            marks[name] = None if name in marks else value
+    return marks
+
+
+def _misspelled(raw_output: Mapping[str, Any], rubrics: List[RubricDef], side_items: Sequence[Mapping[str, str]]) -> set:
+    """Keys that can only be a mark of ``side_items`` with a slip in its name.
+
+    Such a mark counts as missing. Any other unknown key stays unknown, and
+    then there is no verdict.
+    """
+    known = {dimension["key"] for rubric in rubrics for dimension in rubric.dimensions or []}
+    given = {_mark_name(key, side_items) for key in raw_output}
+    absent = [item["key"] for item in side_items if item["key"] not in given]
+    return {key for key in raw_output if key not in known and _close(key, absent)}
+
+
+def _close(key: Any, names: Sequence[str]) -> bool:
+    return bool(difflib.get_close_matches(str(key).strip().lower(), names, n=1, cutoff=0.85))
+
+
+def _read_broken_off(
+    text: Any, rubrics: List[RubricDef], side_items: Sequence[Mapping[str, str]]
+) -> Optional[Dict[str, Any]]:
+    """The rubric's items from a reply that only went wrong inside the marks beside it.
+
+    That is a reply cut off after the last rubric item, or one that gives a
+    mark twice. None when any rubric item is missing, unfinished or repeated:
+    then there is nothing to rely on.
+    """
+    if not isinstance(text, str):
+        return None
+    wanted = {dimension["key"] for rubric in rubrics for dimension in rubric.dimensions or []}
+    beside = {item["key"] for item in side_items}
+    found: Dict[str, Any] = {}
+    twice = set()
+
+    def unique(pairs):
+        if len({key for key, _ in pairs}) != len(pairs):
+            raise ValueError("a key is there twice")
+        return dict(pairs)
+
+    decoder = json.JSONDecoder(object_pairs_hook=unique)
+    rest = text.rsplit("</think>", 1)[-1]
+    if "{" not in rest or "<think>" in rest:
+        return None
+    rest = rest[rest.index("{") + 1 :].lstrip()
+    while rest and not rest.startswith("}"):
+        try:
+            key, end = decoder.raw_decode(rest)
+            after = rest[end:].lstrip()
+            if not isinstance(key, str) or not after.startswith(":"):
+                break
+            value, end = decoder.raw_decode(after[1:].lstrip())
+        except ValueError:
+            break
+        rest = after[1:].lstrip()[end:].lstrip().removeprefix(",").lstrip()
+        key = _mark_name(key, side_items) or key
+        if key in found:
+            if key not in beside:
+                return None
+            twice.add(key)
+        found[key] = value
+    if not wanted <= set(found):
+        return None
+    if rest.startswith("}") and rest[1:].strip().strip("`").strip():
+        return None  # whole, with something else after it
+    if rest and not rest.startswith("}"):
+        # Nothing in the unread part may be anything but these marks.
+        name = re.sub(r"[-\s]", "_", rest.lstrip('"').split('"', 1)[0])
+        if name and not any(key.startswith(name) for key in beside) and not _close(name, sorted(beside)):
+            return None
+        for key in re.findall(r'"([^"\\]*)"\s*:', rest):
+            if key not in {"reasoning", "score"} and not _mark_name(key, side_items) and not _close(key, sorted(beside)):
+                return None
+    return {key: value for key, value in found.items() if key not in twice}
+
+
+def _side_item(item: Mapping[str, str], entry: Any) -> Dict[str, Any]:
+    problems = _entry_problems(item["key"], entry)
+    if problems:
+        return {"key": item["key"], "name": item["name"], "reasoning": None, "score": None, "error": "; ".join(problems)}
+    return {"key": item["key"], "name": item["name"], "reasoning": entry["reasoning"], "score": entry["score"]}
 
 
 class JudgeService:
@@ -51,6 +168,7 @@ class JudgeService:
         prompt: str,
         rubrics: List[RubricDef],
         system_prompt: Optional[str] = None,
+        side_items: Sequence[Mapping[str, str]] = (),
     ) -> JudgeResult:
         """Execute judge call and return structured result.
 
@@ -58,6 +176,10 @@ class JudgeService:
             prompt: Rendered judge prompt (template variables already filled).
             rubrics: Rubrics to judge against (defines schema and thresholds).
             system_prompt: Optional system-level instruction for the judge LLM.
+            side_items: With JudgeConfig.strict, more ``{key, name}`` items to
+                mark in the same reply. They come back in
+                ``JudgeResult.side_items`` and never change a rubric's score,
+                pass or verdict, whatever the judge says or leaves out.
 
         Returns:
             JudgeResult with scores for each rubric. On LLM error, returns
@@ -71,6 +193,10 @@ class JudgeService:
         try:
             # Build combined schema from all rubrics
             schema = self.schema_builder.build(rubrics)
+            if side_items:
+                extra = dimension_schema("side items", [dict(item) for item in side_items])
+                schema["properties"].update(extra["properties"])
+                schema["required"].extend(extra["required"])
 
             # Assemble messages
             messages = []
@@ -82,18 +208,30 @@ class JudgeService:
             start = time.perf_counter()
             # reasoning_effort is only meaningful for the openai_responses
             # provider (gpt-5-family judge); other providers ignore it.
-            raw_output = self.llm_client.structured_output(
-                messages=messages,
-                schema=schema,
-                temperature=self.judge_config.temperature,
-                max_tokens=self.judge_config.max_tokens,
-                reasoning_effort=self.judge_config.reasoning_effort,
-                **({"enforce_schema": True} if strict else {}),
-            ).value
+            raw_text = None
+            try:
+                raw_output = self.llm_client.structured_output(
+                    messages=messages,
+                    schema=schema,
+                    temperature=self.judge_config.temperature,
+                    max_tokens=self.judge_config.max_tokens,
+                    reasoning_effort=self.judge_config.reasoning_effort,
+                    **({"enforce_schema": True} if strict else {}),
+                ).value
+            except Exception as exc:
+                raw_text = getattr(exc, "raw_response", None)
+                raw_output = _read_broken_off(raw_text, rubrics, side_items) if side_items else None
+                if raw_output is None:
+                    raise
             latency = time.perf_counter() - start
 
             # Parse raw output into per-rubric scores
-            scores = self._parse_scores(raw_output, rubrics)
+            marks = _marks(raw_output, side_items)
+            asked_beside = {key for key in raw_output if _mark_name(key, side_items)} | _misspelled(raw_output, rubrics, side_items)
+            scores = self._parse_scores(
+                {key: value for key, value in raw_output.items() if key not in asked_beside} if side_items else raw_output,
+                rubrics,
+            )
             overall_passed = all(s.passed for s in scores)
 
             return JudgeResult(
@@ -102,6 +240,8 @@ class JudgeService:
                 raw_output=raw_output,
                 error=None,
                 latency_s=round(latency, 3),
+                raw_text=raw_text,
+                side_items=[_side_item(item, marks.get(item["key"])) for item in side_items] or None,
             )
 
         except Exception as exc:
@@ -235,21 +375,7 @@ class JudgeService:
         """Score a rubric only when every dimension has a reason and a real score."""
         problems = []
         for dimension in rubric.dimensions or []:
-            key = dimension["key"]
-            entry = raw_output.get(key)
-            if not isinstance(entry, dict):
-                problems.append(f"{key} is missing" if entry is None else f"{key} is not an object")
-                continue
-            extra = sorted(str(name) for name in entry if name not in {"reasoning", "score"})
-            if extra:
-                problems.append(f"{key} has extra fields ({', '.join(extra)})")
-            reasoning, score = entry.get("reasoning"), entry.get("score")
-            if not isinstance(reasoning, str) or not reasoning.strip():
-                problems.append(f"{key} has no reasoning")
-            if isinstance(score, bool) or not isinstance(score, (int, float)) or not math.isfinite(score):
-                problems.append(f"{key} has no numeric score")
-            elif not 0.0 <= score <= 1.0:
-                problems.append(f"{key} scores {score}, outside 0.0 to 1.0")
+            problems.extend(_entry_problems(dimension["key"], raw_output.get(dimension["key"])))
         if problems:
             raise ValueError(f"Judge reply for rubric '{rubric.key}' cannot be scored: {'; '.join(problems)}")
         result = self._score_dimensioned_rubric(raw_output, rubric, None)

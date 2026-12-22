@@ -146,6 +146,14 @@ def main():
     generate_parser.add_argument("--max-iterations", type=int, help="Max improvement iterations")
     generate_parser.add_argument("--provider", help="LLM provider (overrides settings.yaml)")
     generate_parser.add_argument("--model", help="Model name (overrides settings.yaml)")
+    generate_parser.add_argument(
+        "--resume-tries",
+        action="store_true",
+        help=(
+            "Finish the examples an earlier run of --output left between tries (final_judge.judge.tries), from "
+            "their next try, and exit. Finished tries are not repeated and no new examples are started."
+        ),
+    )
     generate_parser.add_argument("--docs", help="Path to doc file or folder (seed data for generation)")
     generate_parser.add_argument("--per-doc", type=int, default=1, help="Examples to generate per doc (default: 1)")
     generate_parser.add_argument("--workers", "-w", type=int, default=1, help="Number of parallel workers (default: 1)")

@@ -94,6 +94,35 @@ projection:
 
 ---
 
+## Second tries (`final_judge.judge.tries`)
+
+A retry that passed is projected as if it had been the first try: the original
+conversation and the new answer, with no failed answer, feedback or other sign of a
+retry. Its row's `metadata.try` keeps `id`, `number` and `previous_id`.
+
+- **Failed tries** are in no training export, and the summary counts them in
+  `failed_tries_left_out`. `--include-failed-tries` lets them into the KTO export,
+  under the same rules as any other rollout; a failed try that had feedback may mention
+  it. The canonical output still holds whole records, `metadata.tries` included, so it
+  is not training data.
+- **Right answers that mention their feedback** are left out: the reply, an action, a
+  saved document or the thinking refers to the example, the feedback or an earlier
+  try, or the judge did not say. The judge settles this when it judges the answer (see
+  [scenario-authoring.md](scenario-authoring.md)); `left_out_of_training` in the
+  summary names each row and why.
+- **Preference pairs** (`--dpo-output`) are never made from a try that had feedback. A
+  proposal the reviewer replaced is in no transcript, so nobody checked whether it
+  mentions the feedback.
+- **The interactions log** (`logging.save_interactions`, training data for judges and
+  improvers) leaves out every try that had feedback.
+- **Unjudged rollouts** give no KTO row, positive or negative, with or without tries: a
+  judge was asked and its reply could not be read.
+- **Interrupted examples** have no row in the output until `generate --resume-tries`
+  finishes them, so there is nothing to export. The `<output>.tries.ndjson` file that
+  holds their finished tries is not an input for this script; it gives no rows.
+
+---
+
 ## 2. Full-Trajectory SFT Projection (`--sft-output`)
 
 The projector has an **optional** `--sft-output <path>`. When provided, each quality-positive rollout is projected into a single FULL multi-turn SFT row:

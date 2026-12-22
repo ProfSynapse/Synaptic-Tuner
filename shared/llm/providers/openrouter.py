@@ -229,7 +229,7 @@ class OpenRouterClient(BaseLLMClient):
                 error_detail = response.json()
                 raise LLMResponseError(f"OpenRouter HTTP error: {e}\nDetails: {error_detail}")
             except:
-                raise LLMResponseError(f"OpenRouter HTTP error: {e}")
+                raise self._http_error(f"OpenRouter HTTP error: {e}", response)
         except Exception as e:
             raise LLMConnectionError(f"OpenRouter request failed: {e}")
 

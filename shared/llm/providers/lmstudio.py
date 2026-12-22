@@ -265,7 +265,7 @@ class LMStudioClient(BaseLLMClient):
         except requests.exceptions.Timeout as e:
             raise LLMConnectionError(f"LM Studio request timed out: {e}")
         except requests.exceptions.HTTPError as e:
-            raise LLMResponseError(f"LM Studio HTTP error: {e}")
+            raise self._http_error(f"LM Studio HTTP error: {e}", e.response)
         except Exception as e:
             raise LLMConnectionError(f"LM Studio request failed: {e}")
 

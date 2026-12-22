@@ -32,6 +32,7 @@ from .services.core import (
 )
 from .services.interaction_logger import InteractionLogger
 from .utils.logger import ImproveLogger
+from .template_utils import environment_for_prompt
 
 # Retry configuration
 MAX_RETRIES = 6
@@ -603,7 +604,7 @@ class ImprovementEngine:
                 "",
                 "**Environment Result:**",
                 "```json",
-                json.dumps(prompt_context.get("environment_result") or {}, indent=2),
+                json.dumps(environment_for_prompt(prompt_context.get("environment_result")), indent=2),
                 "```",
             ])
 

@@ -19,6 +19,7 @@ from shared.environments.external_executor import ExternalToolExecutor, External
 from ..utils.logger import get_logger
 from ..engine import ImprovementEngine
 from ..generator import SynthChatGenerator
+from ..tries_file import TriesFile
 
 
 def serialize_environment_options(environment_validator: Optional[EnvironmentValidator]) -> Dict:
@@ -107,6 +108,7 @@ def create_worker_generator(
         enable_stage_validation=settings["generation"]["stage_validation"],
         logger=logger,
         privacy_settings=settings.get("privacy_preprocess"),
+        tries_file=TriesFile(settings["output"]["file"]) if settings["output"].get("file") else None,
     )
     return generator
 
