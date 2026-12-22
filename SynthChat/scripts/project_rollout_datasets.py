@@ -18,7 +18,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from SynthChat.try_rows import failed_tries, retry_leaks, try_info, try_link
+from SynthChat.try_rows import failed_tries, is_unjudged, left_out_reasons, try_info, try_link
 from shared.environments.history import (
     HISTORY_TRACE_KINDS,
     TRACE_HISTORY_ASSISTANT,
@@ -893,7 +893,8 @@ def _build_kto_row(
 ) -> Optional[Dict[str, Any]]:
     metadata = row.get("metadata") or {}
     label = _kto_label(metadata)
-    if label is None:
+    if label is None or is_unjudged(metadata):
+        # Nobody could say whether an unjudged answer was good or bad.
         return None
     if _has_history(row):
         # The first user/assistant messages would be the scripted history's.
@@ -1164,15 +1165,6 @@ def main() -> int:
         help="Reject per_turn targets whose reasoning matches this case-insensitive regex. Repeatable.",
     )
     parser.add_argument(
-        "--retry-leak-pattern",
-        action="append",
-        default=[],
-        help=(
-            "Refuse a guided retry (final_judge.judge.tries) whose reply, reasoning or tool arguments match "
-            "this case-insensitive regex, besides the built-in English patterns. Repeatable."
-        ),
-    )
-    parser.add_argument(
         "--include-failed-tries",
         action="store_true",
         help=(
@@ -1233,7 +1225,7 @@ def main() -> int:
     )
     reasoning_stats: Dict[str, Any] = {}
     failed_tries_left_out = 0
-    refused_retries: List[Dict[str, Any]] = []
+    left_out: List[Dict[str, Any]] = []
 
     for path, line_index, row in _iter_records(input_paths):
         canonical_rows.append(_build_canonical_row(path, row))
@@ -1247,13 +1239,14 @@ def main() -> int:
                 kto_row["metadata"]["try"] = try_link(earlier["metadata"])
                 kto_rows.append(kto_row)
         tries = try_info(row["metadata"])
-        if tries is not None and tries.get("verdict") == "failed" and not args.include_failed_tries:
-            failed_tries_left_out += 1
-            continue
-        leaks = retry_leaks(row, args.retry_leak_pattern)
-        if leaks:
-            refused_retries.append({"source_example_id": f"{path.name}:{line_index}", "leaks": leaks})
-            continue
+        reasons = left_out_reasons(row["metadata"])
+        if reasons:
+            if tries.get("verdict") != "failed":
+                left_out.append({"source_example_id": f"{path.name}:{line_index}", "reasons": reasons})
+                continue
+            if not args.include_failed_tries:
+                failed_tries_left_out += 1
+                continue
         starts = [(rows, len(rows)) for rows in (kto_rows, sft_rows, dpo_rows, grpo_rows)]
         kto_row = _build_kto_row(path, line_index, row, filter_set, filter_stats, history_stats)
         if kto_row is not None:
@@ -1313,8 +1306,9 @@ def main() -> int:
     }
     if failed_tries_left_out:
         summary["failed_tries_left_out"] = failed_tries_left_out
-    if refused_retries:
-        summary["retries_refused"] = refused_retries
+    if left_out:
+        # Right answers that mention their feedback, and answers without a verdict.
+        summary["left_out_of_training"] = left_out
     if args.sft_output:
         sft_count = _write_jsonl(Path(args.sft_output), sft_rows)
         summary["sft_output"] = str(Path(args.sft_output))

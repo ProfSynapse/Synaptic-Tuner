@@ -16,8 +16,8 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Mapping, Tuple
 from ..judge_rubrics import RubricSource, build_rubric_judge
 from ..review import render_transcript
 from ..schemas.tool_response_schema import build_tool_generation_prompt
-from ..template_utils import _make_json_safe
-from ..tries import with_guidance
+from ..template_utils import _make_json_safe, environment_for_prompt
+from ..tries import with_private_text
 from .harness_review import HarnessReviewConfig, build_harnessed_respond, build_review_schema
 
 try:
@@ -75,7 +75,9 @@ def build_turn_judge_template_vars(
         "assistant_response_json": json.dumps(safe_turn_payload.get("response_message"), ensure_ascii=False, indent=2),
         "validation_json": json.dumps(safe_turn_payload.get("validation") or {}, ensure_ascii=False, indent=2),
         "environment_step_json": json.dumps(safe_turn_payload.get("environment_step") or {}, ensure_ascii=False, indent=2),
-        "environment_preview_json": json.dumps(safe_turn_payload.get("environment_preview") or {}, ensure_ascii=False, indent=2),
+        "environment_preview_json": json.dumps(
+            environment_for_prompt(safe_turn_payload.get("environment_preview")), ensure_ascii=False, indent=2
+        ),
         "tool_feedback": str(safe_turn_payload.get("tool_feedback") or ""),
         "turn_index": str(turn_payload.get("turn_index") or ""),
         # Tool-loading summary so far (loaded groups, counts per kind, events);
@@ -199,8 +201,8 @@ class NativeTeacher:
         if guidance is not None and (not isinstance(guidance, str) or not guidance.strip()):
             raise ValueError("assistant_generation.teacher_guidance must be a non-empty string")
         self.teacher_guidance: Optional[str] = guidance.strip() if isinstance(guidance, str) else None
-        # One retry's guidance (see SynthChat/tries.py); saved in metadata.tries, never in rows.
-        self.try_guidance: Optional[str] = None
+        # One retry's private feedback (see SynthChat/tries.py); saved in metadata.tries, never in rows.
+        self.try_feedback: Optional[str] = None
         self.invalid_calls = 0
         self.truncated_replies = 0
         self.steps = 0
@@ -259,7 +261,7 @@ class NativeTeacher:
     def _teacher_view(self, messages: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
         """The messages as sent: copies, with the guidance after the first system message's text."""
         sent = [dict(message) for message in messages]
-        guidance = "\n\n".join(text for text in (self.teacher_guidance, self.try_guidance) if text)
+        guidance = "\n\n".join(text for text in (self.teacher_guidance, self.try_feedback) if text)
         if not guidance:
             return sent
         for message in sent:
@@ -378,7 +380,7 @@ def generate_agentic_episode(
     call_llm_structured: Optional[Callable] = None,
     logger: Any = None,
     load_rubric: Optional[RubricSource] = None,
-    guidance: Optional[str] = None,
+    private_text: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], Dict[str, Any], Optional[Dict[str, Any]]]:
     """Generate a multi-turn agentic rollout using the shared episode runner.
 
@@ -445,7 +447,7 @@ def generate_agentic_episode(
             scenario=scenario,
             system_context=resolved_system_context,
             messages=messages,
-            assistant_prompt=with_guidance(assistant_prompt, guidance),
+            assistant_prompt=with_private_text(assistant_prompt, private_text),
             randomize_params=randomize_params,
             scenario_key=scenario_key,
             turn_index=turn_index,
@@ -461,7 +463,7 @@ def generate_agentic_episode(
     validate = validate_agentic_synthchat_response
     native = NativeTeacher.from_scenario(scenario, resolved_environment_config, get_stage_llm_clients)
     if native is not None:
-        native.try_guidance = guidance
+        native.try_feedback = private_text
         respond = native.respond_with(lambda: session)
         validate = native.validate
     review_state = None
@@ -485,7 +487,7 @@ def generate_agentic_episode(
             call_llm_structured=call_llm_structured,
             logger=logger,
             callable_tools=callable_tools_now,
-            guidance=guidance,
+            private_text=private_text,
         )
 
     session = environment_validator.start_session(
@@ -582,7 +584,7 @@ def _build_review_respond(
     call_llm_structured: Optional[Callable],
     logger: Any = None,
     callable_tools: Optional[Callable[[], Optional[List[str]]]] = None,
-    guidance: Optional[str] = None,
+    private_text: Optional[str] = None,
 ):
     """Build a student->reviewer respond callable for a harness-reviewed episode."""
     if resolve_tool_response_contract is None or call_llm_structured is None:
@@ -603,7 +605,7 @@ def _build_review_respond(
             scenario=student_scenario,
             system_context=resolved_system_context,
             messages=messages,
-            assistant_prompt=with_guidance(str(config.student["prompt"]), guidance),
+            assistant_prompt=with_private_text(str(config.student["prompt"]), private_text),
             randomize_params=randomize_params,
             scenario_key=f"{scenario_key}:student",
             turn_index=turn_index,

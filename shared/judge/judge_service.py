@@ -11,12 +11,12 @@ Summary: Executes a single LLM judge call via BaseLLMClient.structured_output(),
 import logging
 import math
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from shared.llm import BaseLLMClient
 
 from .models import JudgeConfig, JudgeResult, JudgeScore, RubricDef
-from .schema_builder import SchemaBuilder
+from .schema_builder import SchemaBuilder, dimension_schema
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +24,31 @@ logger = logging.getLogger(__name__)
 # Tolerates floating-point accumulation (e.g. 0.35+0.25+0.25+0.15) without
 # masking a genuinely mis-summed weight set.
 WEIGHT_SUM_TOLERANCE = 1e-6
+
+
+def _entry_problems(key: str, entry: Any) -> List[str]:
+    """What stops one ``{reasoning, score}`` entry from being a real mark."""
+    if not isinstance(entry, dict):
+        return [f"{key} is missing" if entry is None else f"{key} is not an object"]
+    problems = []
+    extra = sorted(str(name) for name in entry if name not in {"reasoning", "score"})
+    if extra:
+        problems.append(f"{key} has extra fields ({', '.join(extra)})")
+    reasoning, score = entry.get("reasoning"), entry.get("score")
+    if not isinstance(reasoning, str) or not reasoning.strip():
+        problems.append(f"{key} has no reasoning")
+    if isinstance(score, bool) or not isinstance(score, (int, float)) or not math.isfinite(score):
+        problems.append(f"{key} has no numeric score")
+    elif not 0.0 <= score <= 1.0:
+        problems.append(f"{key} scores {score}, outside 0.0 to 1.0")
+    return problems
+
+
+def _side_item(item: Mapping[str, str], entry: Any) -> Dict[str, Any]:
+    problems = _entry_problems(item["key"], entry)
+    if problems:
+        return {"key": item["key"], "name": item["name"], "reasoning": None, "score": None, "error": "; ".join(problems)}
+    return {"key": item["key"], "name": item["name"], "reasoning": entry["reasoning"], "score": entry["score"]}
 
 
 class JudgeService:
@@ -51,6 +76,7 @@ class JudgeService:
         prompt: str,
         rubrics: List[RubricDef],
         system_prompt: Optional[str] = None,
+        side_items: Sequence[Mapping[str, str]] = (),
     ) -> JudgeResult:
         """Execute judge call and return structured result.
 
@@ -58,6 +84,10 @@ class JudgeService:
             prompt: Rendered judge prompt (template variables already filled).
             rubrics: Rubrics to judge against (defines schema and thresholds).
             system_prompt: Optional system-level instruction for the judge LLM.
+            side_items: With JudgeConfig.strict, more ``{key, name}`` items to
+                mark in the same reply. They come back in
+                ``JudgeResult.side_items`` and never change a rubric's score,
+                pass or verdict, whatever the judge says or leaves out.
 
         Returns:
             JudgeResult with scores for each rubric. On LLM error, returns
@@ -71,6 +101,10 @@ class JudgeService:
         try:
             # Build combined schema from all rubrics
             schema = self.schema_builder.build(rubrics)
+            if side_items:
+                extra = dimension_schema("side items", [dict(item) for item in side_items])
+                schema["properties"].update(extra["properties"])
+                schema["required"].extend(extra["required"])
 
             # Assemble messages
             messages = []
@@ -93,7 +127,11 @@ class JudgeService:
             latency = time.perf_counter() - start
 
             # Parse raw output into per-rubric scores
-            scores = self._parse_scores(raw_output, rubrics)
+            asked_beside = {item["key"] for item in side_items}
+            scores = self._parse_scores(
+                {key: value for key, value in raw_output.items() if key not in asked_beside} if side_items else raw_output,
+                rubrics,
+            )
             overall_passed = all(s.passed for s in scores)
 
             return JudgeResult(
@@ -102,6 +140,7 @@ class JudgeService:
                 raw_output=raw_output,
                 error=None,
                 latency_s=round(latency, 3),
+                side_items=[_side_item(item, raw_output.get(item["key"])) for item in side_items] or None,
             )
 
         except Exception as exc:
@@ -146,6 +185,12 @@ class JudgeService:
             List of JudgeScore instances, one per rubric.
         """
         scores = []
+        if self.judge_config.strict:
+            known = {dimension["key"] for rubric in rubrics for dimension in rubric.dimensions or []}
+            extra = sorted(str(key) for key in raw_output if key not in known)
+            if extra:
+                # It said something the rubric has no place for, perhaps that the answer fails.
+                raise ValueError(f"Judge reply has items the rubric does not: {', '.join(extra)}")
         feedback = raw_output.get(self.judge_config.feedback_field)
         suffix = self.judge_config.score_field_suffix
 
@@ -197,9 +242,14 @@ class JudgeService:
             name = dimension.get("name")
             if not isinstance(name, str) or not name.strip():
                 raise ValueError(f"{where} dimension '{dimension['key']}' needs a name: the label a person reads beside its score")
+        def weight(value: Any, name: str) -> None:
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+                raise ValueError(f"{where} {name} must be a number, 0 or more, got {value!r}")
+
+        for dimension in rubric.dimensions:
+            if "weight" in dimension:
+                weight(dimension["weight"], f"dimension '{dimension['key']}' weight")
         self._validate_dimension_weights(rubric)
-        if rubric.guidance is not None and not isinstance(rubric.guidance, (bool, str)):
-            raise ValueError(f"{where} guidance must be true, or the instructions for writing it")
         fraction(rubric.pass_threshold, "pass_threshold")
         gate = rubric.quality_gate
         if not gate:
@@ -215,6 +265,8 @@ class JudgeService:
         for key in [*floors, *quality_weights]:
             if key not in keys:
                 raise ValueError(f"{where} quality_gate names '{key}', which is not one of its dimensions")
+        for key, value in quality_weights.items():
+            weight(value, f"quality_gate.quality_weights '{key}'")
         if floors:
             fraction(gate.get("floor_threshold"), "quality_gate.floor_threshold")
 
@@ -222,28 +274,12 @@ class JudgeService:
         """Score a rubric only when every dimension has a reason and a real score."""
         problems = []
         for dimension in rubric.dimensions or []:
-            key = dimension["key"]
-            entry = raw_output.get(key)
-            if not isinstance(entry, dict):
-                problems.append(f"{key} is missing" if entry is None else f"{key} is not an object")
-                continue
-            reasoning, score = entry.get("reasoning"), entry.get("score")
-            if not isinstance(reasoning, str) or not reasoning.strip():
-                problems.append(f"{key} has no reasoning")
-            if isinstance(score, bool) or not isinstance(score, (int, float)) or not math.isfinite(score):
-                problems.append(f"{key} has no numeric score")
-            elif not 0.0 <= score <= 1.0:
-                problems.append(f"{key} scores {score}, outside 0.0 to 1.0")
+            problems.extend(_entry_problems(dimension["key"], raw_output.get(dimension["key"])))
         if problems:
             raise ValueError(f"Judge reply for rubric '{rubric.key}' cannot be scored: {'; '.join(problems)}")
         result = self._score_dimensioned_rubric(raw_output, rubric, None)
         # Sums such as 0.35 * 0.7 + 0.65 * 0.7 can land a hair under 0.7.
         result.score = round(result.score, 9)
-        if rubric.guidance:
-            for item in result.per_dimension:
-                # Never worth losing a verdict over: without it the caller uses the rubric's own text.
-                text = raw_output[item["key"]].get("guidance")
-                item["guidance"] = text.strip() if isinstance(text, str) else ""
         gate = rubric.quality_gate or {}
         floors = gate.get("floor_dims") or []
         result.failed_floors = [

@@ -16,12 +16,13 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests" / "synthchat"))
 
-from test_judge_tries import BAD_REPLIES, GUIDANCE, RUBRIC, _generate, _verdict  # noqa: E402
+from test_judge_tries import BAD_REPLIES, CLEAN, FAILED_MARK, RUBRIC, _generate, _verdict  # noqa: E402
 from test_tool_list_reasoning import NATIVE_REPLIES, USER  # noqa: E402
 
 from SynthChat.scripts import project_rollout_datasets as proj  # noqa: E402
 from SynthChat.tries_file import TriesFile  # noqa: E402
-from SynthChat.try_rows import retry_leaks  # noqa: E402
+from SynthChat.tries import OUTPUT_CHECK, THINKING_CHECK  # noqa: E402
+from SynthChat.try_rows import is_unjudged  # noqa: E402
 from shared.llm.exceptions import LLMResponseError  # noqa: E402
 
 
@@ -46,12 +47,13 @@ def examples(tmp_path_factory):
     judge = {"rubric": "garden_reply", "tries": 2}
     first, _ = _generate([USER, *NATIVE_REPLIES, _verdict(1.0)], rubrics, judge={"rubric": "garden_reply"})
     second, _ = _generate(
-        [USER, *BAD_REPLIES, _verdict(0.2, GUIDANCE), *NATIVE_REPLIES, _verdict(1.0)], rubrics, judge=judge
+        [USER, *BAD_REPLIES, _verdict(0.2), *NATIVE_REPLIES, _verdict(1.0, **CLEAN)], rubrics, judge=judge
     )
     failed, _ = _generate(
-        [USER, *BAD_REPLIES, _verdict(0.2, GUIDANCE), *BAD_REPLIES, _verdict(0.3)], rubrics, judge=judge
+        [USER, *BAD_REPLIES, _verdict(0.2), *BAD_REPLIES, _verdict(0.3, **CLEAN)], rubrics, judge=judge
     )
-    return {"first": first.example, "second": second.example, "failed": failed.example}
+    unjudged, _ = _generate([USER, *BAD_REPLIES, "no idea"], rubrics, judge={"rubric": "garden_reply"})
+    return {"first": first.example, "second": second.example, "failed": failed.example, "unjudged": unjudged.example}
 
 
 def test_a_passed_retry_gives_the_rows_of_a_genuine_first_try(tmp_path, monkeypatch, capsys, examples):
@@ -66,7 +68,7 @@ def test_a_passed_retry_gives_the_rows_of_a_genuine_first_try(tmp_path, monkeypa
             assert retried["metadata"].pop("try") == link
             # Messages, tool lists, reasoning and everything else: no difference at all.
             assert json.dumps(retried) == json.dumps(genuine)
-    assert summary["failed_tries_left_out"] == 1 and "retries_refused" not in summary
+    assert summary["failed_tries_left_out"] == 1 and "left_out_of_training" not in summary
 
 
 def test_failed_tries_are_in_no_export_unless_asked_for(tmp_path, monkeypatch, capsys, examples):
@@ -94,7 +96,7 @@ def test_an_interrupted_example_can_not_be_exported(tmp_path, monkeypatch, capsy
     output = tmp_path / "interrupted.jsonl"
     with pytest.raises(LLMResponseError):
         _generate(
-            [USER, *BAD_REPLIES, _verdict(0.2, GUIDANCE), NATIVE_REPLIES[0]], rubrics,
+            [USER, *BAD_REPLIES, _verdict(0.2), NATIVE_REPLIES[0]], rubrics,
             judge={"rubric": "garden_reply", "tries": 2}, output=output,
         )
     assert not output.exists()
@@ -105,69 +107,49 @@ def test_an_interrupted_example_can_not_be_exported(tmp_path, monkeypatch, capsy
     assert all(not exported for exported in rows.values()), summary
 
 
-def _with(example, *, user=None, reply=None, reasoning=None, document=None):
+@pytest.mark.parametrize("beside", [{**CLEAN, OUTPUT_CHECK: FAILED_MARK}, {**CLEAN, THINKING_CHECK: FAILED_MARK}, {}])
+def test_a_right_answer_that_mentions_its_feedback_is_left_out_with_the_reason(tmp_path, monkeypatch, capsys, beside):
+    rubrics = tmp_path / "rubrics"
+    rubrics.mkdir()
+    (rubrics / "garden_reply.yaml").write_text(yaml.safe_dump(RUBRIC), encoding="utf-8")
+    result, _ = _generate(
+        [USER, *BAD_REPLIES, _verdict(0.2), *NATIVE_REPLIES, _verdict(1.0, **beside)], rubrics,
+        judge={"rubric": "garden_reply", "tries": 2},
+    )
+    assert result.success is True
+    rows, summary = _project(tmp_path, monkeypatch, capsys, [result.example], "--include-failed-tries")
+    assert [len(rows[name]) for name in ("sft", "grpo", "dpo")] == [0, 0, 0]
+    # The flag asks for failed tries. This answer did not fail.
+    assert all(row["metadata"]["try"]["number"] == 1 for row in rows["kto"])
+    assert summary["left_out_of_training"] == [
+        {"source_example_id": "run.jsonl:0", "reasons": result.example["metadata"]["tries"]["training"]["reasons"]}
+    ]
+
+
+def _as_failed_environment(example):
+    """As a run that never did the task leaves it: a KTO negative, had it been judged."""
     example = copy.deepcopy(example)
-    trace = example["conversation_trace"]
-    steps = [entry for entry in trace if entry["kind"] == "assistant_response"]
-    if user is not None:
-        next(entry for entry in trace if entry["role"] == "user")["content"] = user
-    if reply is not None:
-        steps[-1]["raw"]["content"] = reply
-    if reasoning is not None:
-        steps[-1]["raw"]["reasoning_content"] = reasoning
-    if document is not None:
-        steps[1]["raw"]["tool_calls"][0]["function"]["arguments"] = json.dumps({"files": [{"text": document}]})
+    example["metadata"]["environment"]["passed"] = False
+    example["metadata"]["environment"]["episode_trace"]["stop_reason"] = "text_response_before_completion"
+    example["metadata"]["labels"]["filter"]["kto_candidate_label"] = False
     return example
 
 
-@pytest.mark.parametrize(
-    "change,where",
-    [
-        ({"reply": "Thanks, I've fixed the total."}, "reply"),
-        ({"reply": "Thanks, I\u2019ve fixed the total."}, "reply"),
-        ({"reply": "This time I included the length: 10 minutes."}, "reply"),
-        ({"reply": "The updated answer is 10 minutes."}, "reply"),
-        ({"reply": "Sorry about that. It is 10 minutes."}, "reply"),
-        ({"reasoning": "The guidance says to give the length."}, "reasoning"),
-        ({"reasoning": "In my previous attempt I left out the length."}, "reasoning"),
-        ({"reasoning": "I must say which bed, when and for how long."}, "reasoning"),  # copied from the guidance
-        ({"document": "Plan\n\nCorrected answer: 10 minutes."}, "arguments of watering_set_schedule"),
-    ],
-)
-def test_an_answer_that_gives_the_retry_away_is_refused(tmp_path, monkeypatch, capsys, examples, change, where):
-    leaky = _with(examples["second"], **change)
-    rows, summary = _project(tmp_path, monkeypatch, capsys, [leaky])
-    assert [len(rows[name]) for name in ("sft", "kto", "grpo", "dpo")] == [0, 0, 0, 0]
-    refused = summary["retries_refused"]
-    assert refused[0]["source_example_id"] == "run.jsonl:0" and refused[0]["leaks"][0]["where"] == where
-    # The same words in a first try are nobody's business.
-    assert retry_leaks(_with(examples["first"], **change)) == []
+def test_an_unjudged_answer_is_never_a_kto_row_even_with_one_try(tmp_path, monkeypatch, capsys, examples):
+    unjudged = _as_failed_environment(examples["unjudged"])
+    assert "tries" not in unjudged["metadata"]
+    judged = _as_failed_environment(examples["first"])
+    judge = {"passed": False, "score": None, "error": "not JSON", "feedback": "Judge call failed: not JSON"}
+    hand_written = _as_failed_environment(examples["first"])
+    hand_written["metadata"]["stage_reviews"]["final"] = {"stage": "final", "passed": False, "enforce": True, "judge": judge}
+    rows, _ = _project(tmp_path, monkeypatch, capsys, [unjudged, judged, hand_written], "--include-failed-tries")
+    assert [(row["source_example_id"], row["label"]) for row in rows["kto"]] == [("run.jsonl:1", False)]
+    assert is_unjudged(hand_written["metadata"]) and not is_unjudged(judged["metadata"]) and not is_unjudged({})
 
 
-@pytest.mark.parametrize(
-    "change",
-    [
-        {},
-        {"user": "Please update the plan for bed-2 to 07:00.", "reply": "I've updated the plan. It now covers bed-2 at 07:00."},
-        {"user": "You got the length wrong, can you correct it?", "reply": "Sorry, I've corrected it to 10 minutes."},
-        {"user": "Water bed-2 again like last time.", "reply": "Done. This time it runs for 10 minutes."},
-        {"user": "Draft a revised reply to Ana.", "reply": "Here is the revised reply to Ana."},
-        {"user": "What does the customer feedback say about bed-2?", "reply": "The feedback says it is too dry."},
-        {"document": "Watering plan\n\nLast updated in May."},
-    ],
-)
-def test_ordinary_answers_pass_when_the_person_asked_for_a_change(examples, change):
-    assert retry_leaks(_with(examples["second"], **change)) == []
-
-
-def test_an_application_adds_patterns_for_its_own_language(tmp_path, monkeypatch, capsys, examples):
-    leaky = _with(examples["second"], reply="Gracias, ya lo he corregido.")
-    assert retry_leaks(leaky) == []
-    rows, summary = _project(tmp_path, monkeypatch, capsys, [leaky], "--retry-leak-pattern", r"\bya lo he corregido\b")
-    assert rows["sft"] == [] and summary["retries_refused"][0]["leaks"] == [{"where": "reply", "text": "ya lo he corregido"}]
-
-
-def test_a_plain_rerun_is_not_searched_because_it_was_told_nothing(examples):
-    example = _with(examples["second"], reply="The updated answer is 10 minutes.")
-    example["metadata"]["tries"]["attempts"][-1]["guidance"] = None
-    assert retry_leaks(example) == []
+def test_a_record_that_does_not_say_it_may_be_used_is_left_out(tmp_path, monkeypatch, capsys, examples):
+    example = copy.deepcopy(examples["second"])
+    del example["metadata"]["tries"]["training"]
+    rows, summary = _project(tmp_path, monkeypatch, capsys, [example])
+    assert not any(rows[name] for name in ("sft", "kto", "grpo", "dpo"))
+    assert summary["left_out_of_training"][0]["reasons"] == ["nothing says that it may be used"]

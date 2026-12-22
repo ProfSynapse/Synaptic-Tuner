@@ -16,11 +16,10 @@ from .models import JudgeConfig, RubricDef
 logger = logging.getLogger(__name__)
 
 
-def dimension_schema(rubric_key: str, dimensions: Any, guidance: bool = False) -> Dict[str, Any]:
+def dimension_schema(rubric_key: str, dimensions: Any) -> Dict[str, Any]:
     """The reply schema for a dimensioned rubric: ``{"reasoning", "score"}`` per dimension.
 
-    Reasoning comes first so the judge explains before it scores. ``guidance``
-    adds a last field of that name.
+    Reasoning comes first so the judge explains before it scores.
     """
     if not isinstance(dimensions, list) or not all(
         isinstance(item, dict) and isinstance(item.get("key"), str) and item["key"].strip() for item in dimensions
@@ -35,9 +34,6 @@ def dimension_schema(rubric_key: str, dimensions: Any, guidance: bool = False) -
         "required": ["reasoning", "score"],
         "additionalProperties": False,
     }
-    if guidance:
-        entry["properties"]["guidance"] = {"type": "string"}
-        entry["required"] = ["reasoning", "score", "guidance"]
     keys = [item["key"] for item in dimensions]
     return {
         "type": "object",
@@ -61,9 +57,7 @@ class SchemaBuilder:
     def _build_strict(rubrics: List[RubricDef]) -> Dict:
         """Dimensions only: no composite and no feedback field for the judge to fill."""
         dimensions = [dimension for rubric in rubrics for dimension in rubric.dimensions or []]
-        schema = dimension_schema(
-            "+".join(rubric.key for rubric in rubrics), dimensions, guidance=any(rubric.guidance for rubric in rubrics)
-        )
+        schema = dimension_schema("+".join(rubric.key for rubric in rubrics), dimensions)
         if not dimensions or len(schema["properties"]) != len(dimensions):
             raise ValueError("strict judging needs rubrics with dimensions whose keys are all different")
         return schema

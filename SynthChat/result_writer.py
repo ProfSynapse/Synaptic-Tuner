@@ -17,6 +17,7 @@ Usage: Used by SynthChat.modes.generate (generate_mode), parallel workers and
 """
 
 import json
+import os
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -31,6 +32,46 @@ def metadata_path(output_file: Path) -> Path:
     """The sidecar that holds a dataset's run metadata: ``<output>.meta.json``."""
     output_file = Path(output_file)
     return output_file.with_name(output_file.name + METADATA_SUFFIX)
+
+
+def set_aside_torn_line(path: Path) -> Optional[Path]:
+    """Move a last line that was only partly written out of a JSONL file.
+
+    A process that dies while writing leaves half a line without a line break,
+    and the next row would be glued onto it. The half line goes to
+    ``<name>.torn`` (returned), so the file is whole rows again and nothing is
+    lost. A complete last row that only lacks its line break gets one.
+    """
+    path = Path(path)
+    if not path.exists():
+        return None
+    with path.open("rb+") as handle:
+        size = end = handle.seek(0, os.SEEK_END)
+        while end:
+            start = max(0, end - 65536)
+            handle.seek(start)
+            newline = handle.read(end - start).rfind(b"\n")
+            if newline >= 0:
+                end = start + newline + 1
+                break
+            end = start
+        if end == size:
+            return None
+        handle.seek(end)
+        tail = handle.read()
+        try:
+            json.loads(tail)
+        except ValueError:
+            aside = path.with_name(path.name + ".torn")
+            with aside.open("ab") as torn:
+                torn.write(tail + b"\n")
+                torn.flush()
+                os.fsync(torn.fileno())
+            handle.truncate(end)
+            return aside
+        handle.seek(0, os.SEEK_END)
+        handle.write(b"\n")
+        return None
 
 
 def _now() -> str:
@@ -105,6 +146,9 @@ class StreamingResultWriter:
 
     def __enter__(self):
         self._output_file.parent.mkdir(parents=True, exist_ok=True)
+        torn = set_aside_torn_line(self._output_file)
+        if torn is not None:
+            print(f"The last line of {self._output_file} was only half written. It is now in {torn}.")
         self._file = open(self._output_file, "a", encoding="utf-8")
         self._started_at = _now()
         if self.metadata_enabled:

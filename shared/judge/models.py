@@ -9,7 +9,7 @@ Summary: Typed dataclasses for rubric definitions, judge scores, aggregate
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional
 
 
 @dataclass
@@ -56,9 +56,6 @@ class RubricDef:
         version: Optional version label from the rubric file.
         sha256: Hash of the rubric file's text (line endings as LF), so a saved
             score can be traced to the exact rubric.
-        guidance: When set, a strict judge also writes ``guidance`` for each
-            dimension: advice for a fresh attempt at the same job. True uses
-            the caller's instructions for that field; a text replaces them.
     """
 
     key: str
@@ -74,7 +71,6 @@ class RubricDef:
     quality_gate: Optional[Dict[str, Any]] = None
     version: Optional[str] = None
     sha256: Optional[str] = None
-    guidance: Union[bool, str, None] = None
 
 
 @dataclass
@@ -133,6 +129,9 @@ class JudgeResult:
         latency_s: Judge call latency in seconds.
         raw_text: With JudgeConfig.strict, the reply's text when it could not be
             read as JSON (if the client kept it).
+        side_items: Marks asked for beside the rubrics (JudgeService.judge
+            ``side_items``): ``{key, name, reasoning, score}`` each. A mark the
+            judge left out or garbled has score None and an ``error``.
     """
 
     passed: Optional[bool]
@@ -141,6 +140,7 @@ class JudgeResult:
     error: Optional[str] = None
     latency_s: Optional[float] = None
     raw_text: Optional[str] = None
+    side_items: Optional[List[Dict[str, Any]]] = None
 
     def to_dict(self) -> Dict[str, Any]:
         """Serialize to a plain dict for JSON output.

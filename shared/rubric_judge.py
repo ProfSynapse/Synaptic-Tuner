@@ -8,11 +8,10 @@ either way.
 
 from __future__ import annotations
 
-import hashlib
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from shared.judge import JudgeConfig, JudgeService, RubricDef
 from shared.judge_attempts import failed_attempt
@@ -20,22 +19,6 @@ from shared.judge_attempts import failed_attempt
 DEFAULT_TEMPERATURE = 0.2
 DEFAULT_MAX_TOKENS = 2048
 DEFAULT_MAX_RETRIES = 3
-
-# Added to the prompt of a rubric with ``guidance: true``.
-GUIDANCE_INSTRUCTIONS = """\
-Each item also has a `guidance` field. `reasoning` is your honest review, for a person to read. \
-`guidance` is advice for an assistant that is about to do this job for the first time and knows \
-nothing about this answer or your review.
-
-- Leave `guidance` empty ("") for an item that is fine.
-- Otherwise say in one or two short sentences what to take care of. Never mention this answer, a \
-mistake, a review or a correction.
-- Do not hand over the answer. Do not state a fact the assistant has not been shown, such as \
-something only a tool result says: say where to look. Do not state a result it should work out \
-itself, such as the correct total or the right choice: say what to check.
-
-Good guidance: "Make sure the total covers every item on the list."
-Bad guidance: "You left an item out, the total should be 57.\""""
 
 _PLACEHOLDER = re.compile(r"\{([^\W\d]\w*)\}")
 
@@ -51,6 +34,8 @@ class RubricVerdict:
     # One {key, name, weight, reasoning, score} per dimension.
     per_dimension: List[Dict[str, Any]] = field(default_factory=list)
     failed_floors: List[str] = field(default_factory=list)
+    # Marks beside the rubric ({key, name, reasoning, score}); no part of its verdict.
+    side_items: Optional[List[Dict[str, Any]]] = None
     raw_output: Optional[Dict[str, Any]] = None
     error: Optional[str] = None
     latency_s: Optional[float] = None
@@ -77,6 +62,7 @@ class RubricVerdict:
             "latency_s": self.latency_s,
             "metadata": dict(self.metadata),
             "failed_attempts": [dict(item) for item in self.failed_attempts],
+            **({} if self.side_items is None else {"side_items": [dict(item) for item in self.side_items]}),
         }
 
 
@@ -90,6 +76,22 @@ def check_rubric(rubric: RubricDef, variables: Sequence[str]) -> None:
             f"Rubric '{rubric.key}' judge_prompt uses {{{unknown[0]}}}, which this judge does not fill "
             f"(it fills: {', '.join(sorted(variables))})"
         )
+
+
+@dataclass(frozen=True)
+class SideItems:
+    """Items marked in the same call, beside the rubric. They never change its verdict.
+
+    ``items`` are ``{key, name}``; ``prompt`` goes after the rubric's prompt and
+    says what to look for.
+    """
+
+    items: Tuple[Mapping[str, str], ...]
+    prompt: str
+
+
+def _fill(template: str, values: Mapping[str, str]) -> str:
+    return _PLACEHOLDER.sub(lambda match: values.get(match.group(1), match.group(0)), template)
 
 
 def dimension_text(dimension: Mapping[str, Any]) -> str:
@@ -110,7 +112,9 @@ class RubricJudge:
         temperature: float = DEFAULT_TEMPERATURE,
         max_tokens: int = DEFAULT_MAX_TOKENS,
         max_retries: int = DEFAULT_MAX_RETRIES,
+        side_items: Optional[SideItems] = None,
     ) -> None:
+        self.side_items = side_items
         self.rubric = rubric
         self.llm_clients = list(llm_clients)
         self.max_retries = max_retries
@@ -122,20 +126,21 @@ class RubricJudge:
         # One pass, so braces inside a transcript are never filled.
         listed = "\n".join(f"- {item['key']}: {dimension_text(item)}" for item in self.rubric.dimensions or [])
         values = {**template_vars, "dimensions": listed}
-        prompt = _PLACEHOLDER.sub(lambda match: values.get(match.group(1), match.group(0)), self.rubric.judge_prompt)
+        prompt = _fill(self.rubric.judge_prompt, values)
         rubric = {key: getattr(self.rubric, key) for key in ("key", "name", "version", "sha256")}
-        if self.rubric.guidance:
-            instructions = GUIDANCE_INSTRUCTIONS if self.rubric.guidance is True else self.rubric.guidance.strip()
-            prompt = f"{prompt.rstrip()}\n\n{instructions}"
-            rubric["guidance_instructions_sha256"] = hashlib.sha256(instructions.encode("utf-8")).hexdigest()
+        beside: Tuple[Mapping[str, str], ...] = ()
+        if self.side_items is not None:
+            beside = self.side_items.items
+            prompt = f"{prompt.rstrip()}\n\n{_fill(self.side_items.prompt, values)}"
         verdict = RubricVerdict(rubric=rubric, pass_threshold=self.rubric.pass_threshold)
         started_at = time.perf_counter()
         for client_index, client in enumerate(self.llm_clients):
             for attempt in range(1, self.max_retries + 1):
-                result = JudgeService(client, self.config).judge(prompt, [self.rubric])
+                result = JudgeService(client, self.config).judge(prompt, [self.rubric], side_items=beside)
                 verdict.latency_s = round(time.perf_counter() - started_at, 3)
                 if result.error is not None:
-                    verdict.error = f"No verdict: {result.error}"
+                    # The first line only: clients add an excerpt of the reply below it.
+                    verdict.error = f"No verdict: {result.error.splitlines()[0]}"
                     verdict.failed_attempts.append(
                         failed_attempt(
                             client,
@@ -153,6 +158,7 @@ class RubricJudge:
                 verdict.per_dimension = list(score.per_dimension or [])
                 verdict.failed_floors = list(score.failed_floors or [])
                 verdict.raw_output = result.raw_output
+                verdict.side_items = result.side_items
                 verdict.metadata = {
                     "client_index": client_index,
                     "attempt": attempt,

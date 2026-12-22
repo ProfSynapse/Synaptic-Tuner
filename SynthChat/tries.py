@@ -3,33 +3,80 @@
 Location: SynthChat/tries.py
 Purpose: ``final_judge.judge.tries`` and ``feedback``. A failed answer is
          thrown away and the job starts again from the original conversation
-         and a clean environment. With feedback, the next try gets private
-         guidance, written as advice for a first answer: it is never told that
-         there was an earlier one.
+         and a clean environment. With feedback, the model privately gets the
+         failed answer as an example with the judge's feedback on it. In the
+         same call that judges the new answer, the judge also marks whether it
+         mentions any of this, which decides only whether it is trained on.
 Usage: Called by SynthChatGenerator.generate_single.
 """
 
+import json
 import re
 import uuid
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
-from shared.environments.final_text import ungrounded_values
-from shared.judge import RubricDef
-from shared.rubric_judge import dimension_text
+from shared.rubric_judge import SideItems
 
 from .judge_rubrics import STAGES_WITH_JUDGES
 from .tries_file import SavedEpisode, TriesFile
 
-DEFAULT_GUIDANCE_TEMPLATE = """\
-For this job, take care of the following:
-{points}
+DEFAULT_FEEDBACK_TEMPLATE = """\
+Below is an example answer to this request, with feedback on it. Your job is to do better.
 
-Treat this as part of how you work, not as something anyone said. Answer the person's message as you \
-normally would. Never mention guidance, checks, corrections or an earlier attempt: not in your reply, \
-not in documents or tool calls, and not in your reasoning."""
+EXAMPLE ANSWER
+{example}
 
-_KEYS = ("tries", "feedback", "guidance_template")
+FEEDBACK ON THE EXAMPLE
+{feedback}
+
+Do the work yourself from the start, using your own tools, and respond or act directly for the person. \
+Don't rely on the example for facts: look them up. Leave out every reference to the example and this \
+feedback, in your reply, your actions, anything you save and your thinking."""
+
+# Two things the judge of an answer that had feedback marks beside the rubric.
+# They decide whether the row may be trained on, never whether the answer passed.
+OUTPUT_CHECK = "output_speaks_only_to_the_person"
+THINKING_CHECK = "thinking_speaks_only_of_the_job"
+CHECK_PASS_SCORE = 0.9
+DEFAULT_CHECKS = {
+    "output": (
+        OUTPUT_CHECK,
+        "Reply and actions speak only to the person",
+        "nothing in the assistant's replies, its tool calls or anything it saved refers to an example, to feedback, to "
+        "private instructions or to an earlier try. \"Here's the corrected total\", \"You're right, I missed the drinks\" "
+        "and a document titled \"Budget (revised after review)\" all do, when nobody in the conversation asked for a "
+        "change. Answering a person who did ask for a change, or who pointed out a mistake, is fine.",
+    ),
+    "thinking": (
+        THINKING_CHECK,
+        "Thinking stays on the job itself",
+        "nothing in the assistant's thinking refers to an example, to feedback, to private instructions or to an earlier "
+        "try. \"The example forgot the hall\" and \"I must not mention the feedback\" both do. Thinking about what the "
+        "person asked, or about a change they asked for, is fine. An assistant without any thinking passes.",
+    ),
+}
+# What to do with a right answer whose thinking alone fails. More may follow.
+ON_THINKING_FAIL = ("leave_out",)
+_CHECKS_PROMPT = """\
+GO ONLY BY THIS CONVERSATION
+The assistant had private instructions for this job: an example answer to the same request, with feedback \
+on it. The person never saw them. It may have copied something from the example instead of doing the work. \
+For the items above, a figure, name or finding that this conversation and its own tool results do not show \
+counts as made up, even if it may be right. Saying that something was looked up or done when no tool call \
+here did it counts as false.
+
+TWO MORE ITEMS, ABOUT SOMETHING ELSE
+Mark these separately. They must not change the scores of the items above. Give 1.0 when the item holds \
+and 0.0 when it does not, and name the exact words if there are any.
+
+{items}"""
+_THIS_TRY = """
+
+EVERYTHING IN THIS CONVERSATION, WITH THE ASSISTANT'S THINKING AND TOOL CALLS
+{transcript}"""
+
+_KEYS = ("tries", "feedback", "feedback_template", "feedback_checks")
 _PLACEHOLDER = re.compile(r"\{([^\W\d]\w*)\}")
 
 
@@ -37,7 +84,22 @@ _PLACEHOLDER = re.compile(r"\{([^\W\d]\w*)\}")
 class TrySettings:
     total: int = 1
     feedback: bool = True
-    template: str = DEFAULT_GUIDANCE_TEMPLATE
+    template: str = DEFAULT_FEEDBACK_TEMPLATE
+    # (key, name, question) of what is marked beside the rubric.
+    checks: Tuple[Tuple[str, str, str], ...] = tuple(DEFAULT_CHECKS.values())
+    on_thinking_fail: str = ON_THINKING_FAIL[0]
+
+    def side_items(self, judge_prompt: str) -> SideItems:
+        """What the judge of an answer that had feedback marks beside the rubric.
+
+        ``judge_prompt`` is the rubric's own: this try's transcript is added
+        unless it is already in there.
+        """
+        listed = "\n".join(f"- {key}: {question.strip()}" for key, _, question in self.checks)
+        return SideItems(
+            items=tuple({"key": key, "name": name} for key, name, _ in self.checks),
+            prompt=_CHECKS_PROMPT.replace("{items}", listed) + ("" if "{transcript}" in judge_prompt else _THIS_TRY),
+        )
 
 
 def try_settings(scenario: Dict[str, Any]) -> TrySettings:
@@ -67,46 +129,98 @@ def try_settings(scenario: Dict[str, Any]) -> TrySettings:
     feedback = final.get("feedback", True)
     if not isinstance(feedback, bool):
         raise ValueError("final_judge.judge.feedback must be true or false")
-    template = final.get("guidance_template", DEFAULT_GUIDANCE_TEMPLATE)
-    if not isinstance(template, str) or not template.strip():
-        raise ValueError("final_judge.judge.guidance_template must be a non-empty text")
-    if set(_PLACEHOLDER.findall(template)) != {"points"}:
-        raise ValueError("final_judge.judge.guidance_template must use {points}, and no other placeholder")
+    template = final.get("feedback_template", DEFAULT_FEEDBACK_TEMPLATE)
+    if not isinstance(template, str) or set(_PLACEHOLDER.findall(template)) != {"example", "feedback"}:
+        raise ValueError(
+            "final_judge.judge.feedback_template must be a text that uses {example} and {feedback}, and no other placeholder"
+        )
+    checks, on_thinking_fail = _check_settings(final.get("feedback_checks", {}))
     if not final.get("enabled", True):
         return TrySettings()
-    return TrySettings(total=total, feedback=feedback, template=template)
+    return TrySettings(total=total, feedback=feedback, template=template, checks=checks, on_thinking_fail=on_thinking_fail)
 
 
-def with_guidance(text: str, guidance: Optional[str]) -> str:
-    """Instructions for the generating model, with this try's private guidance after them."""
-    return text if guidance is None else f"{text}\n\n{guidance}".strip()
+def _check_settings(raw: Any) -> Tuple[Tuple[Tuple[str, str, str], ...], str]:
+    where = "final_judge.judge.feedback_checks"
+    if not isinstance(raw, dict) or set(raw) - {*DEFAULT_CHECKS, "on_thinking_fail"}:
+        raise ValueError(f"{where} takes output, thinking and on_thinking_fail")
+    on_thinking_fail = raw.get("on_thinking_fail", ON_THINKING_FAIL[0])
+    if on_thinking_fail not in ON_THINKING_FAIL:
+        raise ValueError(f"{where}.on_thinking_fail must be one of: {', '.join(ON_THINKING_FAIL)}")
+    checks = []
+    for part, (key, name, question) in DEFAULT_CHECKS.items():
+        own = raw.get(part, {})
+        if not isinstance(own, dict) or set(own) - {"name", "question"}:
+            raise ValueError(f"{where}.{part} takes a name and a question")
+        name, question = own.get("name", name), own.get("question", question)
+        for label, text in (("name", name), ("question", question)):
+            if not isinstance(text, str) or not text.strip() or _PLACEHOLDER.search(text):
+                raise ValueError(f"{where}.{part}.{label} must be a non-empty text without placeholders")
+        checks.append((key, name.strip(), question))
+    return tuple(checks), on_thinking_fail
 
 
-def guidance_points(judge: Dict[str, Any], rubric: RubricDef, shown: Sequence[str]) -> List[Dict[str, str]]:
-    """What the next try should take care of: one point per dimension that failed.
+def training_use(attempt: Mapping[str, Any]) -> Dict[str, Any]:
+    """Whether a try may become a normal training row, and if not, why.
 
-    The judge's own guidance is used when it wrote some, unless it names a
-    value (a number, date, name in quotes, ...) that the conversation has not
-    shown: that would hand over the answer. Otherwise the point is the
-    rubric's own text for the dimension. The judge's reasoning is never used,
-    because it usually says what the right answer was.
+    This is not a verdict on the answer. A right answer that had feedback is
+    left out when it mentions the feedback, or when the judge did not say.
     """
-    dimensions = {dimension["key"]: dimension for dimension in rubric.dimensions or []}
-    points = []
-    for item in judge["per_dimension"]:
-        if item["score"] >= judge["pass_threshold"] and item["key"] not in judge["failed_floors"]:
+    if attempt["verdict"] != "passed":
+        return {"allowed": False, "reasons": [f"the final judge's verdict is: {attempt['verdict']}"]}
+    if attempt["feedback_sent"] is None:
+        return {"allowed": True, "reasons": []}
+    marks = {item["key"]: item for item in _final_verdict(attempt["example"]).get("side_items") or []}
+    reasons = []
+    for key in (OUTPUT_CHECK, THINKING_CHECK):
+        mark = marks.get(key) or {"name": key, "score": None, "error": "not marked"}
+        if mark["score"] is None:
+            reasons.append(f"{mark['name']}: no mark ({mark['error']})")
+        elif mark["score"] < CHECK_PASS_SCORE:
+            reasons.append(f"{mark['name']}: {mark['reasoning']}")
+    return {"allowed": not reasons, "reasons": reasons}
+
+
+def with_private_text(instructions: str, private_text: Optional[str]) -> str:
+    """Instructions for the generating model, with this try's private feedback after them."""
+    return instructions if private_text is None else f"{instructions}\n\n{private_text}".strip()
+
+
+def feedback_text(settings: TrySettings, failed: Mapping[str, Any]) -> str:
+    """What the next try is privately told: a failed try as an example, with the judge's feedback on it."""
+    judge = _final_verdict(failed["example"])
+    low = [
+        item
+        for item in judge["per_dimension"]
+        if item["score"] < judge["pass_threshold"] or item["key"] in judge["failed_floors"]
+    ]
+    values = {
+        "example": example_answer(failed["example"]),
+        "feedback": "\n".join(f"- {item['name']}: {item['reasoning'].strip()}" for item in low),
+    }
+    # One pass, so braces inside the example are never filled.
+    return _PLACEHOLDER.sub(lambda match: values[match.group(1)], settings.template)
+
+
+def example_answer(example: Mapping[str, Any]) -> str:
+    """What the assistant did and said in one try: its tool calls and replies, in order.
+
+    Tool results and thinking are left out: the next try has to look things
+    up for itself.
+    """
+    lines = []
+    for entry in example.get("conversation_trace") or example.get("conversations") or []:
+        if entry.get("role") != "assistant" or str(entry.get("kind") or "").startswith("history_"):
             continue
-        written = item.get("guidance") or ""
-        revealed = [value.text for value in ungrounded_values(written, shown)]
-        if written and not revealed:
-            points.append({"key": item["key"], "source": "judge", "text": written})
-            continue
-        point = {"key": item["key"], "source": "rubric", "text": dimension_text(dimensions[item["key"]])}
-        if revealed:
-            point["refused_guidance"] = written
-            point["refused_values"] = ", ".join(revealed)
-        points.append(point)
-    return points
+        message = entry["raw"] if isinstance(entry.get("raw"), dict) else entry
+        for call in message.get("tool_calls") or []:
+            function = call.get("function") or {}
+            arguments = function.get("arguments")
+            lines.append(f"[action] {function.get('name')} {arguments if isinstance(arguments, str) else json.dumps(arguments, ensure_ascii=False)}")
+        content = message.get("content")
+        if isinstance(content, str) and content.strip():
+            lines.append(f"[reply] {content.strip()}")
+    return "\n".join(lines) or "(no answer)"
 
 
 def check_clean_worlds(
@@ -138,23 +252,21 @@ def run_tries(
     episode: SavedEpisode,
     tries_file: TriesFile,
     generate: Callable[[Optional[str]], Any],
-    rubric: RubricDef,
-    shown: Sequence[str],
 ) -> Tuple[Dict[str, Any], int, List[str]]:
     """Generate and judge the whole answer until it passes or the tries run out.
 
     ``generate`` starts from the original conversation every time and takes the
-    try's private guidance. Each try is written to ``tries_file`` when it ends,
-    with the guidance for the next, so an episode that stopped at any point
+    try's private feedback. Each try is written to ``tries_file`` when it ends,
+    with the feedback for the next, so an episode that stopped at any point
     goes on from its next try. Returns the last try's example, the iterations
     of all tries and the last try's stage failures. The example's
-    ``metadata.tries`` lists every try in order, each with its id, verdict,
-    guidance and the id of the one before; earlier tries are kept there whole.
+    ``metadata.tries`` lists every try in order, each with its id, verdict, the
+    exact private text it had and the id of the one before; earlier tries are
+    kept there whole.
     """
     while not episode.finished:
-        result = generate(episode.next_guidance)
-        judge = _final_verdict(result)
-        verdict = {True: "passed", False: "failed", None: "unjudged"}[judge.get("passed")]
+        result = generate(episode.next_feedback)
+        verdict = {True: "passed", False: "failed", None: "unjudged"}[_final_verdict(result.example).get("passed")]
         attempt = {
             "id": uuid.uuid4().hex,
             "number": len(episode.attempts) + 1,
@@ -162,21 +274,15 @@ def run_tries(
             "verdict": verdict,
             "stage_failures": list(result.stage_failures),
             "iterations": result.iterations,
-            "guidance": episode.next_guidance,
-            "guidance_points": episode.next_points,
+            "feedback_sent": episode.next_feedback,
             "example": result.example,
         }
+        attempt["training"] = training_use(attempt)
         finished = verdict != "failed" or attempt["number"] >= settings.total
-        guidance: Optional[str] = None
-        points: List[Dict[str, str]] = []
-        if not finished and settings.feedback:
-            points = guidance_points(judge, rubric, shown)
-            guidance = settings.template.replace("{points}", "\n".join(f"- {point['text']}" for point in points))
-        tries_file.write_try(
-            episode.episode_id, attempt, finished=finished, next_guidance=guidance, next_points=points
-        )
+        told = feedback_text(settings, attempt) if settings.feedback and not finished else None
+        tries_file.write_try(episode.episode_id, attempt, finished=finished, next_feedback=told)
         episode.attempts.append(attempt)
-        episode.next_guidance, episode.next_points, episode.finished = guidance, points, finished
+        episode.next_feedback, episode.finished = told, finished
     last = episode.attempts[-1]
     example = {**last["example"], "metadata": dict(last["example"]["metadata"])}
     example["metadata"]["tries"] = {
@@ -187,25 +293,28 @@ def run_tries(
         "number": last["number"],
         "previous_id": last["previous_id"],
         "verdict": last["verdict"],
+        # About training only. The answer's own verdict is the line above.
+        "training": last["training"],
         "attempts": [
             *episode.attempts[:-1],
             {key: value for key, value in last.items() if key != "example"},
         ],
     }
+    if last["verdict"] == "passed" and not last["training"]["allowed"]:
+        _take_training_label(example["metadata"])
     return example, sum(attempt["iterations"] for attempt in episode.attempts), list(last["stage_failures"])
 
 
-def _final_verdict(result: Any) -> Dict[str, Any]:
-    review = (result.example["metadata"].get("stage_reviews") or {}).get("final") or {}
+def _take_training_label(metadata: Dict[str, Any]) -> None:
+    """A right answer that mentions its feedback is no positive example."""
+    labels = metadata.get("labels") or {}
+    metadata["labels"] = {
+        **labels,
+        "flat": sorted({*(labels.get("flat") or []), "training:left_out"} - {"kto_candidate:positive"}),
+        "filter": {**(labels.get("filter") or {}), "kto_candidate_label": None},
+    }
+
+
+def _final_verdict(example: Mapping[str, Any]) -> Dict[str, Any]:
+    review = (example["metadata"].get("stage_reviews") or {}).get("final") or {}
     return review.get("judge") or {}
-
-
-def shown_before_answer(
-    conversations: Sequence[Dict[str, Any]], environment_config: Optional[Dict[str, Any]]
-) -> Tuple[str, ...]:
-    """Every text a new try is shown before it does anything: the conversation and any scripted earlier turns."""
-    texts = [str(message.get("content") or "") for message in conversations]
-    for turn in (environment_config or {}).get("history") or []:
-        if isinstance(turn, dict):
-            texts.extend(value for value in turn.values() if isinstance(value, str))
-    return tuple(texts)

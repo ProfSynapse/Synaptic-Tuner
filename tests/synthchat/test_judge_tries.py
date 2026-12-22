@@ -1,4 +1,4 @@
-"""A failed answer is done again from the start, with private guidance or without.
+"""A failed answer is done again from the start, with private feedback or without.
 
 The generating model and the judge are one fake server; no model runs.
 """
@@ -24,14 +24,15 @@ from test_tool_list_reasoning import NATIVE_REPLIES, USER  # noqa: E402
 from test_tool_loading_generation import fake_openai_server  # noqa: E402
 
 from SynthChat.generator import ScenarioLoader, SynthChatGenerator  # noqa: E402
-from SynthChat.tries import DEFAULT_GUIDANCE_TEMPLATE, guidance_points, try_settings  # noqa: E402
-from SynthChat.tries_file import TriesFile, drop_torn_line  # noqa: E402
+from SynthChat.review import _whole_trace, render_transcript  # noqa: E402
+from SynthChat.result_writer import set_aside_torn_line  # noqa: E402
+from SynthChat.tries import DEFAULT_FEEDBACK_TEMPLATE, OUTPUT_CHECK, THINKING_CHECK, try_settings  # noqa: E402
+from SynthChat.modes import generate as generate_mode_module  # noqa: E402
+from SynthChat.tries_file import SavedEpisode, TriesFile  # noqa: E402
 from shared.environments import EnvironmentValidator  # noqa: E402
 from shared.environments.external_executor import ExternalToolExecutor, ExternalToolExecutorConfig  # noqa: E402
-from shared.judge import RubricLoader  # noqa: E402
 from shared.llm.exceptions import LLMResponseError  # noqa: E402
 from shared.llm.providers.lmstudio import LMStudioClient  # noqa: E402
-from shared.rubric_judge import GUIDANCE_INSTRUCTIONS  # noqa: E402
 
 SCENARIOS = ROOT / "SynthChat" / "scenarios"
 NATIVE_SCENARIO = "tool_loading_garden_watering_native"
@@ -40,20 +41,31 @@ RUBRIC = {
     "description": "Whether the reply is right.",
     "scope": "response",
     "pass_threshold": 0.75,
-    "guidance": True,
     "dimensions": [
         {"key": "grounded", "name": "Says only what the tools showed", "weight": 0.5},
         {"key": "complete", "name": "Covers everything asked", "description": "The bed, the time and the length.", "weight": 0.5},
     ],
     "judge_prompt": "Check this.\n{transcript}\n\nItems:\n{dimensions}",
 }
-GUIDANCE = "Say which bed, when and for how long."
+LEFT_OUT = "It leaves out the length, which should be 10 minutes."
+EXAMPLE = (
+    '[action] load_tool_group {"group": "watering"}\n'
+    '[action] watering_set_schedule {"bed": "bed-2", "time": "07:00", "minutes": 10}\n'
+    "[reply] Done."
+)
+# What a second try is told after BAD_REPLIES and a low `complete`.
+SENT = DEFAULT_FEEDBACK_TEMPLATE.replace("{example}", EXAMPLE).replace("{feedback}", f"- Covers everything asked: {LEFT_OUT}")
+CLEAN = {
+    OUTPUT_CHECK: {"reasoning": "Nothing in the reply.", "score": 1.0},
+    THINKING_CHECK: {"reasoning": "Nothing in the thinking.", "score": 1.0},
+}
 
 
-def _verdict(complete, guidance=""):
+def _verdict(complete, **beside):
     return json.dumps({
-        "grounded": {"reasoning": "It is.", "score": 1.0, "guidance": ""},
-        "complete": {"reasoning": "It left out the length, which should be 10 minutes.", "score": complete, "guidance": guidance},
+        "grounded": {"reasoning": "It is.", "score": 1.0},
+        "complete": {"reasoning": LEFT_OUT, "score": complete},
+        **beside,
     })
 
 
@@ -92,69 +104,160 @@ def rubrics(tmp_path):
 BAD_REPLIES = [*NATIVE_REPLIES[:2], {"content": "Done.", "reasoning_content": "short"}]
 
 
-def test_a_native_retry_starts_fresh_with_guidance_only_the_model_sees(rubrics):
+def test_a_native_retry_starts_fresh_with_the_feedback_only_the_model_sees(rubrics):
     result, requests = _generate(
-        [USER, *BAD_REPLIES, _verdict(0.2, GUIDANCE), *NATIVE_REPLIES, _verdict(1.0)],
+        [USER, *BAD_REPLIES, _verdict(0.2), *NATIVE_REPLIES, _verdict(1.0, **CLEAN)],
         rubrics, judge={"rubric": "garden_reply", "tries": 2},
     )
     assert result.success, result.stage_failures
     first, second = requests[1:4], requests[5:8]
-    sent = DEFAULT_GUIDANCE_TEMPLATE.replace("{points}", f"- {GUIDANCE}")
     for before, after in zip(first, second):
-        # One system message, at the start: the same text, then the guidance.
+        # One system message, at the start: the same text, then the private text.
         assert [message["role"] for message in after["messages"]] == [message["role"] for message in before["messages"]]
-        assert after["messages"][0]["content"] == f"{before['messages'][0]['content']}\n\n{sent}"
+        assert after["messages"][0]["content"] == f"{before['messages'][0]['content']}\n\n{SENT}"
         assert after["tools"] == before["tools"]
-    # The first request is the original conversation: the person's message is last.
+    # The failed answer is no turn: the first request is the original conversation, the person's message last.
     assert second[0]["messages"][1:] == first[0]["messages"][1:] == [{"role": "user", "content": USER}]
-    # The new try is judged on the conversation and tools, not on the guidance.
-    judged = json.dumps(requests[8]["messages"])
-    assert GUIDANCE not in judged and "take care of the following" not in judged
 
     saved = result.example["metadata"].pop("tries")
-    assert GUIDANCE not in json.dumps(result.example)
-    assert "Done." != result.example["conversations"][-1]["content"]
+    assert "EXAMPLE ANSWER" not in json.dumps(result.example) and LEFT_OUT not in json.dumps(result.example["conversation_trace"])
     one, two = saved["attempts"]
     assert (one["verdict"], two["verdict"], saved["verdict"]) == ("failed", "passed", "passed")
-    assert one["previous_id"] is None and one["guidance"] is None
+    assert one["previous_id"] is None and one["feedback_sent"] is None
     assert two["previous_id"] == saved["previous_id"] == one["id"] != two["id"] == saved["id"]
-    assert two["guidance"] == sent
-    assert two["guidance_points"] == [{"key": "complete", "source": "judge", "text": GUIDANCE}]
+    assert two["feedback_sent"] == SENT
     assert one["example"]["conversations"][-1]["content"] == "Done." and one["stage_failures"] == ["final"]
-    assert one["example"]["metadata"]["stage_reviews"]["final"]["judge"]["per_dimension"][1]["guidance"] == GUIDANCE
-    assert "example" not in two
+    assert "example" not in two and saved["training"] == {"allowed": True, "reasons": []}
 
 
-def test_a_structured_retry_gets_guidance_with_its_instructions():
+def test_the_example_shows_what_was_done_and_said_but_no_results_or_thinking(rubrics):
+    replies = [{**reply, "reasoning_content": f"private thought {n}"} for n, reply in enumerate(BAD_REPLIES)]
+    result, _ = _generate(
+        [USER, *replies, _verdict(0.2), *NATIVE_REPLIES, _verdict(1.0, **CLEAN)], rubrics,
+        judge={"rubric": "garden_reply", "tries": 2, "feedback_template": "E:\n{example}\nF:\n{feedback}"},
+    )
+    sent = result.example["metadata"]["tries"]["attempts"][1]["feedback_sent"]
+    assert sent == f"E:\n{EXAMPLE}\nF:\n- Covers everything asked: {LEFT_OUT}"
+    assert "Schedule saved" not in sent and "private thought" not in sent
+
+
+def test_a_structured_retry_gets_the_feedback_with_its_instructions():
     judge = {"rubric": "helpdesk_answer", "tries": 2}
     call = _episode()[1]
     answers = [call, json.dumps({"content": "Maybe.", "tool_calls": None}), json.dumps(_reply(complete=0.0)),
-               call, json.dumps({"content": ANSWER, "tool_calls": None}), json.dumps(_reply())]
+               call, json.dumps({"content": ANSWER, "tool_calls": None}), json.dumps({**_reply(), **CLEAN})]
     result, requests = _generate(
         [_episode()[0], *answers], ROOT / "SynthChat" / "rubrics", judge=judge, scenario_key="library_helpdesk_rubric_judge"
     )
     assert result.success, result.stage_failures
-    # This rubric asks for no guidance, so its own text for the failed item is used.
-    sent = DEFAULT_GUIDANCE_TEMPLATE.replace("{points}", "- Answers everything asked")
-    assert result.example["metadata"]["tries"]["attempts"][1]["guidance"] == sent
+    sent = result.example["metadata"]["tries"]["attempts"][1]["feedback_sent"]
+    assert "[reply] Maybe." in sent and "- Answers everything asked: why complete" in sent
     prompts = [json.dumps(request["messages"], ensure_ascii=False) for request in requests]
     assert [json.dumps(sent, ensure_ascii=False)[1:-1] in prompt for prompt in prompts] == [False] * 4 + [True] * 2 + [False]
-    assert "why complete" not in prompts[4] and "Maybe." not in prompts[4]
+
+
+# ---------------------------------------------------------------------------
+# Judging an answer that had feedback
+# ---------------------------------------------------------------------------
+
+
+def _second(beside, *, second=None, complete=1.0, **judge):
+    """A failed first try, then ``second`` judged with ``beside`` next to the rubric."""
+    return lambda rubrics: _generate(
+        [USER, *BAD_REPLIES, _verdict(0.2), *(second or NATIVE_REPLIES), _verdict(complete, **beside)], rubrics,
+        judge={"rubric": "garden_reply", "tries": 2, **judge},
+    )
+
+
+def test_the_judge_of_a_retry_sees_this_try_whole_and_is_asked_two_more_things(rubrics):
+    thinking = {"content": "Bed-2 is watered at 07:00 for 10 minutes.", "reasoning_content": "The example forgot the length."}
+    _, requests = _second(CLEAN, second=[*NATIVE_REPLIES[:2], thinking])(rubrics)
+    first, second = requests[4]["messages"][-1]["content"], requests[8]["messages"][-1]["content"]
+    # A first try is judged exactly as it would be without tries.
+    assert "example" not in first and OUTPUT_CHECK not in json.dumps(requests[4])
+    assert "The example forgot the length." in second and '[assistant calls] watering_set_schedule {"bed": "bed-2"' in second
+    assert "do not show counts as made up, even if it may be right" in " ".join(second.split())
+    # It is told that there was feedback, not what it said.
+    assert LEFT_OUT not in second and "[reply] Done." not in second
+    schema = requests[8]["response_format"]["json_schema"]["schema"]
+    assert schema["required"] == ["grounded", "complete", OUTPUT_CHECK, THINKING_CHECK]
+
+
+def test_a_right_total_that_was_never_looked_up_is_shown_to_the_judge_as_such(rubrics):
+    copied = [{"content": "Bed-2 is watered at 07:00 for 10 minutes.", "reasoning_content": ""}]
+    made_up = json.loads(_verdict(1.0, **CLEAN))
+    made_up["grounded"] = {"reasoning": "No tool call here set or read a schedule.", "score": 0.0}
+    result, requests = _generate(
+        [USER, *BAD_REPLIES, _verdict(0.2), *copied, json.dumps(made_up)], rubrics, judge={"rubric": "garden_reply", "tries": 2}
+    )
+    asked = " ".join(requests[-1]["messages"][-1]["content"].split())
+    assert "10 minutes" in asked and "[assistant calls]" not in asked and "[tool result]" not in asked
+    assert "Saying that something was looked up or done when no tool call here did it counts as false." in asked
+    # The clean marks beside it do not save it.
+    assert result.success is False and result.example["metadata"]["tries"]["verdict"] == "failed"
+
+
+def test_the_judge_reads_reasoning_under_any_of_its_names():
+    for name in ("reasoning_content", "reasoning", "thinking"):
+        entry = {"role": "assistant", "kind": "assistant_response", "raw": {"content": "Hi.", name: "The example said so."}}
+        assert "[assistant thinking]\nThe example said so." in render_transcript(_whole_trace({"conversation_trace": [entry]}))
+
+
+FAILED_MARK = {"reasoning": "It says 'the example forgot'.", "score": 0.0}
+
+
+@pytest.mark.parametrize(
+    "beside,reason",
+    [
+        ({**CLEAN, OUTPUT_CHECK: FAILED_MARK}, "Reply and actions speak only to the person: It says"),
+        ({**CLEAN, THINKING_CHECK: FAILED_MARK}, "Thinking stays on the job itself: It says"),
+        ({OUTPUT_CHECK: CLEAN[OUTPUT_CHECK]}, "Thinking stays on the job itself: no mark"),
+        ({**CLEAN, OUTPUT_CHECK: {"reasoning": "", "score": 1.0}}, "Reply and actions speak only to the person: no mark"),
+        ({}, "no mark"),
+    ],
+)
+def test_a_mention_or_a_missing_mark_keeps_a_right_answer_out_of_training_only(rubrics, beside, reason):
+    result, _ = _second(beside)(rubrics)
+    clean, _ = _second(CLEAN)(rubrics)
+    judged, tries = result.example["metadata"]["stage_reviews"]["final"]["judge"], result.example["metadata"]["tries"]
+    same = clean.example["metadata"]["stage_reviews"]["final"]["judge"]
+    # The rubric's own verdict is the same whatever these two marks are.
+    for key in ("passed", "score", "per_dimension", "failed_floors", "pass_threshold", "rubric"):
+        assert judged[key] == same[key]
+    assert result.success is True and tries["verdict"] == "passed"
+    assert tries["training"]["allowed"] is False and reason in " | ".join(tries["training"]["reasons"])
+    labels = result.example["metadata"]["labels"]
+    assert labels["filter"]["kto_candidate_label"] is None and "training:left_out" in labels["flat"]
+    assert "kto_candidate:positive" not in labels["flat"]
+    assert [set(item) - {"error"} for item in judged["side_items"]] == [{"key", "name", "reasoning", "score"}] * 2
+
+
+def test_clean_marks_do_not_save_a_wrong_answer(rubrics):
+    result, _ = _second(CLEAN, complete=0.1)(rubrics)
+    assert result.success is False and result.example["metadata"]["tries"]["verdict"] == "failed"
+
+
+def test_the_two_checks_can_be_reworded(rubrics):
+    checks = {"output": {"name": "Habla solo con la persona", "question": "nada menciona un ejemplo."}, "on_thinking_fail": "leave_out"}
+    result, requests = _second({**CLEAN, OUTPUT_CHECK: FAILED_MARK}, feedback_checks=checks)(rubrics)
+    assert f"- {OUTPUT_CHECK}: nada menciona un ejemplo." in requests[-1]["messages"][-1]["content"]
+    assert result.example["metadata"]["tries"]["training"]["reasons"][0].startswith("Habla solo con la persona: ")
 
 
 def test_a_plain_rerun_sends_exactly_the_first_requests_again(rubrics):
     result, requests = _generate(
-        [USER, *NATIVE_REPLIES, _verdict(0.2, GUIDANCE), *NATIVE_REPLIES, _verdict(1.0)],
+        [USER, *NATIVE_REPLIES, _verdict(0.2), *NATIVE_REPLIES, _verdict(1.0)],
         rubrics, judge={"rubric": "garden_reply", "tries": 2, "feedback": False},
     )
     assert requests[5:8] == requests[1:4]
-    attempt = result.example["metadata"]["tries"]["attempts"][1]
-    assert attempt["guidance"] is None and attempt["guidance_points"] == []
+    tries = result.example["metadata"]["tries"]
+    assert tries["attempts"][1]["feedback_sent"] is None and tries["training"]["allowed"] is True
+    assert requests[8]["messages"][:-1] == requests[4]["messages"][:-1] and OUTPUT_CHECK not in json.dumps(requests[8])
 
 
 def test_the_last_try_stays_failed_when_the_tries_run_out(rubrics):
     result, _ = _generate(
-        [USER, *BAD_REPLIES, _verdict(0.2, GUIDANCE), *BAD_REPLIES, _verdict(0.4), *BAD_REPLIES, _verdict(0.3)],
+        [USER, *BAD_REPLIES, _verdict(0.2), *BAD_REPLIES, _verdict(0.4, **CLEAN), *BAD_REPLIES, _verdict(0.3, **CLEAN)],
         rubrics, judge={"rubric": "garden_reply", "tries": 3},
     )
     assert result.success is False and result.stage_failures == ["final"]
@@ -178,47 +281,6 @@ def test_a_pass_stops_and_one_try_leaves_the_row_as_it_was(rubrics):
 
 
 # ---------------------------------------------------------------------------
-# What guidance may say
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    "written,source",
-    [
-        ("Make sure the total covers every item on the list.", "judge"),
-        ("Water for the length the message asks for, 10 minutes.", "judge"),  # 10 is in the request
-        ("The total should be 57.", "rubric"),  # a result to work out
-        ("Open garden-notes.md first.", "rubric"),  # a fact not shown yet
-        ('Say that the bed is "North corner".', "rubric"),
-        ("", "rubric"),
-        (None, "rubric"),
-    ],
-)
-def test_guidance_that_hands_over_an_answer_falls_back_to_the_rubric(written, source):
-    rubric = RubricLoader.parse("garden_reply", yaml.safe_dump(RUBRIC).encode("utf-8"))
-    item = {"key": "complete", "score": 0.2, "reasoning": "The total should be 57."}
-    judge = {
-        "pass_threshold": 0.75, "failed_floors": ["grounded"],
-        "per_dimension": [{"key": "grounded", "score": 0.8, "reasoning": "r"}, item if written is None else {**item, "guidance": written}],
-    }
-    floor, point = guidance_points(judge, rubric, ["Water bed-2 for 10 minutes."])
-    assert floor == {"key": "grounded", "source": "rubric", "text": "Says only what the tools showed"}
-    assert point["source"] == source
-    assert point["text"] == (written if source == "judge" else "Covers everything asked: The bed, the time and the length.")
-    assert ("refused_guidance" in point) == bool(written and source == "rubric")
-
-
-def test_the_judge_is_told_how_to_write_guidance_and_the_text_is_traceable(rubrics):
-    result, requests = _generate([USER, *NATIVE_REPLIES, _verdict(1.0)], rubrics, judge={"rubric": "garden_reply"})
-    sent = requests[-1]
-    assert sent["messages"][-1]["content"].endswith(GUIDANCE_INSTRUCTIONS)
-    assert "- complete: Covers everything asked: The bed, the time and the length." in sent["messages"][-1]["content"]
-    entry = sent["response_format"]["json_schema"]["schema"]["properties"]["complete"]
-    assert entry["required"] == ["reasoning", "score", "guidance"]
-    assert len(result.example["metadata"]["stage_reviews"]["final"]["judge"]["rubric"]["guidance_instructions_sha256"]) == 64
-
-
-# ---------------------------------------------------------------------------
 # Settings
 # ---------------------------------------------------------------------------
 
@@ -229,8 +291,11 @@ def test_the_judge_is_told_how_to_write_guidance_and_the_text_is_traceable(rubri
         ({"final_judge": {"judge": {"rubric": "r", "tries": 0}}}, "tries must be a whole number, 1 or more"),
         ({"final_judge": {"judge": {"rubric": "r", "tries": True}}}, "tries must be a whole number"),
         ({"final_judge": {"judge": {"rubric": "r", "feedback": "failed"}}}, "feedback must be true or false"),
-        ({"final_judge": {"judge": {"rubric": "r", "guidance_template": "Take care."}}}, r"must use \{points\}"),
-        ({"final_judge": {"judge": {"rubric": "r", "guidance_template": "{points} {reasoning}"}}}, "no other placeholder"),
+        ({"final_judge": {"judge": {"rubric": "r", "feedback_template": "Do better: {feedback}"}}}, r"uses \{example\} and \{feedback\}"),
+        ({"final_judge": {"judge": {"rubric": "r", "feedback_template": "{example} {feedback} {x}"}}}, "no other placeholder"),
+        ({"final_judge": {"judge": {"rubric": "r", "feedback_checks": {"reply": {}}}}}, "takes output, thinking and on_thinking_fail"),
+        ({"final_judge": {"judge": {"rubric": "r", "feedback_checks": {"output": {"question": " "}}}}}, "output.question must be"),
+        ({"final_judge": {"judge": {"rubric": "r", "feedback_checks": {"on_thinking_fail": "strip"}}}}, "must be one of: leave_out"),
         ({"final_judge": {"judge": {"prompt": "p", "tries": 2}}}, "tries needs a rubric"),
         ({"judge": {"in_loop": {"rubric": "r", "tries": 2}}}, "judge.in_loop.tries is not read"),
         ({"user_generation": {"judge": {"feedback": True}}}, "user_generation.judge.feedback is not read"),
@@ -252,9 +317,9 @@ def test_the_example_scenario_allows_two_tries():
 # ---------------------------------------------------------------------------
 
 
-GUIDED = {"rubric": "garden_reply", "tries": 3}
-FIRST_TRY = [USER, *BAD_REPLIES, _verdict(0.2, GUIDANCE)]
-SENT = DEFAULT_GUIDANCE_TEMPLATE.replace("{points}", f"- {GUIDANCE}")
+TRIES = {"rubric": "garden_reply", "tries": 3}
+FIRST_TRY = [USER, *BAD_REPLIES, _verdict(0.2)]
+SECOND_TRY = [*NATIVE_REPLIES, _verdict(1.0, **CLEAN)]
 
 
 def _without_ids(example):
@@ -276,22 +341,22 @@ def test_an_error_in_a_retry_leaves_the_finished_try_on_disk_and_resume_goes_on(
     output = tmp_path / "run.jsonl"
     # The server fails in the middle of the second try.
     with pytest.raises(LLMResponseError):
-        _generate([*FIRST_TRY, NATIVE_REPLIES[0]], rubrics, judge=GUIDED, output=output)
+        _generate([*FIRST_TRY, NATIVE_REPLIES[0]], rubrics, judge=TRIES, output=output)
     assert not output.exists()  # no row, so nothing to mistake for a pass
     saved = TriesFile(output).interrupted()
     assert [(a["number"], a["verdict"], a["example"]["conversations"][-1]["content"]) for a in saved[0].attempts] == [
         (1, "failed", "Done.")
     ]
-    assert saved[0].next_guidance == SENT and saved[0].finished is False
+    assert saved[0].next_feedback == SENT and saved[0].finished is False
 
-    with fake_openai_server([*NATIVE_REPLIES, _verdict(1.0)]) as (port, requests_seen, pending):
+    with fake_openai_server(SECOND_TRY) as (port, requests_seen, pending):
         resumed = _generator(port, rubrics, output).continue_tries(saved[0])
     assert pending == [] and resumed.success is True
-    # Only the second try ran, from the original request, with the same guidance.
+    # Only the second try ran, from the original request, with the same private text.
     first = requests_seen[0]["body"]["messages"]
     assert [message["role"] for message in first] == ["system", "user"]
     assert first[0]["content"].endswith(SENT) and first[1]["content"] == USER
-    whole, _ = _generate([*FIRST_TRY, *NATIVE_REPLIES, _verdict(1.0)], rubrics, judge=GUIDED)
+    whole, _ = _generate([*FIRST_TRY, *SECOND_TRY], rubrics, judge=TRIES)
     assert _without_ids(resumed.example) == _without_ids(whole.example)
     assert resumed.example["metadata"]["tries"]["attempts"][0]["id"] == saved[0].attempts[0]["id"]
 
@@ -313,7 +378,7 @@ KILLED = """
         return ask(self, **kwargs)
 
     LMStudioClient.native_tool_chat = ask_or_die
-    tests._generate({replies!r}, Path({rubrics!r}), judge=tests.GUIDED, output=Path({output!r}))
+    tests._generate({replies!r}, Path({rubrics!r}), judge=tests.TRIES, output=Path({output!r}))
 """
 
 
@@ -323,14 +388,14 @@ def test_a_killed_process_loses_no_finished_try(rubrics, tmp_path):
     script.write_text(
         textwrap.dedent(KILLED).format(
             root=str(ROOT), tests=str(ROOT / "tests" / "synthchat"), rubrics=str(rubrics), output=str(output),
-            die_at=len(BAD_REPLIES) + 2, replies=[*FIRST_TRY, *NATIVE_REPLIES, _verdict(1.0)],
+            die_at=len(BAD_REPLIES) + 2, replies=[*FIRST_TRY, *SECOND_TRY],
         ),
         encoding="utf-8",
     )
     done = subprocess.run([sys.executable, str(script)], cwd=ROOT, capture_output=True, text=True, timeout=60, env=dict(os.environ))
     assert done.returncode == 9, done.stderr
     saved = TriesFile(output).interrupted()
-    assert [attempt["verdict"] for attempt in saved[0].attempts] == ["failed"] and saved[0].next_guidance == SENT
+    assert [attempt["verdict"] for attempt in saved[0].attempts] == ["failed"] and saved[0].next_feedback == SENT
     assert not output.exists()
 
 
@@ -348,7 +413,7 @@ def _cli(monkeypatch, output, rubrics_dir, targets, *flags, port=0):
 @pytest.fixture
 def cli_files(rubrics, tmp_path):
     scenario = ScenarioLoader(SCENARIOS).get_scenario(NATIVE_SCENARIO)
-    scenario = {**scenario, "final_judge": {"judge": {"max_retries": 1, **GUIDED}}}
+    scenario = {**scenario, "final_judge": {"judge": {"max_retries": 1, **TRIES}}}
     (tmp_path / "scenarios").mkdir()
     (tmp_path / "scenarios" / "one.yaml").write_text(yaml.safe_dump({"scenarios": {"garden": scenario}}), encoding="utf-8")
     (tmp_path / "targets.json").write_text('{"garden": 1}', encoding="utf-8")
@@ -373,7 +438,7 @@ def test_the_command_says_what_was_interrupted_and_resumes_it(cli_files, monkeyp
     with tries.path.open("ab") as handle:
         handle.write(b'{"record": "try", "epis')
 
-    with fake_openai_server([*NATIVE_REPLIES, _verdict(1.0)]) as (port, _, pending):
+    with fake_openai_server(SECOND_TRY) as (port, _, pending):
         _cli(monkeypatch, output, rubrics_dir, targets, "--resume-tries", port=port)
     assert pending == []
     (row,) = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
@@ -383,7 +448,7 @@ def test_the_command_says_what_was_interrupted_and_resumes_it(cli_files, monkeyp
 
 def test_a_finished_example_whose_row_was_never_written_is_not_generated_again(rubrics, tmp_path):
     output = tmp_path / "run.jsonl"
-    result, _ = _generate([USER, *NATIVE_REPLIES, _verdict(1.0)], rubrics, judge=GUIDED, output=output)
+    result, _ = _generate([USER, *NATIVE_REPLIES, _verdict(1.0)], rubrics, judge=TRIES, output=output)
     (saved,) = TriesFile(output).interrupted()
     assert saved.finished is True
     again = _generator(1, rubrics, output).continue_tries(saved)  # nothing listens on this port
@@ -393,9 +458,9 @@ def test_a_finished_example_whose_row_was_never_written_is_not_generated_again(r
 def test_resuming_with_a_changed_rubric_is_refused(rubrics, tmp_path):
     output = tmp_path / "run.jsonl"
     with pytest.raises(LLMResponseError):
-        _generate(FIRST_TRY, rubrics, judge=GUIDED, output=output)
+        _generate(FIRST_TRY, rubrics, judge=TRIES, output=output)
     (rubrics / "garden_reply.yaml").write_text(yaml.safe_dump({**RUBRIC, "pass_threshold": 0.1}), encoding="utf-8")
-    with pytest.raises(ValueError, match="rubric 'garden_reply' changed since this episode started"):
+    with pytest.raises(ValueError, match="the rubric of final_judge.judge changed since this example started"):
         _generator(1, rubrics, output).continue_tries(TriesFile(output).interrupted()[0])
 
 
@@ -411,17 +476,93 @@ def test_line_separators_inside_a_reply_do_not_split_its_record(tmp_path):
     tries = TriesFile(tmp_path / "run.jsonl")
     text = "one\u2028two\x85three\nfour"
     tries.write_job("e", {"text": text})
-    tries.write_try("e", {"id": "t", "text": text}, finished=False, next_guidance=text)
+    tries.write_try("e", {"id": "t", "text": text}, finished=False, next_feedback=text)
     (saved,) = tries.interrupted()
-    assert (saved.job["text"], saved.attempts[0]["text"], saved.next_guidance) == (text, text, text)
+    assert (saved.job["text"], saved.attempts[0]["text"], saved.next_feedback) == (text, text, text)
 
 
-def test_only_a_partly_written_last_line_is_cut_off(tmp_path):
-    path = tmp_path / "f"
-    for before, after in [(b"", b""), (b"a\nb\n", b"a\nb\n"), (b"a\nb", b"a\n"), (b"b" * 70000, b""), (b"a\n" + b"b" * 70000, b"a\n")]:
-        path.write_bytes(before)
-        drop_torn_line(path)
-        assert path.read_bytes() == after
+def test_a_changed_in_loop_rubric_is_refused_too(rubrics, tmp_path):
+    output = tmp_path / "run.jsonl"
+    (rubrics / "step.yaml").write_text(yaml.safe_dump(RUBRIC), encoding="utf-8")
+    generator = _generator(1, rubrics, output)
+    scenario = {"judge": {"in_loop": {"rubric": "step"}}, "final_judge": {"judge": {**TRIES}}}
+    episode = SavedEpisode("e", {"scenario_key": "k", "scenario": scenario, "rubrics": generator._rubric_hashes(scenario)})
+    (rubrics / "step.yaml").write_text(yaml.safe_dump({**RUBRIC, "version": "2"}), encoding="utf-8")
+    with pytest.raises(ValueError, match="the rubric of judge.in_loop changed since this example started"):
+        generator.continue_tries(episode)
+
+
+def test_one_example_that_cannot_go_on_does_not_hold_up_the_others(cli_files, monkeypatch, capsys):
+    output, rubrics_dir, targets = cli_files
+    tries = TriesFile(output)
+    for _ in range(3):
+        with fake_openai_server(FIRST_TRY) as (port, _, _pending), pytest.raises(LLMResponseError):
+            _cli(monkeypatch, output, rubrics_dir, targets, port=port)
+    assert len(tries.interrupted()) == 3
+    scenarios = output.parent / "scenarios" / "one.yaml"
+    scenarios.write_text(scenarios.read_text(encoding="utf-8").replace("max_tokens: 4096", "max_tokens: 2048"), encoding="utf-8")
+    capsys.readouterr()
+
+    first_fails = generate_mode_module.SynthChatGenerator.continue_tries
+    seen = []
+
+    def fail_once(self, episode):
+        seen.append(episode.episode_id)
+        if len(seen) == 1:
+            raise RuntimeError("the server is busy")
+        return first_fails(self, episode)
+
+    monkeypatch.setattr(generate_mode_module.SynthChatGenerator, "continue_tries", fail_once)
+    with fake_openai_server(SECOND_TRY * 2) as (port, _, pending):
+        _cli(monkeypatch, output, rubrics_dir, targets, "--resume-tries", port=port)
+    assert pending == []
+    said = capsys.readouterr().out
+    assert "Could not go on with an example of 'garden': the server is busy" in said
+    assert "1 example(s) stopped before their last try" in said
+    assert "Scenario 'garden' was edited after this example started" in said
+    assert [episode.episode_id for episode in tries.interrupted()] == seen[:1]
+    rows = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
+    assert [row["metadata"]["tries"]["episode_id"] for row in rows] == seen[1:]
+
+
+def test_a_tries_file_left_behind_after_the_last_row_is_removed(cli_files, monkeypatch, rubrics):
+    output, rubrics_dir, targets = cli_files
+    result, _ = _generate([USER, *NATIVE_REPLIES, _verdict(1.0)], rubrics, judge=TRIES, output=output)
+    output.write_text(json.dumps(result.example) + "\n", encoding="utf-8")
+    assert TriesFile(output).path.exists()
+    _cli(monkeypatch, output, rubrics_dir, targets, "--resume-tries")
+    assert not TriesFile(output).path.exists()
+
+
+@pytest.mark.parametrize(
+    "before,after,torn",
+    [
+        (b"", b"", None),
+        (b'{"a": 1}\n', b'{"a": 1}\n', None),
+        (b'{"a": 1}\n{"b"', b'{"a": 1}\n', b'{"b"\n'),
+        (b'{"b"' * 30000, b"", b'{"b"' * 30000 + b"\n"),
+        (b'{"a": 1}\n' + b"x" * 70000, b'{"a": 1}\n', b"x" * 70000 + b"\n"),
+        (b'{"a": 1}\n{"b": 2}', b'{"a": 1}\n{"b": 2}\n', None),  # whole, only the line break is missing
+    ],
+    ids=["empty", "whole", "half", "one long half", "whole then long half", "no line break"],
+)
+def test_a_half_written_line_is_set_aside(tmp_path, before, after, torn):
+    path = tmp_path / "rows.jsonl"
+    path.write_bytes(before)
+    set_aside_torn_line(path)
+    assert path.read_bytes() == after
+    aside = tmp_path / "rows.jsonl.torn"
+    assert (aside.read_bytes() if aside.exists() else None) == torn
+
+
+def test_a_plain_run_never_glues_a_row_onto_a_half_written_one(cli_files, monkeypatch, capsys):
+    output, rubrics_dir, targets = cli_files
+    output.write_bytes(b'{"conversations": [')
+    with fake_openai_server([USER, *NATIVE_REPLIES, _verdict(1.0)]) as (port, _, pending):
+        _cli(monkeypatch, output, rubrics_dir, targets, port=port)
+    assert pending == [] and "was only half written" in capsys.readouterr().out
+    (row,) = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
+    assert row["metadata"]["tries"]["verdict"] == "passed"
 
 
 # ---------------------------------------------------------------------------
@@ -437,13 +578,13 @@ def _external(**config):
 
 def test_retries_with_an_external_command_need_episode_ids(rubrics):
     with pytest.raises(ValueError, match="Set send_episode_id: true in external_tool_executor"):
-        _generate([], rubrics, judge=GUIDED, validator=_external())
+        _generate([], rubrics, judge=TRIES, validator=_external())
     # One try, or a command that runs none of this scenario's tools, is no problem.
     _generate([USER, *NATIVE_REPLIES, _verdict(1.0)], rubrics, judge={"rubric": "garden_reply"}, validator=_external())
-    _generate([USER, *NATIVE_REPLIES, _verdict(1.0)], rubrics, judge=GUIDED, validator=_external(tools=["other_tool"]))
+    _generate([USER, *NATIVE_REPLIES, _verdict(1.0)], rubrics, judge=TRIES, validator=_external(tools=["other_tool"]))
 
     result, _ = _generate(
-        [*FIRST_TRY, *NATIVE_REPLIES, _verdict(1.0)], rubrics, judge=GUIDED, validator=_external(send_episode_id=True)
+        [*FIRST_TRY, *SECOND_TRY], rubrics, judge=TRIES, validator=_external(send_episode_id=True)
     )
     first = result.example["metadata"]["tries"]["attempts"][0]["example"]["metadata"]["environment"]["episode_id"]
     assert first != result.example["metadata"]["environment"]["episode_id"]
@@ -451,7 +592,7 @@ def test_retries_with_an_external_command_need_episode_ids(rubrics):
 
 def test_an_environment_a_model_writes_is_refused_too(rubrics):
     scenario = ScenarioLoader(SCENARIOS).get_scenario(NATIVE_SCENARIO)
-    scenario = {**scenario, "environment_mode": "hybrid", "environment": {}, "final_judge": {"judge": dict(GUIDED)}}
+    scenario = {**scenario, "environment_mode": "hybrid", "environment": {}, "final_judge": {"judge": dict(TRIES)}}
     with pytest.raises(ValueError, match="may run this scenario's tools without an episode id"):
         _generator(1, rubrics, Path("unused.jsonl"), _external()).generate_single(
             scenario_key="k", scenario=scenario, max_iterations=1, randomize_params=False
