@@ -1252,7 +1252,6 @@ class SynthChatGenerator:
             and loop_cfg.get("enabled")
         )
 
-        self._check_in_loop_rubric(scenario, loop_is_on=use_agentic_loop)
         if use_agentic_loop:
             assistant_msg, example, environment_trace = self._generate_agentic_episode(
                 scenario_key=scenario_key,
@@ -1270,6 +1269,7 @@ class SynthChatGenerator:
                 private_text=private_text,
             )
         else:
+            self._check_in_loop_rubric(scenario, loop_is_on=False)
             assistant_context = self._build_assistant_context(example, scenario)
 
             # Include thinking in context if it was generated
