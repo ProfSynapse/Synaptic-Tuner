@@ -104,6 +104,9 @@ retry. Its row's `metadata.try` keeps `id`, `number` and `previous_id`.
   `failed_tries_left_out`. `--include-failed-tries` lets them into the KTO export,
   under the same rules as any other rollout. The canonical output still holds whole
   records, `metadata.tries` included, so it is not training data.
+- **Interrupted examples** have no row in the output until `generate --resume-tries`
+  finishes them, so there is nothing to export. The `<output>.tries.ndjson` file that
+  holds their finished tries is not an input for this script; it gives no rows.
 - **Answers that give the retry away are refused** when the try had guidance: a reply,
   tool argument (saved documents included) or captured reasoning that mentions
   guidance or an earlier attempt ("Thanks, I've fixed the total", "The updated answer

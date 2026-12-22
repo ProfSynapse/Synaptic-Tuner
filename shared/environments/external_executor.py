@@ -32,6 +32,10 @@ Protocol (``synaptic-tool-call/v1``). Request on stdin::
     {"protocol": "synaptic-tool-call/v1", "tool": "...", "arguments": {...},
      "group": "..." | null, "loaded_groups": [...], "turn_index": 1}
 
+With ``send_episode_id: true`` the request also has ``"episode_id"``: a random
+id, the same for every call of one episode and never used by another, so the
+command can keep a separate state for each episode.
+
 Reply on stdout, one JSON object::
 
     {"status": "ok" | "error", "output": "...", "error": "...",
@@ -52,6 +56,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -62,7 +67,7 @@ REPLY_STATUSES = frozenset({"ok", "error"})
 REPLY_CLASSIFICATIONS = frozenset({"wrong_arguments"})
 _REPLY_KEYS = frozenset({"status", "output", "error", "classification"})
 _CONFIG_KEYS = frozenset(
-    {"argv", "timeout_seconds", "max_output_bytes", "max_stderr_bytes", "cwd", "tools", "env_passthrough"}
+    {"argv", "timeout_seconds", "max_output_bytes", "max_stderr_bytes", "cwd", "tools", "env_passthrough", "send_episode_id"}
 )
 # Variables a child process commonly needs just to start (interpreter lookup,
 # temp files, locale). Everything else must be named in env_passthrough.
@@ -106,6 +111,8 @@ class ExternalToolExecutorConfig:
     cwd: Optional[str] = None
     tools: Optional[Tuple[str, ...]] = None
     env_passthrough: Tuple[str, ...] = ()
+    # Opt-in: a command written before this field may reject unknown keys.
+    send_episode_id: bool = False
 
     @classmethod
     def from_mapping(cls, raw: Any, *, source: str = CONFIG_KEY) -> "ExternalToolExecutorConfig":
@@ -133,6 +140,9 @@ class ExternalToolExecutorConfig:
         if tools is not None:
             tools = _names(tools, f"{source}.tools")
         env_passthrough = _names(raw.get("env_passthrough", []), f"{source}.env_passthrough")
+        send_episode_id = raw.get("send_episode_id", False)
+        if not isinstance(send_episode_id, bool):
+            raise ExternalExecutorConfigError(f"{source}.send_episode_id must be true or false")
         return cls(
             argv=tuple(argv),
             timeout_seconds=timeout,
@@ -141,6 +151,7 @@ class ExternalToolExecutorConfig:
             cwd=cwd,
             tools=None if tools is None else tuple(tools),
             env_passthrough=tuple(env_passthrough),
+            send_episode_id=send_episode_id,
         )
 
     @classmethod
@@ -166,6 +177,7 @@ class ExternalToolExecutorConfig:
             "cwd": self.cwd,
             "tools": None if self.tools is None else list(self.tools),
             "env_passthrough": list(self.env_passthrough),
+            "send_episode_id": self.send_episode_id,
         }
 
 
@@ -180,8 +192,16 @@ class ExternalToolReply:
 class ExternalToolExecutor:
     """Runs one tool call per process invocation under the configured limits."""
 
-    def __init__(self, config: ExternalToolExecutorConfig):
+    def __init__(self, config: ExternalToolExecutorConfig, episode_id: Optional[str] = None):
         self.config = config
+        # Sent with every call when set (see for_episode).
+        self.episode_id = episode_id
+
+    def for_episode(self) -> "ExternalToolExecutor":
+        """The executor for one new episode: with a fresh id when the operator asked for ids."""
+        if not self.config.send_episode_id:
+            return self
+        return ExternalToolExecutor(self.config, episode_id=uuid.uuid4().hex)
 
     def handles(self, tool_name: str) -> bool:
         return self.config.tools is None or tool_name in self.config.tools
@@ -203,6 +223,8 @@ class ExternalToolExecutor:
             "loaded_groups": list(loaded_groups),
             "turn_index": turn_index,
         }
+        if self.episode_id is not None:
+            request["episode_id"] = self.episode_id
         stdout, stderr = self._invoke(json.dumps(request, ensure_ascii=False).encode("utf-8"), tool)
         return self._parse_reply(stdout, stderr, tool)
 

@@ -83,7 +83,19 @@ final_judge:
   whole under `example`.
 - Projection trains a passed retry as if it were the first try, and leaves failed
   tries out: see [rollout-projection.md](rollout-projection.md).
-- An external tool command that keeps state needs its own way to tell tries apart.
+- Each try is saved to `<output>.tries.ndjson` when it ends, with the guidance for
+  the next, before that next try starts. If the run crashes or is killed, the
+  example has **no row** in the output, so it can never pass or be exported. Its
+  last record in that file says `episode_finished: false`. Go on from the next try
+  with the same command plus `--resume-tries` (and the same `--output`, provider and
+  model); then generate any examples the run had not started. The rubric must be
+  unchanged.
+- The tries file is removed once every example in it has its row. Until then it holds
+  the conversation as generated, before any privacy step on the output.
+- With an external tool command, more than one try needs `send_episode_id: true` in the
+  command's config, or the run is refused: only the command can give each try a clean
+  world of its own. See
+  [tool-loading.md](tool-loading.md#checking-calls-with-an-applications-own-rules-operator-opt-in).
 - [rubric-authoring.md](rubric-authoring.md) covers what the judge may put in
   guidance.
 

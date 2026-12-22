@@ -19,6 +19,7 @@ from shared.judge import RubricDef
 from shared.rubric_judge import dimension_text
 
 from .judge_rubrics import STAGES_WITH_JUDGES
+from .tries_file import SavedEpisode, TriesFile
 
 DEFAULT_GUIDANCE_TEMPLATE = """\
 For this job, take care of the following:
@@ -108,60 +109,90 @@ def guidance_points(judge: Dict[str, Any], rubric: RubricDef, shown: Sequence[st
     return points
 
 
+def check_clean_worlds(
+    settings: TrySettings, environment: Optional[Dict[str, Any]], environment_validator: Any, *, model_written: bool = False
+) -> None:
+    """Refuse more than one try when an external tool command could not tell the tries apart.
+
+    Tuner gives every try a new environment, but it cannot reset a command
+    that keeps its own state. The command can, once it gets an episode id.
+    """
+    executor = getattr(environment_validator, "external_executor", None)
+    if settings.total == 1 or executor is None or executor.config.send_episode_id:
+        return
+    tool_loading = (environment or {}).get("tool_loading")
+    tools = (tool_loading.get("tools") if isinstance(tool_loading, dict) else None) or {}
+    handled = [str(name) for name in tools if executor.handles(str(name))]
+    if handled or model_written:
+        which = f"runs '{handled[0]}'" if handled else "may run this scenario's tools"
+        raise ValueError(
+            f"final_judge.judge.tries is {settings.total}, but the external tool command {which} without an episode id, "
+            "so a second try could start in the first one's changed world. Set send_episode_id: true in "
+            "external_tool_executor (the --tool-executor-config file) and have the command keep a separate state per id"
+        )
+
+
 def run_tries(
     settings: TrySettings,
     *,
+    episode: SavedEpisode,
+    tries_file: TriesFile,
     generate: Callable[[Optional[str]], Any],
-    load_rubric: Callable[[], RubricDef],
+    rubric: RubricDef,
     shown: Sequence[str],
-) -> Any:
+) -> Tuple[Dict[str, Any], int, List[str]]:
     """Generate and judge the whole answer until it passes or the tries run out.
 
     ``generate`` starts from the original conversation every time and takes the
-    try's private guidance. The last result is returned. With more than one try
-    allowed, its ``metadata.tries`` lists every try in order, each with its id,
-    verdict, guidance and the id of the one before; earlier tries are kept
-    there whole.
+    try's private guidance. Each try is written to ``tries_file`` when it ends,
+    with the guidance for the next, so an episode that stopped at any point
+    goes on from its next try. Returns the last try's example, the iterations
+    of all tries and the last try's stage failures. The example's
+    ``metadata.tries`` lists every try in order, each with its id, verdict,
+    guidance and the id of the one before; earlier tries are kept there whole.
     """
-    if settings.total == 1:
-        return generate(None)
-    attempts: List[Dict[str, Any]] = []
-    guidance: Optional[str] = None
-    points: List[Dict[str, str]] = []
-    iterations = 0
-    while True:
-        result = generate(guidance)
-        iterations += result.iterations
+    while not episode.finished:
+        result = generate(episode.next_guidance)
         judge = _final_verdict(result)
         verdict = {True: "passed", False: "failed", None: "unjudged"}[judge.get("passed")]
-        attempts.append(
-            {
-                "id": uuid.uuid4().hex,
-                "number": len(attempts) + 1,
-                "previous_id": attempts[-1]["id"] if attempts else None,
-                "verdict": verdict,
-                "stage_failures": list(result.stage_failures),
-                "guidance": guidance,
-                "guidance_points": points,
-            }
-        )
-        if verdict != "failed" or len(attempts) == settings.total:
-            break
-        attempts[-1]["example"] = result.example
-        if settings.feedback:
-            points = guidance_points(judge, load_rubric(), shown)
+        attempt = {
+            "id": uuid.uuid4().hex,
+            "number": len(episode.attempts) + 1,
+            "previous_id": episode.attempts[-1]["id"] if episode.attempts else None,
+            "verdict": verdict,
+            "stage_failures": list(result.stage_failures),
+            "iterations": result.iterations,
+            "guidance": episode.next_guidance,
+            "guidance_points": episode.next_points,
+            "example": result.example,
+        }
+        finished = verdict != "failed" or attempt["number"] >= settings.total
+        guidance: Optional[str] = None
+        points: List[Dict[str, str]] = []
+        if not finished and settings.feedback:
+            points = guidance_points(judge, rubric, shown)
             guidance = settings.template.replace("{points}", "\n".join(f"- {point['text']}" for point in points))
-    result.iterations = iterations
-    result.example["metadata"]["tries"] = {
+        tries_file.write_try(
+            episode.episode_id, attempt, finished=finished, next_guidance=guidance, next_points=points
+        )
+        episode.attempts.append(attempt)
+        episode.next_guidance, episode.next_points, episode.finished = guidance, points, finished
+    last = episode.attempts[-1]
+    example = {**last["example"], "metadata": dict(last["example"]["metadata"])}
+    example["metadata"]["tries"] = {
+        "episode_id": episode.episode_id,
         "allowed": settings.total,
         "feedback": settings.feedback,
-        "id": attempts[-1]["id"],
-        "number": len(attempts),
-        "previous_id": attempts[-1]["previous_id"],
-        "verdict": attempts[-1]["verdict"],
-        "attempts": attempts,
+        "id": last["id"],
+        "number": last["number"],
+        "previous_id": last["previous_id"],
+        "verdict": last["verdict"],
+        "attempts": [
+            *episode.attempts[:-1],
+            {key: value for key, value in last.items() if key != "example"},
+        ],
     }
-    return result
+    return example, sum(attempt["iterations"] for attempt in episode.attempts), list(last["stage_failures"])
 
 
 def _final_verdict(result: Any) -> Dict[str, Any]:

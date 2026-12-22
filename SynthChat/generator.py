@@ -12,10 +12,11 @@ Architecture:
 """
 
 import json
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Any, Tuple, Mapping, Sequence
-from dataclasses import dataclass
+from typing import Dict, List, Optional, Any, Tuple, Mapping, Sequence
+from dataclasses import asdict, dataclass
 from copy import deepcopy
 from shared.validation.parsing.configured_formats import build_wrapper_specs
 
@@ -23,7 +24,7 @@ from .utils.yaml_loader import load_yaml
 from .utils.docs_loader import DocFile
 from .engine import ImprovementEngine
 from .input_snapshot import WorkflowInputSnapshot, reject_snapshot_client_override
-from .task_derivation import derive_task_spec
+from .task_derivation import DerivedTaskSpec, derive_task_spec
 from .template_utils import (
     _deep_merge_dicts,
     _make_json_safe,
@@ -35,7 +36,8 @@ from .targets import (
     _normalize_target_spec,
     _apply_stage_review_result,
 )
-from .tries import run_tries, shown_before_answer, try_settings, with_guidance
+from .tries import check_clean_worlds, run_tries, shown_before_answer, try_settings, with_guidance
+from .tries_file import SavedEpisode, TriesFile
 from .workspace.renderer import render_workspace_prompt
 from shared.environments.history import parse_history
 from shared.environments.proof import check_proof
@@ -199,6 +201,7 @@ class SynthChatGenerator:
         *,
         input_snapshot: Optional[WorkflowInputSnapshot] = None,
         scenario_refs: Optional[Tuple[str, ...]] = None,
+        tries_file: Optional[TriesFile] = None,
     ):
         """
         Initialize generator.
@@ -218,7 +221,10 @@ class SynthChatGenerator:
             input_snapshot: Optional admitted workflow inputs, without path fallback.
             scenario_refs: Exact requested definition IDs in snapshot mode; unrelated
                 sibling definitions do not grant selection or execution authority.
+            tries_file: Where finished tries are saved as they end. Needed by
+                scenarios that allow more than one (final_judge.judge.tries).
         """
+        self.tries_file = tries_file
         if input_snapshot is not None:
             if type(input_snapshot) is not WorkflowInputSnapshot:
                 raise TypeError("input_snapshot must be an exact WorkflowInputSnapshot")
@@ -623,6 +629,11 @@ class SynthChatGenerator:
         """
         self._validate_snapshot_selection(scenario_key, scenario, max_iterations=max_iterations)
         self._check_judge_rubrics(scenario)
+        if self.tries_file is None and try_settings(scenario).total > 1:
+            raise ValueError(
+                f"[{scenario_key}] final_judge.judge.tries above 1 needs a file to save finished tries in: "
+                "run it with `SynthChat.run generate`, or pass tries_file to SynthChatGenerator"
+            )
         prompts = scenario.get("prompts", {})
         # Get all rubrics from scenario config - fully config-driven
         scenario_rubrics = scenario.get("rubrics", {})
@@ -1058,35 +1069,65 @@ class SynthChatGenerator:
 
         # Everything up to here is the job; everything after it is the answer.
         # A failed answer is generated again from this same point.
-        def generate_answer(guidance: Optional[str]) -> GenerationResult:
-            return self._generate_answer(
-                scenario_key=scenario_key,
-                scenario=scenario,
-                example=deepcopy(example),
-                render_prompt=render_prompt,
-                user_content=user_content,
-                max_iterations=max_iterations,
-                randomize_params=randomize_params,
-                environment_mode=environment_mode,
-                generated_environment=generated_environment,
-                resolved_environment_config=deepcopy(resolved_environment_config),
-                resolved_system_context=deepcopy(resolved_system_context),
-                resolved_task_context=deepcopy(resolved_task_context),
-                derived_task_spec=derived_task_spec,
-                stage_failures=list(stage_failures),
-                stage_reviews=deepcopy(stage_reviews),
-                total_iterations=total_iterations,
-                rollout_metadata=rollout_metadata,
-                doc_context=doc_context,
-                doc_seed=doc_seed,
-                guidance=guidance,
-            )
+        job = {
+            "scenario_key": scenario_key,
+            "scenario": scenario,
+            "example": example,
+            "template_vars": template_vars,
+            "user_content": user_content,
+            "max_iterations": max_iterations,
+            "randomize_params": randomize_params,
+            "environment_mode": environment_mode,
+            "generated_environment": generated_environment,
+            "resolved_environment_config": resolved_environment_config,
+            "resolved_system_context": resolved_system_context,
+            "resolved_task_context": resolved_task_context,
+            "derived_task_spec": derived_task_spec,
+            "stage_failures": stage_failures,
+            "stage_reviews": stage_reviews,
+            "total_iterations": total_iterations,
+            "rollout_metadata": rollout_metadata,
+            "source_doc": None if doc_context is None else doc_context.path,
+            "source_doc_privacy": (doc_seed or {}).get("privacy"),
+        }
+        settings = try_settings(scenario)
+        if settings.total == 1:
+            return self._generate_answer(**job)
+        # The shared seed or a model may have added tools since the config was checked.
+        check_clean_worlds(settings, resolved_environment_config, self.environment_validator)
+        job["derived_task_spec"] = asdict(derived_task_spec)
+        job["judge_rubric_sha256"] = self._load_judge_rubric(scenario["final_judge"]["judge"]["rubric"]).sha256
+        # Always the form a resumed run would read back, so both do the same thing.
+        episode = SavedEpisode(uuid.uuid4().hex, json.loads(json.dumps(_make_json_safe(job))))
+        self.tries_file.write_job(episode.episode_id, episode.job)
+        return self.continue_tries(episode)
 
-        return run_tries(
+    def continue_tries(self, episode: SavedEpisode) -> GenerationResult:
+        """Do an episode's remaining tries, however many it already has on disk."""
+        job = dict(episode.job)
+        scenario = job["scenario"]
+        self._check_judge_rubrics(scenario)
+        rubric = self._load_judge_rubric(scenario["final_judge"]["judge"]["rubric"])
+        if rubric.sha256 != job.pop("judge_rubric_sha256"):
+            raise ValueError(
+                f"[{job['scenario_key']}] rubric '{rubric.key}' changed since this episode started: its tries would be "
+                "judged by different rules. Put the old rubric back to go on"
+            )
+        job["derived_task_spec"] = DerivedTaskSpec(**job["derived_task_spec"])
+        example, iterations, stage_failures = run_tries(
             try_settings(scenario),
-            generate=generate_answer,
-            load_rubric=lambda: self._load_judge_rubric(scenario["final_judge"]["judge"]["rubric"]),
-            shown=shown_before_answer(example["conversations"], resolved_environment_config),
+            episode=episode,
+            tries_file=self.tries_file,
+            generate=lambda guidance: self._generate_answer(**deepcopy(job), guidance=guidance),
+            rubric=rubric,
+            shown=shown_before_answer(job["example"]["conversations"], job["resolved_environment_config"]),
+        )
+        return GenerationResult(
+            example=example,
+            scenario_key=job["scenario_key"],
+            iterations=iterations,
+            success=len(stage_failures) == 0,
+            stage_failures=stage_failures,
         )
 
     def _generate_answer(
@@ -1095,7 +1136,7 @@ class SynthChatGenerator:
         scenario_key: str,
         scenario: Dict[str, Any],
         example: Dict[str, Any],
-        render_prompt: Callable[[str], str],
+        template_vars: Dict[str, str],
         user_content: str,
         max_iterations: int,
         randomize_params: bool,
@@ -1109,8 +1150,8 @@ class SynthChatGenerator:
         stage_reviews: Dict[str, Any],
         total_iterations: int,
         rollout_metadata: Optional[Dict[str, Any]],
-        doc_context: Optional[DocFile],
-        doc_seed: Optional[Dict[str, Any]],
+        source_doc: Optional[str],
+        source_doc_privacy: Optional[Dict[str, Any]],
         guidance: Optional[str] = None,
     ) -> GenerationResult:
         """One try at the whole answer: thinking, response or episode, then the final review.
@@ -1120,6 +1161,13 @@ class SynthChatGenerator:
         """
         prompts = scenario.get("prompts", {})
         scenario_rubrics = scenario.get("rubrics", {})
+
+        def render_prompt(prompt: str) -> str:
+            """Render template variables in prompt."""
+            result = prompt
+            for key, value in template_vars.items():
+                result = result.replace(f"{{{key}}}", value)
+            return result
 
         # Stage 3: Thinking (if rubrics.thinking specified)
         thinking_rubrics = scenario_rubrics.get("thinking", [])
@@ -1419,16 +1467,16 @@ class SynthChatGenerator:
             scenario=scenario,
             example=example,
         )
-        if doc_context:
-            example["metadata"]["source_doc"] = doc_context.path
-        if doc_seed and doc_seed.get("privacy") is not None:
-            example["metadata"]["source_doc_privacy"] = doc_seed["privacy"]
+        if source_doc is not None:
+            example["metadata"]["source_doc"] = source_doc
+        if source_doc_privacy is not None:
+            example["metadata"]["source_doc_privacy"] = source_doc_privacy
         if output_privacy is not None:
             example["metadata"]["generated_output_privacy"] = output_privacy
         if stage_reviews:
             example["metadata"]["stage_reviews"] = stage_reviews
         combined_privacy = self._merge_privacy_traces(
-            (doc_seed or {}).get("privacy"),
+            source_doc_privacy,
             output_privacy,
         )
         example["metadata"]["labels"] = self._build_metadata_labels(
@@ -1474,7 +1522,13 @@ class SynthChatGenerator:
 
     def _check_judge_rubrics(self, scenario: Dict[str, Any]) -> None:
         """Fail before any model call when a judge names a rubric it cannot use, or bad tries."""
-        try_settings(scenario)
+        settings = try_settings(scenario)
+        check_clean_worlds(
+            settings,
+            scenario.get("environment"),
+            self.environment_validator,
+            model_written=self._resolve_environment_mode(scenario) in {"generated", "hybrid"},
+        )
         turn_vars = build_turn_judge_template_vars(
             scenario_key="", scenario={}, assistant_prompt="", system_context={}, task_context={},
             hard_requirements=[], quality_rubric=[], turn_payload={},

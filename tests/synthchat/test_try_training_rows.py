@@ -20,7 +20,9 @@ from test_judge_tries import BAD_REPLIES, GUIDANCE, RUBRIC, _generate, _verdict 
 from test_tool_list_reasoning import NATIVE_REPLIES, USER  # noqa: E402
 
 from SynthChat.scripts import project_rollout_datasets as proj  # noqa: E402
+from SynthChat.tries_file import TriesFile  # noqa: E402
 from SynthChat.try_rows import retry_leaks  # noqa: E402
+from shared.llm.exceptions import LLMResponseError  # noqa: E402
 
 
 def _project(tmp_path, monkeypatch, capsys, examples, *flags):
@@ -83,6 +85,24 @@ def test_failed_tries_are_in_no_export_unless_asked_for(tmp_path, monkeypatch, c
         (False, "run.jsonl:0:try1", 1), (False, "run.jsonl:0", 2),
     ]
     assert rows["sft"] == rows["grpo"] == rows["dpo"] == []
+
+
+def test_an_interrupted_example_can_not_be_exported(tmp_path, monkeypatch, capsys):
+    rubrics = tmp_path / "rubrics"
+    rubrics.mkdir()
+    (rubrics / "garden_reply.yaml").write_text(yaml.safe_dump(RUBRIC), encoding="utf-8")
+    output = tmp_path / "interrupted.jsonl"
+    with pytest.raises(LLMResponseError):
+        _generate(
+            [USER, *BAD_REPLIES, _verdict(0.2, GUIDANCE), NATIVE_REPLIES[0]], rubrics,
+            judge={"rubric": "garden_reply", "tries": 2}, output=output,
+        )
+    assert not output.exists()
+    # Even the file that holds its finished tries, projected by mistake, gives nothing.
+    records = [json.loads(line) for line in TriesFile(output).path.read_text(encoding="utf-8").split("\n")[:-1]]
+    assert [record["record"] for record in records] == ["job", "try"] and records[1]["episode_finished"] is False
+    rows, summary = _project(tmp_path, monkeypatch, capsys, records, "--include-failed-tries")
+    assert all(not exported for exported in rows.values()), summary
 
 
 def _with(example, *, user=None, reply=None, reasoning=None, document=None):
