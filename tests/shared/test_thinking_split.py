@@ -37,6 +37,14 @@ NOT_RUN = {
     "in-seed-think": f"<seed:think>{DRAFT}</seed:think> Which one?",
     "tag-quoted-in-thinking": f"<think>I close with `</think>` after {DRAFT}. Hm.</think> Which one?",
     "tag-quoted-in-cut-off-thinking": f"<think>I close with `</think>` after {DRAFT}. Hm.",
+    # The bare tag in the middle was only mentioned; the thinking goes on after it.
+    "quoted-opening-tag-in-thinking": f"<think>I wrap it in `<think>` and </think>. Maybe {DRAFT} first?",
+    "quoted-closing-tag-after-a-draft": f"Maybe {DRAFT} first? Then I write `</think>`.",
+    "quoted-closing-tag-in-a-native-call": (
+        "<tool_call>\n<function=note>\n<parameter=text>\nEnd with `</think>` and "
+        f"{DRAFT}\n</parameter>\n</function>\n</tool_call>"
+    ),
+    "real-tag-right-after-a-quote": f"The dogs' 'yes'<think>'maybe' {DRAFT}",
     "with-attribute": f'<think budget="9">{DRAFT}</think> Which one?',
     "mistral-tags": f"[THINK]{MISTRAL_DRAFT}[/THINK]Which one?",
     "gemma-tags": f"<|channel>thought\n{GEMMA_DRAFT}<channel|>Which one?",
@@ -110,12 +118,35 @@ def test_tags_in_an_argument_reach_the_tool_unchanged():
         ("<think>a</think>Use '<think>' and '</think>'.", "Use '<think>' and '</think>'."),
         ("<think>I end with `</think>` soon</think>Hello.", "Hello."),
         ("<think>I use `a`</think>`b` it is.", "`b` it is."),
+        ("<think>I'll say 'Yes'</think>'Yes'", "'Yes'"),
+        ('<think>I say "a"</think>"b"', '"b"'),
+        ("<think>``a``</think>``b``", "``b``"),
+        ("<think>„a“</think>„b“", "„b“"),
+        ("<think>«a»</think>«b»", "«b»"),
+        ("To stop, write `</think>` at the end.", "To stop, write `</think>` at the end."),
         ("<think>a</think>Sure.</think>", "Sure.</think>"),
     ],
 )
 def test_the_answer_without_thinking(reply, answer):
     assert strip_reasoning(reply).strip() == answer
     assert parse_response(reply).text_content == answer
+
+
+@pytest.mark.parametrize(
+    "quoted",
+    ["`<think>`", "``<think>``", "`` `<think>` ``", '"<think>"', "'<think>'", "“<think>”", "„<think>“",
+     "‘<think>’", "‚<think>‘", "«<think>»", "‹<think>›", "「<think>」", "『<think>』"],
+)
+def test_a_reply_that_quotes_a_tag_keeps_its_text_and_its_calls(quoted):
+    reply = f"I don't use {quoted} here."
+    assert strip_reasoning(reply) == reply
+    assert parse_response(f"{reply} {REAL}").first_tool_call.name == "real"
+
+
+@pytest.mark.parametrize("before", ["The dogs' bed: '", "It`s `", "a 5\" pipe, \"", "(`", "使用`"])
+def test_other_quote_marks_nearby_do_not_hide_a_quote(before):
+    reply = f"{before}<think>{before[-1]} is a tag."
+    assert strip_reasoning(reply) == reply
 
 
 def test_the_prompt_decides_what_an_unopened_closing_tag_means():

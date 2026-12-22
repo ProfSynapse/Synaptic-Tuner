@@ -646,14 +646,20 @@ The model's thinking never counts as part of its reply:
 
 - **Tags:** `<think>`, `<thinking>`, `<thought>`, `<reasoning>`, `<seed:think>`,
   `[THINK]` and Gemma 4's thought channel. The rollout checks whether the prompt
-  already opened the thinking. A tag in quotes or backticks is only a mention.
-- **Calls in thinking are drafts and never run.** If the thinking was never
+  already opened the thinking. A tag in quotes or backticks is only a mention,
+  and the text around it stays. The quote must follow a space, a bracket or the
+  start of a line.
+- **Calls in thinking are drafts and don't run.** If the thinking was never
   closed, the model is told so. If the reply was cut off after its thinking, no
-  call in it runs.
+  call in it runs. If thinking quotes an opening tag, nobody can say for sure
+  where it ends, so no call in that reply runs, not even a real one.
 - **Thinking alone, or cut-off thinking, is no final reply.** Such an episode
   gets no final-reply reward.
-- **Limit:** a tag mentioned without quotes is taken for a real one. Text after a
-  bare `<think>` in a reply then counts as thinking.
+- **Limits:** a tag mentioned without quotes is taken for a real one.
+  - After a bare `<think>` in a reply, the rest counts as thinking.
+  - After a bare `</think>` in thinking, the rest counts as the reply. A call
+    drafted there runs, unless the reply was cut off or an opening tag was
+    mentioned too.
 
 Mid-conversation episodes (scenario `environment.history`) need no extra
 config: the prompt carries the earlier turns, and the rollout replays their

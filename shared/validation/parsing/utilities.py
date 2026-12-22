@@ -162,6 +162,15 @@ _BEFORE_JSON = re.compile(r"\s*(?:\w+\s*\n\s*arguments:\s*)?(?=[\[{])")
 _CALL_BODY = re.compile(r"\s*(?:[\[{]|<function=|call:|\w+\s*\n\s*arguments:)", re.IGNORECASE)
 _NATIVE_BODY = re.compile(r"\s*<function=", re.IGNORECASE)
 _JSON = json.JSONDecoder(strict=False)
+# Quotation marks whose two halves differ. »…« is left out: it can't be told
+# from the gap between two «…» quotes.
+_QUOTE_PAIRS = frozenset(
+    [("“", "”"), ("„", "“"), ("„", "”"), ("‘", "’"), ("‚", "‘"),
+     ("«", "»"), ("‹", "›"), ("「", "」"), ("『", "』")]
+)
+_ANY_STRAIGHT_QUOTE = re.compile("`+|\"|'")
+_STRAIGHT_QUOTE = re.compile("(?:`+|\"|')\\Z")
+_STRAIGHT_QUOTE_AFTER = re.compile("`+|.", re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -198,7 +207,9 @@ def split_thinking(text: str) -> SplitReply:
     - Any later closing tag without an opening one is a stray. The text before
       it stays in the answer, but calls are only read from the text after it.
     - Tags inside the JSON of a complete call in the answer are just data.
-    - A tag in quotes or backticks is only mentioned.
+    - A tag in quotes or backticks is only mentioned, so it splits nothing. It
+      still leaves open where thinking ends, so no call is read after an opening
+      one inside thinking, or before a closing one when no real tag came first.
     """
     text = text or ""
     answer: List[str] = []
@@ -217,7 +228,11 @@ def split_thinking(text: str) -> SplitReply:
     while match := _TAG_OR_CALL.search(text, position):
         kind = match.lastgroup or ""
         position = match.end()
-        if kind.startswith(("open", "close")) and _is_quoted(text, match):
+        quoted = kind.startswith(("open", "close")) and _is_quoted(text, match)
+        if quoted and kind.startswith("open"):
+            certain = certain and kind[len("open"):] != inside
+            continue
+        if quoted and (inside is not None or seen_tag):
             continue
         if kind == "call":
             end = json_end(text, position)
@@ -251,7 +266,7 @@ def split_thinking(text: str) -> SplitReply:
                 certain = certain and not seen_tag and before.count("<function=") == before.count("</function>")
             callable_parts = []
             callable_start = position
-            if not seen_tag:
+            if not seen_tag and not quoted:
                 thinking.append(text[start:match.start()])
                 seen_tag, start = True, position
             open_call = begun_call = False
@@ -275,12 +290,19 @@ def split_thinking(text: str) -> SplitReply:
 
 
 def _is_quoted(text: str, tag: "re.Match[str]") -> bool:
-    line = text[text.rfind("\n", 0, tag.start()) + 1:tag.start()]
-    quote = line[-1:]
-    if quote not in ("`", '"', "'") or text[tag.end():tag.end() + 1] != quote:
+    before = text[text.rfind("\n", 0, tag.start()) + 1:tag.start()]
+    after = text[tag.end():]
+    if (before[-1:], after[:1]) in _QUOTE_PAIRS:
+        return True
+    mark = _STRAIGHT_QUOTE.search(before)
+    if mark is None or _STRAIGHT_QUOTE_AFTER.match(after + " ")[0] != mark[0]:
         return False
-    # An even number means that this quote ended one, as in `a`</think>`b`.
-    return line.count(quote) % 2 == 1
+    # The mark must open a quote. In 'a'</think>'b' it ends one.
+    previous = before[:mark.start()][-1:]
+    if not previous or previous.isspace() or previous in "([{/":
+        return True
+    # Some scripts put no space before a quote. There, only an odd one opens it.
+    return not previous.isascii() and _ANY_STRAIGHT_QUOTE.findall(before).count(mark[0]) % 2 == 1
 
 
 def reply_after_prompt(prompt: str, reply: str) -> str:
