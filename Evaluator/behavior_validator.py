@@ -163,7 +163,7 @@ def _check_expectation(
 ) -> Optional[BehaviorIssue]:
     """Check a single behavior expectation."""
     context = parsed.context
-    has_tool = parsed.has_tool_calls
+    has_tool = parsed.tries_tool_calls
     text_len = len(parsed.text_content)
 
     # Response type expectations
@@ -356,7 +356,7 @@ def _check_anti_pattern(
     parsed: ParsedResponse,
 ) -> Optional[BehaviorIssue]:
     """Check that an anti-pattern is NOT present."""
-    has_tool = parsed.has_tool_calls
+    has_tool = parsed.tries_tool_calls
     text_len = len(parsed.text_content)
 
     if pattern in ("immediate_tool_call", "assumes_user_choice"):

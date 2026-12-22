@@ -74,11 +74,13 @@ def test_real_parse_extract_and_synthchat_share_explicit_specs(encoded):
     assert parse_response(message, wrapper_specs=specs).context == {"tenant": "selected"}
 
 
-def test_lenient_recovery_and_direct_wrapper_json_use_only_explicit_format():
+def test_only_generation_recovers_broken_arguments_and_only_with_the_explicit_format():
     specs = build_wrapper_specs(_format("dispatch_custom", "tenant", "instruction"))
     arguments = '{"instruction":"memo save note.txt "body"", "tenant":"selected", '
     response = {"tool_calls": [{"function": {"name": "dispatch_custom", "arguments": arguments}}]}
-    assert parse_response(response, wrapper_specs=specs).context == {"tenant": "selected"}
+    assert parse_response(response, wrapper_specs=specs).first_tool_call.problem
+    recovered = parse_assistant_response(json.dumps(response), {}, wrapper_specs=specs)
+    assert parse_response(recovered, wrapper_specs=specs).context == {"tenant": "selected"}
     direct = json.dumps({"tenant": "selected", "instruction": "memo save note.txt body"})
     message = parse_assistant_response(direct, {}, wrapper_specs=specs)
     assert message["tool_calls"][0]["function"]["name"] == "dispatch_custom"
@@ -133,7 +135,7 @@ def test_none_preserves_legacy_custom_context_without_deepcopy(monkeypatch):
     assert parse_response(response).context["metadata"] is value
 
 
-@pytest.mark.parametrize("encoding", ["qwen", "qwen-malformed", "mistral", "chatml"])
+@pytest.mark.parametrize("encoding", ["qwen", "mistral", "chatml"])
 def test_tagged_response_paths_retain_explicit_context_without_defaults(encoding):
     specs = build_wrapper_specs(_format("dispatch_custom", "tenant", "instruction"))
     arguments = {"tenant": "selected", "instruction": "memo save note.txt body"}
@@ -142,10 +144,7 @@ def test_tagged_response_paths_retain_explicit_context_without_defaults(encoding
     elif encoding == "chatml":
         response = "tool_call: dispatch_custom\narguments: " + json.dumps(arguments)
     else:
-        body = json.dumps({"name": "dispatch_custom", "arguments": arguments})
-        if encoding == "qwen-malformed":
-            body = body[:-1] + ", invalid outer document"
-        response = "<tool_call>" + body + "</tool_call>"
+        response = "<tool_call>" + json.dumps({"name": "dispatch_custom", "arguments": arguments}) + "</tool_call>"
     parsed = parse_response(response, wrapper_specs=specs)
     assert parsed.first_tool_call.name == "dispatch_custom"
     assert parsed.context == {"tenant": "selected"}
