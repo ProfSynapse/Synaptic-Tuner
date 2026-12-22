@@ -18,6 +18,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+from SynthChat.agentic.thinking import ended_by_limit
 from SynthChat.try_rows import failed_tries, had_feedback, is_unjudged, left_out_reasons, try_info, try_link
 from shared.environments.history import (
     HISTORY_TRACE_KINDS,
@@ -837,7 +838,8 @@ def _build_sft_turn_rows(
     steps lose theirs unless ``reasoning.include_earlier``), targets are
     accepted or rejected by ``reasoning`` (see :class:`ReasoningOptions`),
     and row metadata records ``reasoning_empty``, ``step_follows`` and
-    ``reasoning_tokens``. Rejected targets stay as context.
+    ``reasoning_tokens``. Rejected targets stay as context, and so does a step
+    whose thinking the limit ended: its last words are not the model's own.
     """
     _init_tool_loading_stats(tool_loading_stats)
     reasoning = reasoning or ReasoningOptions()
@@ -849,6 +851,7 @@ def _build_sft_turn_rows(
     review = (((row.get("metadata") or {}).get("environment") or {}).get("harness_review")) or {}
     skip_turns = set(review.get("reviewer_voice_turns") or [])
     mistake_turns = set() if keep_tool_loading_mistakes else _tool_loading_mistake_turns(trace)
+    limited_turns = ended_by_limit(trace)
     tool_lists = _tool_lists_by_turn(trace)
     captured = _captured_reasoning(trace)
     rows: List[Dict[str, Any]] = []
@@ -857,6 +860,9 @@ def _build_sft_turn_rows(
             continue
         if turn_index in mistake_turns:
             _count(tool_loading_stats, "skipped_turns")
+            continue
+        if turn_index in limited_turns:
+            _count(tool_loading_stats, "thinking_limit_turns")
             continue
         facts = captured.get(turn_index)
         if facts is not None:
@@ -1237,6 +1243,8 @@ def main() -> int:
             if not args.include_failed_tries:
                 failed_tries_left_out += 1
                 continue
+            if ended_by_limit(earlier.get("conversation_trace")):
+                continue
             kto_row = _build_kto_row(path, line_index, earlier, filter_set, filter_stats, history_stats)
             if kto_row is not None:
                 kto_row["source_example_id"] += f":try{earlier['metadata']['tries']['number']}"
@@ -1252,7 +1260,12 @@ def main() -> int:
                 failed_tries_left_out += 1
                 continue
         starts = [(rows, len(rows)) for rows in (kto_rows, sft_rows, dpo_rows, grpo_rows)]
-        kto_row = _build_kto_row(path, line_index, row, filter_set, filter_stats, history_stats)
+        # Such an episode only gives per-turn SFT rows, for its other steps. The
+        # other rows stand for the whole answer.
+        limited = bool(ended_by_limit(row.get("conversation_trace")))
+        if limited:
+            _count(tool_loading_stats, "thinking_limit_episodes")
+        kto_row = None if limited else _build_kto_row(path, line_index, row, filter_set, filter_stats, history_stats)
         if kto_row is not None:
             kto_rows.append(kto_row)
         if args.sft_output and args.sft_projection == "per_turn":
@@ -1265,7 +1278,7 @@ def main() -> int:
                     reasoning_stats=reasoning_stats,
                 )
             )
-        elif args.sft_output:
+        elif args.sft_output and not limited:
             sft_row = _build_sft_row(
                 path, line_index, row, filter_set, filter_stats, args.sft_transcript,
                 tool_loading_stats=tool_loading_stats,
@@ -1274,9 +1287,11 @@ def main() -> int:
             )
             if sft_row is not None:
                 sft_rows.append(sft_row)
-        if args.dpo_output:
+        if args.dpo_output and not limited:
             dpo_rows.extend(_build_dpo_rows(path, line_index, row, filter_set, filter_stats))
-        if args.grpo_projection == "tool_turns":
+        if limited:
+            pass
+        elif args.grpo_projection == "tool_turns":
             grpo_rows.extend(
                 _build_grpo_tool_turn_rows(
                     path, line_index, row, args.grpo_prompt_context, filter_set, filter_stats
@@ -1310,6 +1325,8 @@ def main() -> int:
     }
     if failed_tries_left_out:
         summary["failed_tries_left_out"] = failed_tries_left_out
+    if tool_loading_stats.get("thinking_limit_episodes"):
+        summary["thinking_limit_episodes"] = tool_loading_stats["thinking_limit_episodes"]
     if left_out:
         # Right answers that mention their feedback, and answers without a verdict.
         summary["left_out_of_training"] = left_out
@@ -1323,6 +1340,8 @@ def main() -> int:
         summary["sft_tool_loading_episodes_dropped"] = tool_loading_stats["dropped_episodes"]
         if tool_loading_stats["dropped_tool_list_episodes"]:
             summary["sft_tool_list_episodes_dropped"] = tool_loading_stats["dropped_tool_list_episodes"]
+        if tool_loading_stats.get("thinking_limit_turns"):
+            summary["sft_thinking_limit_turns_skipped"] = tool_loading_stats["thinking_limit_turns"]
         summary["sft_history_episodes_dropped"] = history_stats["sft_dropped_episodes"]
         if tool_loading_stats.get("dropped_reasoning_episodes"):
             summary["sft_reasoning_episodes_dropped"] = tool_loading_stats["dropped_reasoning_episodes"]

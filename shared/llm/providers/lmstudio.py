@@ -3,7 +3,7 @@
 import json
 import re
 import requests
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional
 
 from ..base import BaseLLMClient
 from ..exceptions import LLMConnectionError, LLMResponseError
@@ -33,6 +33,10 @@ WSL Users: If connecting to LM Studio on Windows fails:
 
 class LMStudioClient(BaseLLMClient):
     """LM Studio client using OpenAI-compatible API."""
+
+    # What error messages call the server, and what to try when it can't be reached.
+    label = "LM Studio"
+    connection_help = WSL_HELP
 
     def __init__(self, host: str = "localhost", port: int = 1234, model: str = "local-model"):
         """
@@ -72,7 +76,7 @@ class LMStudioClient(BaseLLMClient):
                     models.append(str(mid))
             return models
         except Exception as e:
-            raise LLMResponseError(f"Failed to list LM Studio models: {e}")
+            raise LLMResponseError(f"Failed to list {self.label} models: {e}")
 
     def chat(
         self,
@@ -102,7 +106,7 @@ class LMStudioClient(BaseLLMClient):
             return LLMCompletionV1(content, usage_from_openai_block(data.get("usage")))
 
         except Exception as e:
-            raise LLMResponseError(f"LM Studio chat request failed: {e}")
+            raise LLMResponseError(f"{self.label} chat request failed: {e}")
 
     def structured_output(
         self,
@@ -166,7 +170,7 @@ class LMStudioClient(BaseLLMClient):
 
             # Parse JSON response
             if not content or not content.strip():
-                raise LLMResponseError("Empty response from LM Studio")
+                raise LLMResponseError(f"Empty response from {self.label}")
 
             # Try to extract JSON if wrapped in markdown or other text
             content = _LEADING_REASONING_RE.sub("", content, count=1).strip()
@@ -194,15 +198,15 @@ class LMStudioClient(BaseLLMClient):
 
             value = self._parse_structured(content)
             if not isinstance(value, dict):
-                raise LLMResponseError("Structured output from LM Studio is not a JSON object")
+                raise LLMResponseError(f"Structured output from {self.label} is not a JSON object")
             return LLMStructuredV1(value, usage)
 
         except json.JSONDecodeError as e:
             raise LLMResponseError(
-                f"Failed to parse JSON from LM Studio: {e}\nResponse: {content[:200]}", raw_response=raw
+                f"Failed to parse JSON from {self.label}: {e}\nResponse: {content[:200]}", raw_response=raw
             )
         except Exception as e:
-            raise LLMResponseError(f"LM Studio structured output failed: {e}", raw_response=raw)
+            raise LLMResponseError(f"{self.label} structured output failed: {e}", raw_response=raw)
 
     def native_tool_chat(
         self,
@@ -211,6 +215,8 @@ class LMStudioClient(BaseLLMClient):
         temperature: float = 0.7,
         max_tokens: int = 4096,
         tool_choice: str = "auto",
+        *,
+        extra: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """One native tool-calling turn: the request carries ``tools``; nothing is added to the prompt.
 
@@ -218,7 +224,8 @@ class LMStudioClient(BaseLLMClient):
         ``tool_calls`` (arguments left as the JSON text the model wrote) and
         ``reasoning_content`` (the server's separated reasoning, ``""`` when
         the model wrote none), plus ``reasoning_tokens`` from ``usage`` when
-        the server reports it.
+        the server reports it. ``extra`` are request fields that only a
+        subclass's server knows.
         """
         payload = {
             "model": self.model,
@@ -228,13 +235,14 @@ class LMStudioClient(BaseLLMClient):
             "temperature": temperature,
             "max_tokens": max_tokens,
             "stream": False,
+            **(extra or {}),
         }
         data = self._make_request(payload)
         try:
             choice = data["choices"][0]
             message = choice["message"]
         except (KeyError, IndexError, TypeError) as exc:
-            raise LLMResponseError(f"LM Studio native tool chat returned no message: {exc}")
+            raise LLMResponseError(f"{self.label} native tool chat returned no message: {exc}")
         reasoning = message.get("reasoning_content")
         details = (data.get("usage") or {}).get("completion_tokens_details") or {}
         reasoning_tokens = details.get("reasoning_tokens")
@@ -260,14 +268,14 @@ class LMStudioClient(BaseLLMClient):
             return response.json()
 
         except requests.exceptions.ConnectionError:
-            error_msg = f"Cannot connect to LM Studio at {self.base_url}\n{WSL_HELP}"
+            error_msg = f"Cannot connect to {self.label} at {self.base_url}\n{self.connection_help}"
             raise LLMConnectionError(error_msg)
         except requests.exceptions.Timeout as e:
-            raise LLMConnectionError(f"LM Studio request timed out: {e}")
+            raise LLMConnectionError(f"{self.label} request timed out: {e}")
         except requests.exceptions.HTTPError as e:
-            raise self._http_error(f"LM Studio HTTP error: {e}", e.response)
+            raise self._http_error(f"{self.label} HTTP error: {e}", e.response)
         except Exception as e:
-            raise LLMConnectionError(f"LM Studio request failed: {e}")
+            raise LLMConnectionError(f"{self.label} request failed: {e}")
 
     def test_connection(self) -> bool:
         """Test LM Studio connection."""

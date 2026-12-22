@@ -1,0 +1,279 @@
+"""``assistant_generation.thinking``: a thinking limit with a closing line, on llama-server only.
+
+The server is a fake one on 127.0.0.1 that writes one token per word. No model runs.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import threading
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests" / "synthchat"))
+
+from test_judge_tries import RUBRIC, SCENARIOS, _verdict  # noqa: E402
+from test_tool_list_reasoning import NATIVE_REPLIES, USER  # noqa: E402
+
+from SynthChat.agentic.thinking import thinking_settings  # noqa: E402
+from SynthChat.generator import ScenarioLoader, SynthChatGenerator  # noqa: E402
+from SynthChat.scripts import project_rollout_datasets as proj  # noqa: E402
+from shared.environments import EnvironmentValidator  # noqa: E402
+from shared.llm.factory import create_client  # noqa: E402
+from shared.llm.exceptions import LLMConnectionError, LLMResponseError  # noqa: E402
+from shared.llm.providers.llama_server import LlamaServerClient  # noqa: E402
+from shared.llm.providers.lmstudio import LMStudioClient  # noqa: E402
+
+SCENARIO = "tool_loading_garden_watering_native"
+CLOSING = "Enough thought, now the answer."
+LIMITED = {"enabled": True, "limit_tokens": 20, "closing": CLOSING}
+SENT = {
+    "chat_template_kwargs": {"enable_thinking": True},
+    "reasoning_budget_tokens": 20,
+    "reasoning_budget_message": CLOSING,
+}
+
+
+@contextmanager
+def llama_server(replies):
+    seen, pending = [], list(replies)
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append((self.path, body))
+            if self.path == "/tokenize":
+                answer = {"tokens": list(range(len(body["content"].split())))}
+            else:
+                reply = pending.pop(0)
+                message = {"role": "assistant", **(reply if isinstance(reply, dict) else {"content": reply})}
+                finish = "tool_calls" if message.get("tool_calls") else "stop"
+                answer = {"choices": [{"message": message, "finish_reason": finish}]}
+            data = json.dumps(answer).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server.server_address[1], seen, pending
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+@pytest.fixture
+def rubrics(tmp_path):
+    (tmp_path / "garden_reply.yaml").write_text(yaml.safe_dump(RUBRIC), encoding="utf-8")
+    return tmp_path
+
+
+def _scenario(thinking, **changes):
+    scenario = ScenarioLoader(SCENARIOS).get_scenario(SCENARIO)
+    generation = {**scenario["assistant_generation"], **({} if thinking is None else {"thinking": thinking})}
+    return {**scenario, "assistant_generation": generation, **changes}
+
+
+def _generator(client, rubrics_dir):
+    return SynthChatGenerator(
+        config_dir=ROOT / "SynthChat" / "config", scenarios_dir=SCENARIOS, rubrics_dir=rubrics_dir, llm_client=client, engine=None,
+        environment_validator=EnvironmentValidator(backend="local"), enable_stage_validation=False,
+    )
+
+
+def _run(replies, rubrics_dir, thinking=LIMITED, **changes):
+    with llama_server(replies) as (port, seen, pending):
+        client = LlamaServerClient(host="127.0.0.1", port=port, model="local-test-model")
+        result = _generator(client, rubrics_dir).generate_single(
+            scenario_key=SCENARIO, scenario=_scenario(thinking, **changes), max_iterations=1, randomize_params=False
+        )
+        assert pending == []
+    return result, [body for path, body in seen if path != "/tokenize"], [body for path, body in seen if path == "/tokenize"]
+
+
+def _thinks(*thoughts):
+    return [{**reply, "reasoning_content": thought} for reply, thought in zip(NATIVE_REPLIES, thoughts)]
+
+
+def _summary(result):
+    return result.example["metadata"]["environment"]["native_teacher"].get("thinking")
+
+
+CUT = f"The user wants bed-2 watered and I keep on thinking about it\n\n{CLOSING}"
+
+
+def test_the_limit_goes_with_every_request_for_an_answer_and_with_no_other(rubrics):
+    final = {"judge": {"rubric": "garden_reply", "max_retries": 1}}
+    result, requests, _ = _run([USER, *_thinks("Load it.", CUT, "Say it."), _verdict(1.0)], rubrics, final_judge=final)
+    assert result.success, result.stage_failures
+    user, *steps, judge = requests
+    assert len(steps) == 3 and all({key: step[key] for key in SENT} == SENT for step in steps)
+    assert not set(SENT) & (set(user) | set(judge))
+
+    # Saved as the server sent it, with a mark on each step.
+    raw = [turn["raw"] for turn in result.example["conversation_trace"] if turn["kind"] == "assistant_response"]
+    assert [step["reasoning_content"] for step in raw] == ["Load it.", CUT, "Say it."]
+    assert [step["thinking_ended_by_limit"] for step in raw] == [False, True, False]
+    assert _summary(result) == {**LIMITED, "steps_ended_by_limit": 1, "limit_problems": []}
+
+
+def test_without_the_block_the_same_requests_go_out_as_before(rubrics):
+    result, requests, _ = _run([USER, *NATIVE_REPLIES], rubrics, thinking=None)
+    assert result.success and not any(set(SENT) & set(request) for request in requests)
+    assert _summary(result) is None and "thinking_ended_by_limit" not in json.dumps(result.example)
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_thinking_can_be_switched_without_a_limit(rubrics, enabled):
+    result, requests, counted = _run([USER, *_thinks("word " * 500, "", "")], rubrics, thinking={"enabled": enabled})
+    assert result.success and counted == [] and _summary(result) == {"enabled": enabled}
+    for step in requests[1:]:
+        assert step["chat_template_kwargs"] == {"enable_thinking": enabled} and "reasoning_budget_tokens" not in step
+    assert "thinking_ended_by_limit" not in json.dumps(result.example)
+
+
+def test_a_limit_that_the_server_ignores_fails_the_answer(rubrics):
+    result, _, counted = _run([USER, *_thinks("word " * 60)[:1]], rubrics)
+    assert "native_thinking_limit_not_applied" in result.stage_failures and result.success is False
+    assert _summary(result)["limit_problems"] == ["the thinking has 60 tokens, the limit is 20: the server ignores it"]
+    assert len(counted) == 1
+
+
+def test_a_thought_near_the_limit_is_fine_and_a_short_one_is_not_even_counted(rubrics):
+    # Counted again, a text can take a few more tokens than the model used for it.
+    result, _, counted = _run([USER, *_thinks("word " * 28, "Short thought.", "")], rubrics)
+    assert result.success and len(counted) == 1
+    assert _summary(result)["steps_ended_by_limit"] == 0
+
+
+def test_a_server_that_does_not_keep_thinking_apart_fails_the_answer(rubrics):
+    mixed = {**NATIVE_REPLIES[0], "content": f"<think>Hm.\n{CLOSING}</think>", "reasoning_content": ""}
+    result, _, _ = _run([USER, mixed], rubrics)
+    assert "native_thinking_limit_not_applied" in result.stage_failures
+    [problem] = _summary(result)["limit_problems"]
+    assert "doesn't keep thinking apart" in problem
+
+
+# ---------------------------------------------------------------------------
+# Refused before any model call
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("thinking", "message"),
+    [
+        ("on", "needs enabled"),
+        ({}, "needs enabled"),
+        ({"enabled": "true"}, "needs enabled"),
+        ({"enabled": True, "limit": 20}, "nothing else"),
+        ({"enabled": True, "limit_tokens": 20}, "need each other"),
+        ({"enabled": True, "closing": CLOSING}, "need each other"),
+        ({**LIMITED, "enabled": False}, "does nothing with enabled: false"),
+        ({**LIMITED, "limit_tokens": 0}, "whole number, 1 or more"),
+        ({**LIMITED, "limit_tokens": True}, "whole number, 1 or more"),
+        ({**LIMITED, "limit_tokens": -1}, "whole number, 1 or more"),
+        ({**LIMITED, "limit_tokens": 4096}, "must be below assistant_generation.max_tokens"),
+        ({**LIMITED, "closing": " "}, "closing must be a non-empty text"),
+    ],
+)
+def test_bad_settings_are_named(rubrics, thinking, message):
+    with pytest.raises(ValueError, match=message):
+        _run([], rubrics, thinking=thinking)
+
+
+def test_settings_need_native_mode():
+    with pytest.raises(ValueError, match="needs assistant_generation.mode: native"):
+        thinking_settings({"assistant_generation": {"thinking": {"enabled": True}}})
+
+
+def test_a_provider_that_would_ignore_the_settings_is_refused_at_the_start_of_the_batch(rubrics, monkeypatch):
+    # Nothing listens on this port: a request would be an error of its own.
+    scenario = _scenario({"enabled": True})
+    monkeypatch.setattr(ScenarioLoader, "get_scenario", lambda self, key: scenario)
+    generator = _generator(LMStudioClient(host="127.0.0.1", port=9, model="m"), rubrics)
+    with pytest.raises(ValueError, match="works with the provider llama_server only; 'lmstudio' can't take these settings"):
+        generator.check_targets({SCENARIO: 1})
+    # Also when only the model that takes over after an error is elsewhere.
+    generator = _generator(LlamaServerClient(host="127.0.0.1", port=9, model="m"), rubrics)
+    generator.check_targets({SCENARIO: 1})
+    scenario["assistant_generation"]["fallback_models"] = [{"provider": "lmstudio", "model": "other"}]
+    with pytest.raises(ValueError, match="'lmstudio' can't take these settings"):
+        generator.check_targets({SCENARIO: 1})
+
+
+# ---------------------------------------------------------------------------
+# Training rows
+# ---------------------------------------------------------------------------
+
+
+def _export(tmp_path, monkeypatch, capsys, result, *flags):
+    source = tmp_path / "run.jsonl"
+    source.write_text(json.dumps(result.example) + "\n", encoding="utf-8")
+    names = ("canonical", "kto", "grpo", "sft", "dpo")
+    outputs = [part for name in names for part in (f"--{name}-output", str(tmp_path / f"{name}.jsonl"))]
+    monkeypatch.setattr(sys, "argv", ["project", "--input", str(source), *outputs, *flags])
+    assert proj.main() == 0
+    rows = {name: [json.loads(line) for line in (tmp_path / f"{name}.jsonl").read_text(encoding="utf-8").splitlines()] for name in names}
+    return json.loads(capsys.readouterr().out), rows
+
+
+def test_only_the_step_that_the_limit_ended_stays_out_of_per_turn_rows(rubrics, tmp_path, monkeypatch, capsys):
+    result, _, _ = _run([USER, *_thinks("Load it.", CUT, "Say it.")], rubrics)
+    summary, rows = _export(tmp_path, monkeypatch, capsys, result, "--sft-projection", "per_turn")
+    assert [row["metadata"]["turn_index"] for row in rows["sft"]] == [1, 3]
+    assert CLOSING not in json.dumps(rows["sft"])
+    assert summary["sft_thinking_limit_turns_skipped"] == 1 and summary["thinking_limit_episodes"] == 1
+    # The other rows stand for the whole answer.
+    assert rows["kto"] == rows["grpo"] == rows["dpo"] == [] and len(rows["canonical"]) == 1
+
+
+def test_an_answer_within_the_limit_is_exported_like_any_other(rubrics, tmp_path, monkeypatch, capsys):
+    result, _, _ = _run([USER, *_thinks("Load it.", "Set it.", "Say it.")], rubrics)
+    summary, rows = _export(tmp_path, monkeypatch, capsys, result, "--sft-projection", "per_turn")
+    assert len(rows["sft"]) == 3 and rows["kto"] and rows["grpo"]
+    assert not [key for key in summary if "thinking_limit" in key]
+
+
+# ---------------------------------------------------------------------------
+# The provider
+# ---------------------------------------------------------------------------
+
+
+def test_the_provider_is_made_from_its_own_settings(monkeypatch):
+    monkeypatch.setenv("LLAMA_SERVER_HOST", "127.0.0.2")
+    monkeypatch.setenv("LLAMA_SERVER_PORT", "8123")
+    client = create_client(provider="llama_server", model="m")
+    assert isinstance(client, LlamaServerClient) and client.provider_name == "llama_server" and client.model_name == "m"
+    assert client.api_url == "http://127.0.0.2:8123/v1/chat/completions"
+
+
+def test_errors_name_the_right_server():
+    client = LlamaServerClient(host="127.0.0.1", port=9, model="m")
+    with pytest.raises(LLMConnectionError, match="(?s)Cannot connect to llama-server at .*llama-server -m model.gguf"):
+        client.native_tool_chat([{"role": "user", "content": "Hi"}], [])
+    with pytest.raises(LLMResponseError, match="llama-server chat request failed"):
+        client.chat([{"role": "user", "content": "Hi"}])
+    with pytest.raises(LLMConnectionError, match="llama-server could not count tokens"):
+        client.count_tokens("Hi")
+    with pytest.raises(LLMConnectionError, match="Cannot connect to LM Studio at"):
+        LMStudioClient(host="127.0.0.1", port=9, model="m").native_tool_chat([{"role": "user", "content": "Hi"}], [])
+
+
+def test_the_packaged_worker_never_needs_the_new_module():
+    """Its file list is fixed and has no llama_server.py, so importing the factory must not load that."""
+    code = "import sys, shared.llm.factory; sys.exit('shared.llm.providers.llama_server' in sys.modules)"
+    assert subprocess.run([sys.executable, "-c", code], cwd=ROOT, stdin=subprocess.DEVNULL, timeout=60).returncode == 0

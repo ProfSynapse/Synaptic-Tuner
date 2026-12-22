@@ -236,7 +236,7 @@ teacher answers natively and sees exactly what the trained model will see:
 
 ```yaml
 assistant_generation:
-  mode: native          # needs a provider with native tool calling (lmstudio)
+  mode: native          # needs a provider with native tool calling (lmstudio, llama_server)
   temperature: 0.7
   max_tokens: 4096
   resend_reasoning: false   # default: earlier steps' reasoning is not sent back
@@ -265,6 +265,43 @@ assistant_generation:
   counted in `metadata.environment.native_teacher.invalid_calls`, and fail the
   example (`native_call_invalid`). Nothing is repaired.
 - `harness_review` is not supported with native mode yet.
+
+### Thinking with a limit
+
+`llama_server` (llama.cpp's `llama-server`) can end a thought that gets too long:
+
+```yaml
+assistant_generation:
+  mode: native
+  provider: llama_server      # LLAMA_SERVER_HOST and LLAMA_SERVER_PORT, default localhost:8080
+  model: my-model
+  max_tokens: 4096            # for the thinking and the answer together
+  thinking:
+    enabled: true             # false switches thinking off
+    limit_tokens: 128         # optional, together with closing
+    closing: "That's enough thinking. I'll answer now."
+```
+
+- Sent with every request for an answer: `chat_template_kwargs.enable_thinking`,
+  `reasoning_budget_tokens` and `reasoning_budget_message`. A judge never gets them, not
+  even on the same server. Without the block nothing is sent.
+- After `limit_tokens` tokens the server writes `closing` and ends the thought. The model
+  answers from there. The reply is saved as the server sent it, closing line included.
+- The server doesn't report that it did this. A step counts as ended by the limit when its
+  thinking ends with `closing`, so use a line that the model wouldn't write by itself.
+  Each step has `thinking_ended_by_limit` in its trace entry's `raw`, and
+  `metadata.environment.native_teacher.thinking` has the settings, the number of such
+  steps and any `limit_problems`.
+- Such a step is never a training target, since its last words are not the model's own.
+  Per-turn SFT rows leave out that step and keep the others
+  (`sft_thinking_limit_turns_skipped`). Every other export stands for the whole answer
+  and leaves out the episode (`thinking_limit_episodes`).
+- Any other provider is refused before the first model call. The server itself ignores the
+  limit without saying so when the model's chat template has no thinking, or when it is
+  too old to know the setting. Thinking that is longer than the limit without the closing
+  line therefore fails the example (`native_thinking_limit_not_applied`), and so does a
+  closing line in the reply itself, which means that the server doesn't separate the
+  thinking (`--reasoning-format`). A model that never thinks isn't noticed here.
 
 Projection (`--sft-projection per_turn`) for these episodes:
 

@@ -139,11 +139,17 @@ def test_census_of_completion_call_sites_is_exactly_the_classified_list() -> Non
 def test_every_bundled_adapter_returns_the_wrapper_types_on_every_path() -> None:
     adapters = sorted(path for path in (ROOT / "shared/llm/providers").glob("*.py") if path.name != "__init__.py")
     assert [path.name for path in adapters] == [
-        "lmstudio.py", "ollama.py", "openai_responses.py", "openrouter.py", "unsloth.py",
+        "llama_server.py", "lmstudio.py", "ollama.py", "openai_responses.py", "openrouter.py", "unsloth.py",
     ]
     for path in adapters:
         tree = ast.parse(path.read_text(encoding="utf-8"))
         classes = [node for node in tree.body if isinstance(node, ast.ClassDef)]
+        if path.name == "llama_server.py":
+            # Takes both methods from the LM Studio client, which is checked in this loop too.
+            (client,) = classes
+            assert [base.id for base in client.bases] == ["LMStudioClient"]
+            assert not METHODS & {node.name for node in client.body if isinstance(node, ast.FunctionDef)}
+            continue
         methods = {
             node.name: node for cls in classes for node in cls.body
             if isinstance(node, ast.FunctionDef) and node.name in METHODS

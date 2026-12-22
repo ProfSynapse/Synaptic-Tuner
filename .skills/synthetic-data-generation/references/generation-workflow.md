@@ -290,6 +290,8 @@ python -m SynthChat.run generate -o Datasets/synthchat/my_dataset.jsonl
 ```bash
 OPENROUTER_API_KEY=sk-or-...          # Required for OpenRouter
 LMSTUDIO_HOST=localhost               # LM Studio host
+LLAMA_SERVER_HOST=localhost           # llama.cpp server host (provider llama_server)
+LLAMA_SERVER_PORT=8080                # llama.cpp server port
 LMSTUDIO_PORT=1234                    # LM Studio port
 OLLAMA_HOST=http://localhost:11434    # Ollama endpoint
 HF_TOKEN=hf_...                       # HuggingFace uploads

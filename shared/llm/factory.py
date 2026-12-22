@@ -23,7 +23,7 @@ def create_client(
     Create an LLM client based on configuration.
 
     Args:
-        provider: Provider name ('openrouter', 'openai_responses', 'lmstudio', 'ollama')
+        provider: Provider name ('openrouter', 'openai_responses', 'lmstudio', 'llama_server', 'ollama')
                  If None, loads from env using env_prefix
         model: Model name. If None, loads from env using env_prefix
         config: Pre-configured LLMConfig. If provided, overrides provider/model
@@ -101,6 +101,16 @@ def create_client(
             model=config.model
         )
 
+    elif config.provider == "llama_server":
+        # Imported here: the packaged training worker has no copy of this module.
+        from .providers.llama_server import LlamaServerClient
+
+        return LlamaServerClient(
+            host=config.llama_server_host,
+            port=config.llama_server_port,
+            model=config.model
+        )
+
     elif config.provider == "ollama":
         return OllamaClient(
             host=config.ollama_host,
@@ -119,7 +129,7 @@ def create_client(
     else:
         raise LLMConfigError(
             f"Unknown provider: {config.provider}. "
-            f"Supported: openrouter, openai_responses, lmstudio, ollama, unsloth"
+            f"Supported: openrouter, openai_responses, lmstudio, llama_server, ollama, unsloth"
         )
 
 
@@ -130,4 +140,4 @@ def list_providers() -> list:
     Returns:
         List of provider names
     """
-    return ["openrouter", "openai_responses", "lmstudio", "ollama", "unsloth"]
+    return ["openrouter", "openai_responses", "lmstudio", "llama_server", "ollama", "unsloth"]

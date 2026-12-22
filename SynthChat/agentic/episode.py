@@ -19,6 +19,7 @@ from ..schemas.tool_response_schema import build_tool_generation_prompt
 from ..template_utils import _make_json_safe, environment_for_prompt
 from ..checks import run_checks, without_checks
 from ..tries import with_private_text
+from .thinking import ThinkingLimit, check_thinking, thinking_settings
 from .harness_review import HarnessReviewConfig, build_harnessed_respond, build_review_schema
 
 try:
@@ -190,7 +191,9 @@ class NativeTeacher:
     Malformed native calls (arguments that are not a JSON object) are
     rejected and counted, never repaired. So are replies cut off at the
     token limit (``finish_reason: length``): half a thought or half an
-    answer must never become a training target.
+    answer must never become a training target. ``thinking`` (see thinking.py)
+    is sent with every request; a reply that shows that the server ignores its
+    limit is rejected and counted too.
     """
 
     def __init__(self, client: Any, config: Mapping[str, Any]):
@@ -204,6 +207,8 @@ class NativeTeacher:
         self.teacher_guidance: Optional[str] = guidance.strip() if isinstance(guidance, str) else None
         # One retry's private feedback (see SynthChat/tries.py); saved in metadata.tries, never in rows.
         self.try_feedback: Optional[str] = None
+        settings = thinking_settings({"assistant_generation": config})
+        self.thinking = None if settings is None else ThinkingLimit(settings, client)
         self.invalid_calls = 0
         self.truncated_replies = 0
         self.steps = 0
@@ -230,6 +235,7 @@ class NativeTeacher:
                 "assistant_generation.mode 'native' needs a provider with native tool calling "
                 "(native_tool_chat); the configured provider has none"
             )
+        check_thinking(scenario, lambda _: [client])
         return cls(client, config)
 
     def respond_with(self, session_ref: Callable[[], Any]) -> Callable:
@@ -243,6 +249,7 @@ class NativeTeacher:
                 temperature=self.temperature,
                 max_tokens=self.max_tokens,
                 tool_choice="auto",
+                **({} if self.thinking is None else {"thinking": self.thinking.settings}),
             )
             self.steps += 1
             self._last_finish_reason = reply.get("finish_reason")
@@ -279,6 +286,10 @@ class NativeTeacher:
                 "issues": [{"level": "error", "message": "native reply cut off at the token limit (finish_reason: length)"}],
                 "tool_calls": [],
             }
+        ignored = None if self.thinking is None else self.thinking.problem(message)
+        if ignored:
+            issue = {"level": "error", "message": f"the thinking limit did not work: {ignored}"}
+            return {"passed": False, "issues": [issue], "tool_calls": []}
         problems = []
         for call in (message or {}).get("tool_calls") or []:
             function = call.get("function") if isinstance(call, Mapping) else None
@@ -302,6 +313,8 @@ class NativeTeacher:
             "truncated_replies": self.truncated_replies,
             "resend_reasoning": self.resend_reasoning,
         }
+        if self.thinking is not None:
+            summary["thinking"] = self.thinking.summary()
         if self.teacher_guidance is not None:
             summary["teacher_guidance_sha256"] = hashlib.sha256(self.teacher_guidance.encode("utf-8")).hexdigest()
         return summary
@@ -559,6 +572,8 @@ def generate_agentic_episode(
     environment_trace["validation_retries"] = episode.validation_retries
     if native is not None:
         environment_trace["native_teacher"] = native.summary()
+        if native.thinking is not None and native.thinking.problems:
+            stage_failures.append("native_thinking_limit_not_applied")
         if native.invalid_calls:
             stage_failures.append("native_call_invalid")
         if native.truncated_replies:
