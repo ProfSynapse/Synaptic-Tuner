@@ -79,7 +79,7 @@ NATIVE_REPLIES = [
 ]
 
 
-def _generate(native_replies=NATIVE_REPLIES, teacher_guidance=None):
+def _generate(native_replies=NATIVE_REPLIES, teacher_guidance=None, **options):
     with fake_openai_server([USER, *native_replies]) as (port, requests_seen, pending):
         generator = SynthChatGenerator(
             config_dir=ROOT / "SynthChat" / "config",
@@ -93,6 +93,7 @@ def _generate(native_replies=NATIVE_REPLIES, teacher_guidance=None):
         scenario = ScenarioLoader(SCENARIOS).get_scenario(SCENARIO_KEY)
         if teacher_guidance is not None:
             scenario = {**scenario, "assistant_generation": {**scenario["assistant_generation"], "teacher_guidance": teacher_guidance}}
+        scenario = {**scenario, **options}
         result = generator.generate_single(
             scenario_key=SCENARIO_KEY,
             scenario=scenario,
@@ -296,3 +297,153 @@ def test_each_step_renders_earlier_steps_empty_and_trains_only_the_target():
         start = text.rindex(supervised)
         assert text[:start].endswith("<|im_start|>assistant\n<think>\n")
         assert text[start + len(supervised):] in {"", "\n"}
+
+
+# Pre-execution review uses the same native provider and real environment as above.
+REVIEW = {
+    "judge": {"in_loop": {"enabled": True, "prompt": "Inspect {proposal_json}", "max_retries": 1}},
+    "harness_review": {"enabled": True, "mode": "native_retry", "max_corrections": 2,
+                       "hints": {"verify": "Verify the schedule against the request."}},
+}
+ACCEPT = '{"decision":"accept"}'
+RETRY = '{"decision":"verify"}'
+WRONG = {"tool_calls": [_native_call("watering_set_schedule", {"bed": "bed-8", "time": "06:00", "minutes": 2}, "bad")]}
+
+
+def test_native_review_retries_before_execution_and_projects_only_clean_choices():
+    first, edit, final = NATIVE_REPLIES
+    first = {**first, "reasoning_content": ""}
+    result, requests, pending = _generate(
+        [first, ACCEPT, WRONG, RETRY, edit, ACCEPT, "Invented detail.", RETRY, final, ACCEPT], **REVIEW,
+    )
+    assert result.success and not pending, (result.stage_failures, pending)
+    row = _row(result)
+    review = row["metadata"]["environment"]["harness_review"]
+    assert [t["decision"] for t in review["turns"]] == ["PASS", "REPLACE", "REPLACE"]
+    hint = REVIEW["harness_review"]["hints"]["verify"]
+    assert [i for i, r in enumerate(requests) if hint in json.dumps(r["body"])] == [5, 9]
+    assert "bed-8" not in json.dumps(requests[5:])
+    for part in [row["conversations"], row["conversation_trace"]]:
+        assert all(x not in json.dumps(part) for x in [hint, "bed-8", "Invented detail."])
+    sft = proj._build_sft_turn_rows(Path("r"), 0, row, reasoning=proj.ReasoningOptions(required="never"))
+    assert [r["metadata"]["corrections"] for r in sft] == [0, 1, 1]
+    assert all(x not in json.dumps(sft) for x in [hint, "bed-8", "Invented detail."])
+    pairs = proj._build_dpo_rows(Path("r"), 0, row)
+    assert len(pairs) == 2
+    assert "bed-8" in json.dumps(pairs[0]["rejected"]) and "bed-8" not in json.dumps(pairs[0]["chosen"])
+    assert "watering_set_schedule" in pairs[0]["tools"]
+    assert pairs[1]["rejected"][0]["content"] == "Invented detail."
+    assert hint not in json.dumps(pairs)
+    review["turns"][1]["decision"] = "FLAG"
+    assert proj._build_dpo_rows(Path("r"), 0, row) == []
+    assert len(proj._build_sft_turn_rows(Path("r"), 0, row, reasoning=proj.ReasoningOptions(required="never"))) == 1
+
+
+@pytest.mark.parametrize("verdicts", [
+    [RETRY, RETRY, RETRY], ['{}'], ['{"decision":"other"}'], ['{"decision":"accept","extra":1}'],
+])
+def test_native_review_stops_before_bad_call_even_on_exhaustion(verdicts):
+    replies = [NATIVE_REPLIES[0], ACCEPT]
+    for verdict in verdicts:
+        replies.extend([WRONG, verdict])
+    result, _, pending = _generate(replies, **REVIEW)
+    assert not result.success and not pending
+    assert "harness_review" in result.stage_failures
+    assert "bed-8" not in json.dumps(result.example["conversation_trace"])
+    assert result.example["metadata"]["environment"]["passed"] is False
+    assert not proj._build_sft_turn_rows(Path("r"), 0, _row(result))
+
+
+def test_native_review_flags_never_supervise_later_steps():
+    first, edit, final = NATIVE_REPLIES
+    result, _, pending = _generate([first, ACCEPT, edit, '{"decision":"flag"}', final, ACCEPT], **REVIEW)
+    assert not pending and result.success
+    rows = proj._build_sft_turn_rows(Path("r"), 0, _row(result))
+    assert [r["metadata"]["turn_index"] for r in rows] == [1]
+
+
+def test_two_corrections_change_no_state_before_the_final_approved_attempt():
+    first, edit, final = NATIVE_REPLIES
+    result, requests, pending = _generate(
+        [first, ACCEPT, WRONG, RETRY, WRONG, RETRY, edit, ACCEPT, final, ACCEPT], **REVIEW,
+    )
+    assert not pending and result.success
+    env = result.example["metadata"]["environment"]
+    assert env["native_teacher"]["steps"] == 3
+    assert env["native_teacher"]["requests"] == 5
+    assert requests[5]["body"]["messages"] == requests[7]["body"]["messages"]
+    assert len(proj._build_dpo_rows(Path("r"), 0, _row(result))) == 1
+
+
+def test_native_review_fails_closed_before_the_first_tool():
+    result, _, pending = _generate([NATIVE_REPLIES[0], '{}'], **REVIEW)
+    assert not pending and not result.success
+    assert all(t["kind"] != "assistant_response" for t in result.example["conversation_trace"])
+
+
+def test_native_copied_hint_is_rejected_even_if_judge_accepted():
+    hint = REVIEW["harness_review"]["hints"]["verify"]
+    result, _, pending = _generate(
+        [WRONG, RETRY, {**NATIVE_REPLIES[0], "reasoning_content": hint}, ACCEPT], **REVIEW,
+    )
+    assert not pending and not result.success
+    assert "harness_review" in result.stage_failures
+    assert hint not in json.dumps(result.example["conversation_trace"])
+
+
+@pytest.mark.parametrize("limit", [-1, 3, False, 2.1])
+def test_native_review_bounded_corrections(limit):
+    from SynthChat.agentic.native_review import review_schema
+
+    with pytest.raises(ValueError, match="max_corrections"):
+        review_schema({**REVIEW["harness_review"], "max_corrections": limit})
+
+
+def test_context_only_flag_keeps_subsequent_targets_and_original_context():
+    first, edit, final = NATIVE_REPLIES
+    result, _, pending = _generate(
+        [first, '{"decision":"flag"}', WRONG, RETRY, edit, ACCEPT, final, ACCEPT], **REVIEW,
+    )
+    assert not pending and result.success
+    row = _row(result)
+    turn = row["metadata"]["environment"]["harness_review"]["turns"][0]
+    trace = row["conversation_trace"]
+    entry = next(t for t in trace if t["kind"] == "assistant_response")
+    tool = next(t for t in trace if t["kind"] == "tool_result")
+    name = entry["raw"]["tool_calls"][0]["function"]["name"]
+
+    def targets():
+        return proj._build_sft_turn_rows(Path("r"), 0, row)
+
+    assert targets() == []
+    turn["context_only_tools"] = [name]
+    assert [r["metadata"]["turn_index"] for r in targets()] == [2, 3]
+    assert name in json.dumps(targets()[0]["conversations"])
+    assert len(proj._build_dpo_rows(Path("r"), 0, row)) == 1
+    for obj, key, value in [
+        (turn, "context_only_tools", ["other"]),
+        (turn, "rejected", [{"reason": "verify"}]),
+        (entry["raw"], "content", "unverified"),
+        (tool, "tool_call_id", "missing"),
+        (tool, "content", ""),
+    ]:
+        old = obj.get(key)
+        obj[key] = value
+        assert targets() == []
+        assert proj._build_dpo_rows(Path("r"), 0, row) == []
+        obj[key] = old
+
+
+def test_failed_completion_gate_skips_judging_a_stopped_episode():
+    result, _, pending = _generate(
+        [NATIVE_REPLIES[0], '{}'], **REVIEW,
+        final_judge={
+            "skip_judge_on_gate_failure": True,
+            "gates": [{"type": "field_equals", "field": "final_text_satisfied", "value": True}],
+            "judge": {"enabled": True, "prompt": "Judge the completed job."},
+        },
+    )
+    assert not pending and not result.success
+    review = result.example["metadata"]["stage_reviews"]["final"]
+    assert review["passed"] is False and review["judge"] is None
+    assert review["judge_skipped"] == "failed_gate"

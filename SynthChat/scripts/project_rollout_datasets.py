@@ -536,6 +536,74 @@ def _review_message(message: Any) -> Optional[Dict[str, Any]]:
     return normalized
 
 
+def _context_only_lookup(turn, entry, results):
+    """An external selector may attest that this exact batch was harmless.
+
+    Tool semantics and success checks belong to the caller. Bind its ordered
+    tool names to the trace and require a result for every call. Never target
+    the flagged step, even with an attestation.
+    """
+    names = turn.get("context_only_tools")
+    if not isinstance(names, list) or not names or turn.get("rejected") != [] or turn.get("failure"):
+        return False
+    raw = entry.get("raw") or {}
+    calls = raw.get("tool_calls")
+    if raw.get("content") or not isinstance(calls, list) or len(calls) != len(names):
+        return False
+    ids = []
+    for name, call in zip(names, calls):
+        if not isinstance(name, str) or not name or not isinstance(call, dict):
+            return False
+        func = call.get("function")
+        if not isinstance(func, dict) or func.get("name") != name:
+            return False
+        uid = call.get("id")
+        if not isinstance(uid, str) or not uid or uid in ids:
+            return False
+        ids.append(uid)
+    return len(results) == len(ids) and ids == [r.get("tool_call_id") for r in results if r.get("content")]
+
+
+def _native_targets(review, trace):
+    """Restrict both projections to decisions before the first uncertain context."""
+    turns = review.get("turns")
+    if review.get("failed") is not False or not isinstance(turns, list):
+        return {}
+    entries = [t for t in trace if t.get("kind") == "assistant_response"]
+    indices = [t.get("turn_index") for t in entries]
+    if indices != list(range(1, len(turns) + 1)):
+        return {}
+    mistakes = _tool_loading_mistake_turns(trace)
+    tools = _tool_lists_by_turn(trace)
+    accepted = {}
+    for i, turn in enumerate(turns, 1):
+        if not isinstance(turn, dict) or turn.get("turn_index") != i or i in mistakes or i not in tools:
+            break
+        decision = turn.get("decision")
+        rejects = turn.get("rejected")
+        if decision == "FLAG":
+            results = [t for t in trace if t.get("turn_index") == i and t.get("kind") == "tool_result"]
+            if _context_only_lookup(turn, entries[i - 1], results):
+                continue
+            break
+        if decision not in ("PASS", "REPLACE") or not isinstance(rejects, list):
+            break
+        if (decision == "REPLACE") != bool(rejects) or len(rejects) > 2:
+            break
+        accepted[i] = turn
+    return accepted
+
+
+def _action_key(message):
+    # IDs and formatting differences are not different decisions.
+    calls = []
+    for call in message.get("tool_calls", []):
+        function = call["function"]
+        args = function["arguments"]
+        calls.append((function["name"], json.loads(args) if isinstance(args, str) else args))
+    return message.get("content"), calls
+
+
 def _build_dpo_rows(
     path: Path,
     line_index: int,
@@ -568,6 +636,29 @@ def _build_dpo_rows(
     conversations, assistant_positions, _, _ = _trace_conversation(trace)
 
     rows: List[Dict[str, Any]] = []
+    if review.get("mode") == "native_retry":
+        tools = _tool_lists_by_turn(trace)
+        for index, turn in _native_targets(review, trace).items():
+            if turn["decision"] != "REPLACE" or index not in assistant_positions:
+                continue
+            position = assistant_positions[index]
+            chosen = _review_message(conversations[position])
+            # Pair the original, unassisted proposal with the approved correction.
+            original = turn["rejected"][0]
+            rejected = _review_message(original.get("proposal"))
+            if not chosen or not rejected or _action_key(chosen) == _action_key(rejected):
+                continue
+            rows.append({
+                "prompt": _strip_earlier_reasoning(conversations, position)[:-1],
+                "tools": _tools_column(tools[index]),
+                "chosen": [chosen],
+                "rejected": [rejected],
+                "scenario_id": metadata.get("scenario"),
+                "source_example_id": f"{path.name}:{line_index}:turn{index}",
+                "metadata": {"turn_index": index, "review_reason": original["reason"],
+                             "review_mode": "native_retry", "corrections": len(turn["rejected"])},
+            })
+        return rows
     for turn in turns:
         if not isinstance(turn, dict) or turn.get("decision") != "REPLACE" or turn.get("reviewer_voice"):
             continue
@@ -847,13 +938,14 @@ def _build_sft_turn_rows(
     trace = row.get("conversation_trace") or []
     conversations, assistant_positions, _, _ = _trace_conversation(trace, transcript)
     review = (((row.get("metadata") or {}).get("environment") or {}).get("harness_review")) or {}
+    reviewed = _native_targets(review, trace) if review.get("mode") == "native_retry" else None
     skip_turns = set(review.get("reviewer_voice_turns") or [])
     mistake_turns = set() if keep_tool_loading_mistakes else _tool_loading_mistake_turns(trace)
     tool_lists = _tool_lists_by_turn(trace)
     captured = _captured_reasoning(trace)
     rows: List[Dict[str, Any]] = []
     for turn_index, position in sorted(assistant_positions.items()):
-        if turn_index in skip_turns:
+        if turn_index in skip_turns or (reviewed is not None and turn_index not in reviewed):
             continue
         if turn_index in mistake_turns:
             _count(tool_loading_stats, "skipped_turns")
@@ -874,6 +966,8 @@ def _build_sft_turn_rows(
             turn_row["tools"] = _tools_column(tool_lists[turn_index])
         turn_row["source_example_id"] = f"{full['source_example_id']}:turn{turn_index}"
         turn_row["metadata"] = {**full["metadata"], "turn_index": turn_index}
+        if reviewed is not None:
+            turn_row["metadata"].update(review_mode="native_retry", corrections=len(reviewed[turn_index]["rejected"]))
         if facts is not None:
             turn_row["metadata"].update(
                 reasoning_empty=not facts["reasoning"].strip(),
