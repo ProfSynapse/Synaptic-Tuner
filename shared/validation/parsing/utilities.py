@@ -160,8 +160,9 @@ def split_thinking(text: str) -> SplitReply:
       it stays in the answer, but calls are only read from the text after it.
     - Tags inside the JSON of a complete call in the answer are just data.
     - A tag in quotes or backticks is only mentioned, so it splits nothing. It
-      still leaves open where thinking ends, so no call is read after an opening
-      one inside thinking, or before a closing one when no real tag came first.
+      still leaves open where thinking ends. So no call is read when thinking
+      quotes the tag that opened it, or before a quoted closing tag when no real
+      tag came first.
     """
     text = text or ""
     answer: List[str] = []
@@ -180,7 +181,9 @@ def split_thinking(text: str) -> SplitReply:
     while match := _TAG_OR_CALL.search(text, position):
         kind = match.lastgroup or ""
         position = match.end()
-        quoted = kind.startswith(("open", "close")) and _is_quoted(text, match)
+        quoted = kind.startswith(("open", "close")) and _is_quoted(text, match, since=max(start, callable_start))
+        if quoted is None:
+            certain = False
         if quoted and kind.startswith("open"):
             certain = certain and kind[len("open"):] != inside
             continue
@@ -241,20 +244,25 @@ def split_thinking(text: str) -> SplitReply:
     )
 
 
-def _is_quoted(text: str, tag: "re.Match[str]") -> bool:
-    before = text[text.rfind("\n", 0, tag.start()) + 1:tag.start()]
+def _is_quoted(text: str, tag: "re.Match[str]", *, since: int) -> Optional[bool]:
+    """Whether a tag stands in quotation marks. ``None``: the marks don't say.
+
+    ``since`` is the end of the last real tag.
+    """
+    before = text[max(text.rfind("\n", 0, tag.start()) + 1, since):tag.start()]
     after = text[tag.end():]
     if (before[-1:], after[:1]) in _QUOTE_PAIRS:
         return True
     mark = _STRAIGHT_QUOTE.search(before)
     if mark is None or _STRAIGHT_QUOTE_AFTER.match(after + " ")[0] != mark[0]:
         return False
-    # The mark must open a quote. In 'a'</think>'b' it ends one.
+    # The mark must open a quote. In 'a'</think>'b' it seems to end one.
     previous = before[:mark.start()][-1:]
-    if not previous or previous.isspace() or previous in "([{/":
+    if not previous or previous.isspace() or previous in "([{/*_|:=":
         return True
     # Some scripts put no space before a quote. There, only an odd one opens it.
-    return not previous.isascii() and _ANY_STRAIGHT_QUOTE.findall(before).count(mark[0]) % 2 == 1
+    odd = _ANY_STRAIGHT_QUOTE.findall(before).count(mark[0]) % 2 == 1
+    return True if odd and not previous.isascii() else None
 
 
 def reply_after_prompt(prompt: str, reply: str) -> str:

@@ -657,19 +657,25 @@ The model's thinking never counts as part of its reply:
 - **Tags:** `<think>`, `<thinking>`, `<thought>`, `<reasoning>`, `<seed:think>`,
   `[THINK]` and Gemma 4's thought channel. The rollout checks whether the prompt
   already opened the thinking. A tag in quotes or backticks is only a mention,
-  and the text around it stays. The quote must follow a space, a bracket or the
-  start of a line.
+  and the text around it stays. Before the quote there must be a space, the start
+  of a line, a real tag, or one of ``( [ { / * _ | : =``.
+  With a word right before the quote, the tag counts as a real one, but no call in
+  the reply runs.
 - **Calls in thinking are drafts and don't run.** If the thinking was never
   closed, the model is told so. If the reply was cut off after its thinking, no
-  call in it runs. If thinking quotes an opening tag, nobody can say for sure
-  where it ends, so no call in that reply runs, not even a real one.
+  call in it runs. If thinking quotes the same tag that opened it, such as
+  `` `<think>` `` inside `<think>`, nobody can say for sure where it ends. Then no
+  call in that reply runs, not even a real one. Quoting another tag, such as
+  `` `<thinking>` ``, doesn't have this effect.
 - **Thinking alone, or cut-off thinking, is no final reply.** Such an episode
   gets no final-reply reward.
 - **Limits:** a tag mentioned without quotes is taken for a real one.
   - After a bare `<think>` in a reply, the rest counts as thinking.
   - After a bare `</think>` in thinking, the rest counts as the reply. A call
-    drafted there runs, unless the reply was cut off or an opening tag was
-    mentioned too.
+    drafted there runs, unless the reply was cut off or the thinking also quotes
+    the tag that opened it.
+  - Outside env-GRPO, Tuner may not know whether the prompt opened the thinking.
+    Only a closing tag shows it then, so without one a draft can look like a call.
 
 Mid-conversation episodes (scenario `environment.history`) need no extra
 config: the prompt carries the earlier turns, and the rollout replays their

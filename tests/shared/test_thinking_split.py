@@ -39,6 +39,9 @@ NOT_RUN = {
     "tag-quoted-in-cut-off-thinking": f"<think>I close with `</think>` after {DRAFT}. Hm.",
     # The bare tag in the middle was only mentioned; the thinking goes on after it.
     "quoted-opening-tag-in-thinking": f"<think>I wrap it in `<think>` and </think>. Maybe {DRAFT} first?",
+    # The first mark can end a quote or open one.
+    "quote-mark-glued-to-a-word": f"<think>They say`</think>`, maybe {DRAFT} and the`<think>`</think> Which one?",
+    "quoted-tags-right-after-real-ones": f'<think>"</think>" {DRAFT}`<think>`</think> Which one?',
     "quoted-closing-tag-after-a-draft": f"Maybe {DRAFT} first? Then I write `</think>`.",
     "quoted-closing-tag-in-a-native-call": (
         "<tool_call>\n<function=note>\n<parameter=text>\nEnd with `</think>` and "
@@ -119,10 +122,13 @@ def test_tags_in_an_argument_reach_the_tool_unchanged():
         ("<think>I end with `</think>` soon</think>Hello.", "Hello."),
         ("<think>I use `a`</think>`b` it is.", "`b` it is."),
         ("<think>I'll say 'Yes'</think>'Yes'", "'Yes'"),
+        ("<think>a</think>`<think>` opens it.", "`<think>` opens it."),
         ('<think>I say "a"</think>"b"', '"b"'),
         ("<think>``a``</think>``b``", "``b``"),
         ("<think>„a“</think>„b“", "„b“"),
         ("<think>«a»</think>«b»", "«b»"),
+        # A script without spaces: the last mark ends a quote, so the tag is real.
+        ("<think>他说`是`</think>`好`", "`好`"),
         ("To stop, write `</think>` at the end.", "To stop, write `</think>` at the end."),
         ("<think>a</think>Sure.</think>", "Sure.</think>"),
     ],
@@ -143,7 +149,10 @@ def test_a_reply_that_quotes_a_tag_keeps_its_text_and_its_calls(quoted):
     assert parse_response(f"{reply} {REAL}").first_tool_call.name == "real"
 
 
-@pytest.mark.parametrize("before", ["The dogs' bed: '", "It`s `", "a 5\" pipe, \"", "(`", "使用`"])
+@pytest.mark.parametrize(
+    "before",
+    ["The dogs' bed: '", "It`s `", "a 5\" pipe, \"", "(`", "使用`", "**`", "__`", "| a |`", "The tag:`", 'tag="'],
+)
 def test_other_quote_marks_nearby_do_not_hide_a_quote(before):
     reply = f"{before}<think>{before[-1]} is a tag."
     assert strip_reasoning(reply) == reply
@@ -174,6 +183,11 @@ def test_after_thinking_a_reply_that_was_stopped_runs_no_call():
     assert stopped.tool_calls == [] and "cut off" in stopped.unreadable_calls[0]
     assert parse_response(f"<think></think>{REAL}", cut_off=True).tool_calls == []
     assert parse_response(REAL, cut_off=True).tool_calls
+
+
+def test_thinking_that_quotes_another_kind_of_tag_is_still_read():
+    # Stated in the GRPO reference: only the tag that opened the thinking leaves its end open.
+    assert parse_response(f"<think>Not `<thinking>` but this one.</think>{REAL}").first_tool_call.name == "real"
 
 
 def test_the_model_is_told_about_a_call_in_thinking_it_never_closed():
