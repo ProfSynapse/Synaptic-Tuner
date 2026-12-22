@@ -714,7 +714,7 @@ def _run_assertions(runtime: EnvironmentRuntime, assertions: List[Dict[str, Any]
                 issues.append(EnvironmentIssue("error", error))
                 continue
             actual = frontmatter.get(field)
-            if actual != expected:
+            if same_form(actual) != same_form(expected):
                 issues.append(
                     EnvironmentIssue(
                         "error",
@@ -751,77 +751,6 @@ def _run_assertions(runtime: EnvironmentRuntime, assertions: List[Dict[str, Any]
 SESSION_ASSERTION_TYPES = (
     frozenset({"tool_called", "tool_not_called", "group_loaded", "tool_arguments_match"}) | FINAL_TEXT_ASSERTION_TYPES
 )
-
-
-# What each assertion needs, and what it may have besides.
-_ASSERTION_KEYS: Dict[str, Tuple[Tuple[str, ...], Tuple[str, ...]]] = {
-    "path_exists": (("path",), ()),
-    "path_not_exists": (("path",), ()),
-    "file_contains": (("path", "text"), ()),
-    "file_contains_any": (("path", "texts"), ()),
-    "file_contains_all": (("path", "texts"), ()),
-    "file_not_contains": (("path", "text"), ()),
-    "file_not_contains_any": (("path", "texts"), ()),
-    "file_matches_regex": (("path", "pattern"), ()),
-    "file_line_contains": (("path", "line", "text"), ()),
-    "file_line_not_contains": (("path", "line", "text"), ()),
-    "dir_contains": (("item",), ("path",)),
-    "frontmatter_has_key": (("path", "field"), ()),
-    "frontmatter_has_keys": (("path", "fields"), ()),
-    "frontmatter_field_equals": (("path", "field", "value"), ()),
-    "frontmatter_field_contains": (("path", "field", "value"), ()),
-    "tool_called": (("tool",), ("status", "arguments")),
-    "tool_not_called": (("tool",), ()),
-    "tool_arguments_match": (("tool",), ("items", "fields", "equal_except")),
-    "group_loaded": (("group",), ()),
-    "final_text_contains_any": (("texts",), ()),
-    "final_text_not_contains_any": (("texts",), ()),
-    "final_text_grounded": ((), ("kinds", "allowed", "arithmetic")),
-}
-_VARIABLE = re.compile(r"\{\w+\}")
-
-
-def assertion_problem(assertion: Any, *, variables_allowed: bool = False) -> Optional[str]:
-    """Why an assertion can't settle whether an answer is right (``None`` when it can).
-
-    Stricter than running it: a forgotten or misspelled key would let every
-    answer pass, or none. With ``variables_allowed`` a value that is only a
-    template variable, such as ``{task_total}``, is left for later.
-    """
-    if not isinstance(assertion, Mapping):
-        return "the assertion must be a mapping, such as {type: path_exists, path: notes.md}"
-    atype = assertion.get("type")
-    if atype == "final_text_flags":
-        return "final_text_flags only marks things for a person and never fails, so it can't check an answer"
-    if not isinstance(atype, str) or atype not in _ASSERTION_KEYS:
-        return f"unknown assertion type: {atype}"
-    needed, optional = _ASSERTION_KEYS[atype]
-    missing = [key for key in needed if key not in assertion]
-    unknown = sorted(str(key) for key in set(assertion) - {"type", *needed, *optional})
-    if missing or unknown:
-        return f"{atype} " + " and ".join(
-            part for part in (missing and f"needs {', '.join(missing)}", unknown and f"doesn't read {', '.join(unknown)}") if part
-        )
-    for key in needed:
-        value = assertion[key]
-        if key == "value" or (variables_allowed and isinstance(value, str) and _VARIABLE.fullmatch(value.strip())):
-            continue
-        if key in {"texts", "fields"}:
-            if not isinstance(value, list) or not value or any(item is None or not str(item).strip() for item in value):
-                return f"{atype}: {key} must be a list of non-empty texts"
-        elif key == "line":
-            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-                return f"{atype}: line must be a whole number, 1 or more"
-        elif value is None or isinstance(value, (Mapping, list)) or not str(value).strip():
-            return f"{atype}: {key} must be a non-empty text"
-        if key == "pattern":
-            try:
-                re.compile(str(value))
-            except re.error as exc:
-                return f"{atype}: bad pattern: {exc}"
-    if "arguments" in assertion and not isinstance(assertion["arguments"], Mapping):
-        return f"{atype}: arguments must be a mapping"
-    return None
 
 
 def _is_session_assertion(assertion: Any) -> bool:
@@ -863,7 +792,7 @@ def _run_session_assertions(session: "EnvironmentSession", assertions: List[Dict
             matched = any(
                 call.name == tool
                 and call.status == status
-                and all(call.arguments.get(key) == value for key, value in expected_args.items())
+                and all(same_form(call.arguments.get(key)) == same_form(value) for key, value in expected_args.items())
                 for call in session.executed_tools
             )
             if not matched:
@@ -1200,9 +1129,23 @@ def _extract_frontmatter_block(content: str) -> Optional[str]:
     return None
 
 
+def same_form(value: Any) -> Any:
+    """A value as it is after a round trip through JSON.
+
+    YAML turns ``2026-12-22`` into a date, in a scenario and in a file's front
+    matter. Tool calls and saved scenarios hold it as text.
+    """
+    if isinstance(value, Mapping):
+        return {str(key): same_form(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [same_form(item) for item in value]
+    return value if value is None or isinstance(value, (str, int, float, bool)) else str(value)
+
+
 def _value_contains(actual: Any, expected: Any) -> bool:
+    actual, expected = same_form(actual), same_form(expected)
     if isinstance(actual, list):
-        return expected in actual
+        return expected in actual or (isinstance(expected, str) and expected in [str(item) for item in actual])
     if isinstance(actual, str):
         return str(expected) in actual
     if isinstance(actual, dict):

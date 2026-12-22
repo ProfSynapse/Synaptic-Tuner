@@ -84,7 +84,7 @@ from .parsing import (
     normalize_generated_environment,
     _normalize_generated_assertion,
 )
-from .checks import checks_of, require_runnable
+from .checks import FAIL, checks_of, filled_checks, weigh_checks, with_result
 from .judge_rubrics import check_judge_rubrics, rubric_judges, rubric_source
 from shared.judge_attempts import without_failed_attempts
 from .llm.client_pool import LLMClientPool
@@ -313,7 +313,7 @@ class SynthChatGenerator:
 
         A bad scenario then stops the run at the start, not partway. Checked:
         judge rubrics, and for environments written in the scenario the
-        ``tool_loading`` and ``history`` blocks. An environment that a model
+        ``tool_loading`` and ``history`` blocks and the final judge's checks. An environment that a model
         writes, or that needs a document or a shared seed, is checked when its
         turn comes, as before.
         """
@@ -325,12 +325,12 @@ class SynthChatGenerator:
             try:
                 self._check_judge_rubrics(scenario)
                 environment = scenario.get("environment")
-                if (
-                    scenario_key in seeded
-                    or not isinstance(environment, dict)
-                    or self._resolve_environment_mode(scenario) in {"generated", "hybrid"}
-                    or "{doc_" in json.dumps(environment, default=str)
-                ):
+                if scenario_key in seeded or self._resolve_environment_mode(scenario) in {"generated", "hybrid"}:
+                    continue
+                checks = checks_of(scenario)
+                if checks:
+                    self._check_needs_loop(scenario, loop_is_on=self._loop_is_on(environment))
+                if not isinstance(environment, dict) or "{doc_" in json.dumps(environment, default=str):
                     continue
                 task_context = _make_json_safe(
                     derive_task_spec(
@@ -340,9 +340,12 @@ class SynthChatGenerator:
                         existing_task_context=deepcopy(scenario.get("task_context")),
                     ).task_context
                 )
-                environment = _render_template_object(environment, _task_context_template_vars(task_context), task_context)
+                template_vars = _task_context_template_vars(task_context)
+                environment = _render_template_object(environment, template_vars, task_context)
                 ToolLoadingConfig.from_environment_config(environment)
                 parse_history(environment)
+                if "{doc_" not in json.dumps(checks, default=str):
+                    self._filled_checks(scenario, template_vars, task_context, environment)
             except ValueError as exc:
                 raise ValueError(f"[{scenario_key}] {exc}") from exc
 
@@ -690,10 +693,7 @@ class SynthChatGenerator:
         if seed_bundle is not None or self._resolve_environment_mode(scenario) not in {"generated", "hybrid"}:
             # Known before any model call, unless a model still has to write the environment.
             environment = _deep_merge_dicts((seed_bundle or {}).get("resolved_environment_config"), scenario.get("environment"))
-            loop = (environment or {}).get("loop")
-            self._check_needs_loop(
-                scenario, loop_is_on=self.environment_validator is not None and isinstance(loop, dict) and bool(loop.get("enabled"))
-            )
+            self._check_needs_loop(scenario, loop_is_on=self._loop_is_on(environment))
         prompts = scenario.get("prompts", {})
         # Get all rubrics from scenario config - fully config-driven
         scenario_rubrics = scenario.get("rubrics", {})
@@ -831,11 +831,7 @@ class SynthChatGenerator:
         # where declared (ProofError otherwise).
         if self.environment_validator is not None:
             check_proof(self.environment_validator, resolved_environment_config)
-            require_runnable(
-                checks_of(scenario, lambda value: _render_template_object(value, template_vars, resolved_task_context)),
-                self.environment_validator,
-                resolved_environment_config or {},
-            )
+            self._filled_checks(scenario, template_vars, resolved_task_context, resolved_environment_config)
 
         # Stage 1: Assistant's system prompt
         # Priority: assistant_system > system (legacy) > system: true (generate)
@@ -1313,7 +1309,7 @@ class SynthChatGenerator:
                 thinking_content=thinking_content,
                 stage_failures=stage_failures,
                 private_text=private_text,
-                checks=checks_of(scenario, lambda value: _render_template_object(value, template_vars, resolved_task_context)),
+                checks=self._filled_checks(scenario, template_vars, resolved_task_context, resolved_environment_config),
             )
             check_results = environment_trace.pop("checks")
         else:
@@ -1548,7 +1544,8 @@ class SynthChatGenerator:
         )
         if final_review is not None:
             stage_reviews["final"] = final_review
-            if final_review.get("passed") is False and final_review.get("enforce", True):
+            # ``enforce: false`` lets the judge's fail through, not a check's.
+            if final_review.get("passed") is False and (final_review.get("enforce", True) or with_result(final_review, FAIL)):
                 stage_failures.append("final")
         unjudged_steps = review_unjudged_steps(in_loop_trace)
         if unjudged_steps is not None:
@@ -1604,7 +1601,7 @@ class SynthChatGenerator:
         had_feedback: Optional[HadFeedback] = None,
         checks: Optional[List[Dict[str, Any]]] = None,
     ) -> Optional[Dict[str, Any]]:
-        return run_stage_review(
+        review = run_stage_review(
             stage_name=stage_name,
             stage_config=stage_config,
             scenario_key=scenario_key,
@@ -1616,8 +1613,8 @@ class SynthChatGenerator:
             logger=self.logger,
             load_rubric=self._load_judge_rubric,
             had_feedback=had_feedback,
-            checks=checks,
         )
+        return weigh_checks(review, checks or [], stage_config)
 
     def _rubric_hashes(self, scenario: Dict[str, Any]) -> Dict[str, Optional[str]]:
         """The hash of every rubric this scenario names, by its place in the config.
@@ -1639,6 +1636,25 @@ class SynthChatGenerator:
         """Whether the scenario file differs from what an interrupted example started with."""
         current = self.scenario_loader.get_scenario(episode.job["scenario_key"])
         return json.loads(json.dumps(_make_json_safe(current))) != episode.job["scenario"]
+
+    def _loop_is_on(self, environment: Any) -> bool:
+        loop = environment.get("loop") if isinstance(environment, dict) else None
+        return self.environment_validator is not None and isinstance(loop, dict) and bool(loop.get("enabled"))
+
+    def _filled_checks(
+        self,
+        scenario: Dict[str, Any],
+        template_vars: Mapping[str, str],
+        task_context: Optional[Dict[str, Any]],
+        environment_config: Optional[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        return filled_checks(
+            scenario,
+            template_vars=template_vars,
+            task_context=task_context,
+            environment_config=environment_config,
+            tool_schema=None if self.environment_validator is None else self.environment_validator.tool_schema,
+        )
 
     @staticmethod
     def _check_needs_loop(scenario: Dict[str, Any], *, loop_is_on: bool) -> None:

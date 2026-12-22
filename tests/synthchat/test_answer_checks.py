@@ -5,6 +5,7 @@ The generating model and the judge are one fake server; no model runs.
 
 from __future__ import annotations
 
+import datetime
 import json
 import sys
 from pathlib import Path
@@ -21,16 +22,16 @@ from test_judge_tries import (  # noqa: E402
 from test_tool_loading_generation import fake_openai_server  # noqa: E402
 
 from SynthChat.agentic.episode import build_turn_judge_template_vars  # noqa: E402
-from SynthChat.checks import checks_of, require_runnable, without_checks  # noqa: E402
-from SynthChat.generator import ScenarioLoader  # noqa: E402
+from SynthChat.checks import checks_of, filled_checks, without_checks  # noqa: E402
+from SynthChat.generator import ScenarioLoader, SynthChatGenerator  # noqa: E402
 from SynthChat.scripts.project_rollout_datasets import _build_kto_row  # noqa: E402
 from SynthChat.tries import DEFAULT_FEEDBACK_TEMPLATE  # noqa: E402
 from SynthChat.try_rows import is_unjudged  # noqa: E402
 from shared.environments import EnvironmentValidator  # noqa: E402
+from shared.environments.assertion_settings import ASSERTION_KEYS, assertion_problem  # noqa: E402
 from shared.environments.final_text import FINAL_TEXT_ASSERTION_TYPES  # noqa: E402
-from shared.environments.validator import (  # noqa: E402
-    _ASSERTION_KEYS, SESSION_ASSERTION_TYPES, EnvironmentSession, assertion_problem,
-)
+from shared.environments.validator import SESSION_ASSERTION_TYPES  # noqa: E402
+from shared.environments.types import ExecutedToolCall  # noqa: E402
 
 SAYS_TIME = {
     "id": "time",
@@ -41,14 +42,18 @@ SAYS_TIME = {
 JUDGE = {"rubric": "garden_reply", "tries": 2}
 
 
+def _with(**changes):
+    return [{**SAYS_TIME, **changes}]
+
+
 @pytest.fixture
 def rubrics(tmp_path):
     (tmp_path / "garden_reply.yaml").write_text(yaml.safe_dump(RUBRIC), encoding="utf-8")
     return tmp_path
 
 
-def _run(replies, rubrics_dir, *, judge=JUDGE, checks=None, **scenario_changes):
-    final = {"checks": [SAYS_TIME] if checks is None else checks, **({} if judge is None else {"judge": {"max_retries": 1, **judge}})}
+def _run(replies, rubrics_dir, *, judge=JUDGE, checks=None, final_judge=None, **scenario_changes):
+    final = {**(final_judge or {}), "checks": [SAYS_TIME] if checks is None else checks, **({} if judge is None else {"judge": {"max_retries": 1, **judge}})}
     scenario = {**ScenarioLoader(SCENARIOS).get_scenario(NATIVE_SCENARIO), "final_judge": final, **scenario_changes}
     with fake_openai_server(replies) as (port, seen, pending):
         result = _generator(port, rubrics_dir, rubrics_dir / "run.jsonl").generate_single(
@@ -127,6 +132,26 @@ def test_when_both_fail_the_feedback_has_both(rubrics):
     assert _attempts(result)[1]["feedback_sent"] == _sent(f"{CHECK_LINE}\n| - Covers everything asked: {LEFT_OUT}")
 
 
+def test_the_judges_words_are_only_sent_when_the_judge_failed_the_answer(rubrics):
+    # 0.6 is a low item, but the whole answer passes with 0.8.
+    result, _ = _run([USER, *BAD_REPLIES, _verdict(0.6), *NATIVE_REPLIES, _verdict(1.0, **CLEAN)], rubrics)
+    one, two = _attempts(result)
+    assert _review(one)["judge"]["passed"] is True and two["feedback_sent"] == _sent(CHECK_LINE)
+
+
+@pytest.mark.parametrize("tries", [1, 2])
+def test_a_failed_check_fails_the_answer_where_the_judges_fail_is_let_through(rubrics, tries):
+    judge, bad = {**JUDGE, "tries": tries}, [*BAD_REPLIES, _verdict(1.0)]
+    again = [*BAD_REPLIES, _verdict(1.0, **CLEAN)] if tries == 2 else []
+    result, _ = _run([USER, *bad, *again], rubrics, judge=judge, final_judge={"enforce": False})
+    assert result.success is False and result.stage_failures == ["final"]
+    assert "kto_candidate:positive" not in result.example["metadata"]["labels"]["flat"]
+
+    (rubrics / "run.jsonl.tries.ndjson").unlink(missing_ok=True)
+    let_through, _ = _run([USER, *NATIVE_REPLIES, _verdict(0.2)], rubrics, judge={**JUDGE, "tries": 1}, final_judge={"enforce": False})
+    assert let_through.success is True
+
+
 def test_a_passed_check_does_not_save_an_answer_the_judge_failed(rubrics):
     result, _ = _run([USER, *NATIVE_REPLIES, _verdict(0.2)], rubrics, judge={**JUDGE, "tries": 1})
     assert result.stage_failures == ["final"]
@@ -134,14 +159,10 @@ def test_a_passed_check_does_not_save_an_answer_the_judge_failed(rubrics):
 
 @pytest.fixture
 def breaks(monkeypatch):
-    """The check works on the untouched environment and can't run afterwards."""
-    real, runs = EnvironmentSession.run_check, []
+    def broken(*_):
+        raise OSError("disk on fire")
 
-    def run_check(self, assertion):
-        runs.append(assertion)
-        return real(self, assertion) if len(runs) == 1 else ("error", "OSError: disk on fire")
-
-    monkeypatch.setattr(EnvironmentSession, "run_check", run_check)
+    monkeypatch.setattr("shared.environments.validator.contains_any", broken)
 
 
 def test_a_check_that_could_not_run_is_no_fail_and_no_pass(rubrics, breaks):
@@ -174,8 +195,27 @@ def test_a_check_uses_the_task_of_the_scenario(rubrics):
     check = {**SAYS_TIME, "assertion": {"type": "final_text_contains_any", "texts": ["{task_time}"]}}
     result, _ = _run([USER, *NATIVE_REPLIES], rubrics, judge=None, checks=[check], task_context={"time": "07:00"})
     assert result.success, result.stage_failures
-    with pytest.raises(ValueError, match=r"nothing fills \{task_tiem\}"):
-        _run([], rubrics, checks=[{**check, "assertion": {**check["assertion"], "texts": ["{task_tiem}"]}}], task_context={"time": "07:00"})
+    for variable in ("{task_tiem}", "{time}", "{ task_time }", "{task-time}"):
+        with pytest.raises(ValueError, match="nothing fills"):
+            _run([], rubrics, checks=_with(assertion={**check["assertion"], "texts": [variable]}), task_context={"time": "07:00"})
+    with pytest.raises(ValueError, match="has no value in this task"):
+        _run([], rubrics, checks=[check], task_context={"time": None})
+
+
+DUE = {"type": "frontmatter_field_equals", "path": "bill.md", "field": "due", "value": datetime.date(2026, 12, 22)}
+
+
+@pytest.mark.parametrize("written", ["2026-12-22", '"2026-12-22"'])
+@pytest.mark.parametrize("value", [datetime.date(2026, 12, 22), "2026-12-22", "{task_due}"])
+@pytest.mark.parametrize("tries", [1, 2])
+def test_a_date_is_the_same_date_however_it_was_written(rubrics, tries, value, written):
+    environment = ScenarioLoader(SCENARIOS).get_scenario(NATIVE_SCENARIO)["environment"]
+    environment = {**environment, "fixture": {"files": {"bill.md": f"---\ndue: {written}\n---\n"}}}
+    result, _ = _run(
+        [USER, *NATIVE_REPLIES, _verdict(1.0)], rubrics, judge={**JUDGE, "tries": tries}, checks=_with(assertion={**DUE, "value": value}),
+        environment=environment, task_context={"due": datetime.date(2026, 12, 22)},
+    )
+    assert result.success, result.example["metadata"]["stage_reviews"]["final"]["checks"]
 
 
 # ---------------------------------------------------------------------------
@@ -183,18 +223,16 @@ def test_a_check_uses_the_task_of_the_scenario(rubrics):
 # ---------------------------------------------------------------------------
 
 
-def _with(**changes):
-    return [{**SAYS_TIME, **changes}]
-
-
 @pytest.mark.parametrize(
     ("checks", "message"),
     [
         ([], "at least one check"),
+        ("", "at least one check"),
         ({"time": SAYS_TIME}, "must be a list"),
         ([{key: value for key, value in SAYS_TIME.items() if key != "feedback"}], r"checks\[0\] needs exactly these"),
         (_with(expected="90"), r"checks\[0\] needs exactly these"),
         (_with(name=" "), "name must be a non-empty text"),
+        (_with(feedback="It should be {task_total}."), "always the same text"),
         ([SAYS_TIME, SAYS_TIME], "the id 'time' is used twice"),
         (_with(assertion="07:00"), "must be a mapping"),
         (_with(assertion={"type": "file_contain", "path": "a.md", "text": "x"}), "unknown assertion type: file_contain"),
@@ -202,11 +240,30 @@ def _with(**changes):
         (_with(assertion={"type": "file_contains", "path": "a.md", "txt": "x"}), "needs text and doesn't read txt"),
         (_with(assertion={"type": "file_not_contains", "path": "a.md", "text": ""}), "text must be a non-empty text"),
         (_with(assertion={"type": "final_text_contains_any", "texts": "07:00"}), "texts must be a list"),
-        (_with(assertion={"type": "final_text_contains_any", "texts": ["07:00", ""]}), "texts must be a list"),
+        (_with(assertion={"type": "final_text_contains_any", "texts": ["07:00", ""]}), "texts has a bad entry"),
         (_with(assertion={"type": "file_matches_regex", "path": "a.md", "pattern": "("}), "bad pattern"),
         (_with(assertion={"type": "file_line_contains", "path": "a.md", "line": 0, "text": "x"}), "line must be a whole number"),
         (_with(assertion={"type": "final_text_flags", "flags": []}), "never fails"),
-        (_with(assertion={"type": "final_text_grounded", "kinds": ["colour"]}), "'time' can't run: .*malformed"),
+        (_with(assertion={"type": "final_text_grounded", "kinds": ["colour"]}), "kinds has 'colour'"),
+        (_with(assertion={"type": "final_text_grounded", "kinds": ["quote"]}), "never fails"),
+        (_with(assertion={"type": "final_text_grounded", "allowed": [90]}), "allowed has a bad entry"),
+        # What YAML makes of an unquoted 12:30, yes and an empty value.
+        (_with(assertion={"type": "final_text_not_contains_any", "texts": [750]}), "put it in quotes"),
+        (_with(assertion={"type": "file_contains", "path": "a.md", "text": True}), "put it in quotes"),
+        (_with(assertion={"type": "frontmatter_field_contains", "path": "a.md", "field": "due", "value": ""}), "value must be a non-empty"),
+        (_with(assertion={"type": "frontmatter_field_equals", "path": "a.md", "field": "due", "value": None}), "value is empty"),
+        (_with(assertion={"type": "tool_called", "tool": "beds_list", "status": "okay"}), "status must be one of: ok, error, blocked"),
+        (_with(assertion={"type": "tool_called", "tool": "beds_list", "arguments": None}), "arguments must be a mapping"),
+        (_with(assertion={"type": "tool_arguments_match", "tool": "beds_list"}), "needs fields and/or equal_except"),
+        (_with(assertion={"type": "tool_arguments_match", "tool": "beds_list", "fields": {"time": 750}}), "'time' must be a text"),
+        (_with(assertion={"type": "tool_arguments_match", "tool": "beds_list", "equal_except": {"fields": ["a", "b"], "ignroe": "x"}}),
+         "takes fields and ignore, nothing else"),
+        # Names that this scenario's tools don't have.
+        (_with(assertion={"type": "tool_not_called", "tool": "watering_set_schedul"}), "did you mean 'watering_set_schedule'"),
+        (_with(assertion={"type": "tool_arguments_match", "tool": "nope", "fields": {"a": "b"}}), "there is no tool 'nope'"),
+        (_with(assertion={"type": "group_loaded", "group": "waterin"}), "there is no tool group 'waterin'; did you mean 'watering'"),
+        (_with(assertion={"type": "tool_called", "tool": "watering_set_schedule", "arguments": {"tiem": "07:00"}}), "can end ok"),
+        (_with(assertion={"type": "tool_called", "tool": "watering_set_schedule", "arguments": {"time": 750}}), "can end ok"),
     ],
 )
 def test_a_check_that_could_not_settle_anything_is_refused(rubrics, checks, message):
@@ -221,10 +278,76 @@ def test_checks_need_a_finished_tool_loop_and_an_answer_that_stays(rubrics):
         _run([], rubrics, rubrics={"response": ["garden_reply"]})
 
 
-def test_a_check_on_a_tool_group_needs_tool_loading():
-    checks = checks_of({"final_judge": {"checks": _with(assertion={"type": "group_loaded", "group": "watering"})}})
+@pytest.mark.parametrize(
+    "place",
+    [
+        lambda checks: {"final_judge": {"check": checks}},
+        lambda checks: {"final_judge": {"Checks": checks}},
+        lambda checks: {"final_judge": {"judge": {"checks": checks}}},
+        lambda checks: {"final_judges": {"checks": checks}},
+        lambda checks: {"checks": checks},
+        lambda checks: {"assistant_generation": {"checks": checks}},
+        lambda checks: {"judge": {"in_loop": {"checks": checks}}},
+        lambda checks: {"environment": {"checks": checks}},
+    ],
+)
+def test_checks_in_a_place_that_nothing_reads_are_refused(place):
+    with pytest.raises(ValueError, match="is not read: an answer's checks go in final_judge.checks"):
+        checks_of(place([SAYS_TIME]))
+
+
+def test_the_repos_own_scenarios_have_no_checks_out_of_place():
+    loader = ScenarioLoader(SCENARIOS)
+    assert loader.scenarios
+    for key in loader.scenarios:
+        checks_of(loader.get_scenario(key))
+
+
+def _filled(assertion, environment, tool_schema=None):
+    return filled_checks(
+        {"final_judge": {"checks": _with(assertion=assertion)}}, template_vars={}, task_context={}, environment_config=environment,
+        tool_schema=tool_schema,
+    )
+
+
+def test_without_tool_loading_a_name_is_looked_up_in_the_schema_and_the_allowed_tools():
+    schema = {"tools": {"files": [{"name": "delete"}]}}
+    for name in ("files_delete", "archive"):
+        assert _filled({"type": "tool_not_called", "tool": name}, {"allowed_tools": ["archive"]}, schema)
+    for known in ({}, {"allowed_tools": ["archive"]}):
+        with pytest.raises(ValueError, match="there is no tool 'file_delete' in the environment's tool schema or allowed_tools"):
+            _filled({"type": "tool_not_called", "tool": "file_delete"}, known, schema)
     with pytest.raises(ValueError, match="requires a tool_loading block"):
-        require_runnable(checks, EnvironmentValidator(backend="local"), {"loop": {"enabled": True}})
+        _filled({"type": "group_loaded", "group": "watering"}, {})
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"checks": _with(id=" ")}, "id must be a non-empty text"),
+        # A model writes the environment, so only what is in the scenario can be looked at yet.
+        ({"checks": _with(id=" "), "environment_mode": "hybrid"}, "id must be a non-empty text"),
+        ({"checks": _with(assertion={"type": "final_text_contains_any", "texts": ["{task_tiem}"]})}, "nothing fills"),
+        ({"checks": _with(assertion={"type": "tool_not_called", "tool": "nope"})}, "there is no tool 'nope'"),
+        ({"loop": {"enabled": False}}, "the loop is off"),
+    ],
+)
+def test_a_bad_check_in_any_scenario_stops_the_batch_at_the_start(monkeypatch, changes, message):
+    loader = ScenarioLoader(SCENARIOS)
+    scenario = loader.get_scenario(NATIVE_SCENARIO)
+    environment = {**scenario["environment"], "loop": changes.get("loop") or scenario["environment"]["loop"]}
+    scenario = {
+        **scenario, "environment": environment, "environment_mode": changes.get("environment_mode", "provided"),
+        "final_judge": {"checks": changes.get("checks") or [SAYS_TIME]},
+    }
+    generator = SynthChatGenerator(
+        config_dir=ROOT / "SynthChat" / "config", scenarios_dir=SCENARIOS, rubrics_dir=ROOT / "SynthChat" / "rubrics", llm_client=None,
+        engine=None, environment_validator=EnvironmentValidator(backend="local"), enable_stage_validation=False,
+    )
+    monkeypatch.setattr(generator.scenario_loader, "get_scenario", lambda key: scenario if key == "second" else loader.get_scenario(key))
+    generator.check_targets({"tool_loading_garden_watering": 1})
+    with pytest.raises(ValueError, match=rf"\[second\] .*{message}"):
+        generator.check_targets({"tool_loading_garden_watering": 1, "second": 1})
 
 
 def test_hiding_the_checks_leaves_the_scenario_itself_alone():
@@ -271,11 +394,30 @@ def test_one_assertion_ends_as_pass_fail_or_error(session, assertion, result):
     assert session.issues == []
 
 
+def test_a_check_that_raises_could_not_run(session, monkeypatch):
+    def raises(_):
+        raise OSError("disk on fire")
+
+    monkeypatch.setattr(session.runtime, "exists", raises)
+    assert session.run_check({"type": "path_exists", "path": "budget.md"}) == ("error", "OSError: disk on fire")
+
+
+def test_a_tool_call_holds_a_date_as_text():
+    session = EnvironmentValidator(backend="local").start_session(system_prompt="", environment_config={})
+    session.executed_tools.append(ExecutedToolCall(name="book", arguments={"day": "2026-12-22"}))
+    check = {"type": "tool_called", "tool": "book", "arguments": {"day": datetime.date(2026, 12, 22)}}
+    try:
+        assert session.run_check(check)[0] == "pass"
+        assert session.run_check({**check, "arguments": {"day": datetime.date(2026, 12, 23)}})[0] == "fail"
+    finally:
+        session.close()
+
+
 def test_every_assertion_that_can_run_has_its_keys_written_down(session):
     source = (ROOT / "shared" / "environments" / "validator.py").read_text(encoding="utf-8")
     body = source[source.index("def _run_assertions"):source.index("SESSION_ASSERTION_TYPES = ")]
-    in_files = {name for name in _ASSERTION_KEYS if f'"{name}"' in body}
-    assert set(_ASSERTION_KEYS) - in_files == SESSION_ASSERTION_TYPES - {"final_text_flags"}
+    in_files = {name for name in ASSERTION_KEYS if f'"{name}"' in body}
+    assert set(ASSERTION_KEYS) - in_files == SESSION_ASSERTION_TYPES - {"final_text_flags"}
     assert {line.split('"')[1] for line in body.splitlines() if line.strip().startswith("if atype == ")} <= in_files
-    assert FINAL_TEXT_ASSERTION_TYPES <= set(_ASSERTION_KEYS) | {"final_text_flags"}
+    assert FINAL_TEXT_ASSERTION_TYPES <= set(ASSERTION_KEYS) | {"final_text_flags"}
     assert assertion_problem({"type": "frontmatter_field_equals", "path": "a.md", "field": "done", "value": False}) is None

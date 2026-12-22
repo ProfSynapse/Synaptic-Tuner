@@ -147,9 +147,15 @@ final_judge:
 
 - `assertion` is one environment assertion (`file_contains`, `tool_called`,
   `final_text_grounded` and so on) on the finished episode. `{task_...}` variables
-  are filled in. `final_text_flags` can't be a check, since it never fails.
+  are filled in there, and nowhere else. `final_text_flags` can't be a check, since it
+  never fails.
+- Put texts in quotes, numbers and times too: YAML reads an unquoted `12:30` as 750 and
+  `yes` as true. For a time in a file's front matter, use `file_matches_regex` and allow
+  for quotes, since the file may have either form. A date is the same date with or
+  without them.
 - A failed check fails the answer whatever the judge says, also when the judge gives
-  no verdict. With `tries` above 1, that starts the next try.
+  no verdict, and also with `final_judge.enforce: false`: that lets only a fail by the
+  judge or a gate through. With `tries` above 1, it starts the next try.
 - The next try is told `name: feedback` for each failed check, then the judge's
   reasoning if the judge failed the answer too. Both are fixed texts that the model
   reads, so don't put the right answer in them. What the assertion found stays in
@@ -163,8 +169,14 @@ final_judge:
   judge or another check failed the answer, it is failed all the same.
 - The results are in `metadata.stage_reviews.final.checks` (`id`, `name`, `result`:
   `pass`, `fail` or `error`, and `detail`), apart from the judge's in `judge`.
-- Checks are tried once on the untouched environment before any model call, so a
-  misspelled key or a bad pattern stops the run at the start.
+- A check that could never settle anything stops the run before the first model call: a
+  misspelled or empty key, a bad pattern, a variable that nothing fills, or a `checks`
+  block in the wrong place. A model-written, seeded or document-based scenario is looked
+  at when its turn comes.
+- So does a tool, group or argument that the environment doesn't have. The tools are
+  those in `tool_loading`; without that block, the ones in the environment's tool schema
+  and in `environment.allowed_tools`. If a check needs a tool that neither lists, add it
+  to `allowed_tools` (which then blocks every tool that isn't in it).
 - They need the tool loop (`environment.loop.enabled: true`) and can't be combined with
   `rubrics.response`, which rewrites the answer afterwards. They work without a judge
   too, but `tries` needs a judge with a rubric.
