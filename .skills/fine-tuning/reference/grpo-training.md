@@ -627,6 +627,9 @@ The model then gets an `unreadable_tool_call` error that says why, and
 means, for example, broken tags, a value that doesn't fit its type, text after a
 call, or a reply that was stopped before its end.
 
+Broken JSON calls are refused the same way: they are never repaired or run with
+empty arguments, and a sentence that only mentions `tool_call:` is plain text.
+
 Two kinds of text imitate the native format perfectly, and nothing can tell them
 from real calls. Both need text that contains the format's own tags, for example
 a note about this very format:

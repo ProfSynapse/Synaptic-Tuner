@@ -2364,7 +2364,13 @@ class SynthChatGenerator:
 
     def _parse_assistant_response(self, content: str, scenario: Dict) -> Dict:
         """Parse assistant response for tool calls and thinking."""
-        return parse_assistant_response(content, scenario, wrapper_specs=self._wrapper_specs)
+        return parse_assistant_response(
+            content,
+            scenario,
+            wrapper_specs=self._wrapper_specs,
+            # An environment runs what it is given, so nothing may be repaired.
+            will_run=self.environment_validator is not None,
+        )
 
     def _parse_json_object(self, content: str) -> Optional[Dict[str, Any]]:
         """Parse a JSON object from model output, tolerating code fences."""

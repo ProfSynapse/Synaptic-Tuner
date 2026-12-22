@@ -113,6 +113,20 @@ def execute_response_tool_calls(
         name = call.name
         args = call.arguments if isinstance(call.arguments, dict) else {}
         record = ExecutedToolCall(name=name, arguments=args)
+        if call.problem:
+            record.status = "error"
+            record.error = f"The call was not run: {call.problem}"
+            record.recoverable = True
+            issues.append(
+                EnvironmentIssue(
+                    "error",
+                    f"Tool '{name}' was not run: {call.problem}",
+                    code="unreadable_tool_call",
+                    recoverable=True,
+                )
+            )
+            executions.append(record)
+            continue
         schema_entry = schema_index.get(name)
         cli_parse_errors = []
         if isinstance(args, dict):
