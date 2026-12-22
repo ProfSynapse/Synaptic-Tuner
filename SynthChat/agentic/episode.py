@@ -286,7 +286,8 @@ class NativeTeacher:
             arguments = (function or {}).get("arguments")
             try:
                 parsed = json.loads(arguments) if isinstance(arguments, str) else arguments
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, RecursionError):
+                # RecursionError: arguments nested deeper than Python can read.
                 parsed = None
             if not isinstance(name, str) or not name or not isinstance(parsed, dict):
                 problems.append(f"malformed native tool call: {name!r}")
