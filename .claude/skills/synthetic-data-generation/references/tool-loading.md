@@ -252,9 +252,8 @@ assistant_generation:
   `metadata.environment.native_teacher.teacher_guidance_sha256` records that
   it was used. When the application starts sending such text, put it in the
   system message instead so rows carry it. The teacher's own reasoning can
-  still refer to it ("the guidance says to..."; one step in 43 did in a
-  local sample), which would teach a model to cite instructions it is never
-  given: project with `--sft-reasoning-leak-pattern` (for example
+  still refer to it ("the guidance says to..."), which would teach a model
+  to cite instructions it is never given: project with `--sft-reasoning-leak-pattern` (for example
   `"\\bguidance\\b"`) so such targets are rejected.
 - The server's separated reasoning is kept on each assistant step as
   `reasoning_content` (with `reasoning_tokens` when reported). Each step also
@@ -389,7 +388,9 @@ presentation:
 ```
 
 Placeholders are replaced literally, so JSON braces in templates are safe.
-Defaults live in `shared/environments/tool_loading.py`.
+Defaults live in `shared/environments/tool_loading.py`. A text the chosen
+delivery never shows the model (such as `loaded_message_template` with
+`tool_result`) is an error when the config loads, naming the key.
 
 ## Delivery `tool_list`: loaded tools join the request's tool list
 
@@ -403,6 +404,7 @@ environment:
       delivery: tool_list
       # loader_description_template: "{intro}\n{groups}"   (default)
       # messages: {tool_list_next: ..., tool_list_not_loaded: ..., tool_list_loaded_this_turn: ...}
+      # tool_list_answers: {...}   your own layout for each answer (next section)
 ```
 
 - The model request carries a real `tools` list (OpenAI function schemas). At
@@ -416,11 +418,11 @@ environment:
   `allow_multiple` must be false. Do not put `{tool_catalogue}` in the system
   prompt (the example fails with `tool_loading_catalogue` if you do).
 - Assistant turns stay native `tool_calls`; every result is a `tool` message
-  with its `tool_call_id`, rendered by the model's own chat template. Answers
-  are compact JSON:
-  - load: `{"outcome":"completed","result":{"group":"web","tools":["web_fetch","page_read_saved"],"next":"Call these tools from your next step."}}`;
+  with its `tool_call_id`, rendered by the model's own chat template. The
+  built-in answers are compact JSON (replace any of them, see the next section):
+  - load: `{"outcome":"completed","result":{"group":"watering","tools":["watering_get_schedule","watering_set_schedule"],"next":"Call these tools from your next step."}}`;
     a repeated load adds `"alreadyLoaded":true` before `next`;
-  - call before load: `{"outcome":"unavailable","error":"tool_not_loaded","group":"web","instruction":"This tool is not loaded. Call load_tools with {\"group\":\"web\"}, then call this tool again."}`
+  - call before load: `{"outcome":"unavailable","error":"tool_not_loaded","group":"watering","instruction":"This tool is not loaded. Call load_tools with {\"group\":\"watering\"}, then call this tool again."}`
     (`tool_list_loaded_this_turn` is used instead when the group was loaded in
     the same step; set it to the same text as `tool_list_not_loaded` if the
     application does not tell the two apart);
@@ -437,8 +439,10 @@ environment:
     `maxLength`, `pattern`, `minimum`, `maximum`, `exclusiveMinimum`,
     `exclusiveMaximum`, `multipleOf`; arrays `minItems`, `maxItems`), and a
     failed `anyOf` / `oneOf` adds one entry at that value after its other
-    problems, without the options' own problems. At most 8, no duplicates. `problems` is left out when no problem can be named, and
-    when an external command classifies a reply as `wrong_arguments`. The
+    problems, without the options' own problems. At most `problem_limit` (default 8), no duplicates.
+    `problems` is left out when no problem can be named, and when an external
+    command classifies a reply as `wrong_arguments`; the command's message is
+    then not shown unless your `invalid_arguments` template uses it. The
     event is still `unknown_group` or `wrong_arguments` for scoring;
   - other failures (for example an external command's error reply):
     `{"outcome":"failed","error":"tool_error","message":"..."}`;
@@ -465,6 +469,52 @@ environment:
   Use `tool_result` or `message` delivery for env-GRPO.
 
 Example: `tool_loading_garden_watering_tool_list` in the example scenario file.
+
+### Your own answers
+
+To train on the replies your application really sends, replace any answer with
+a template. Each one is the whole `tool` message, so layout, words and
+language are yours; answers you leave out stay built in.
+
+```yaml
+presentation:
+  delivery: tool_list
+  tool_list_answers:
+    loaded: '{"ok":true,"ready":{tool_names_json}}'
+    already_loaded: '{"ok":true,"ready":{tool_names_json},"note":{message_json}}'
+    not_loaded: '{"ok":false,"why":{instruction_json}}'
+    unknown_tool: '{"ok":false,"why":"No such tool.","try":{callable_tools_json}}'
+    invalid_arguments: '{"ok":false,"why":{message_json},"fields":[{problems}]}'
+    tool_error: '{"ok":false,"why":{message_json}}'
+  problem_template: '{"field":{path_json},"issue":{code_json}}'   # one entry of {problems}
+  problem_separator: ","                                          # between entries
+  problem_codes: {required: missing, type: wrong_type}            # your words for {code}
+  problem_limit: 5                                                # entries shown (default 8)
+```
+
+| Placeholder | In | Value |
+|---|---|---|
+| `{loader_name}` `{group_argument}` `{groups_csv}` `{callable_tools}` | all | the loader, every group, the tools callable now |
+| `{group}` `{description}` | `loaded`, `already_loaded`, `not_loaded` | the group |
+| `{tools}` `{tool_names_csv}` `{next}` | `loaded`, `already_loaded` | the group's schemas and names; the `tool_list_next` text |
+| `{loader_args}` `{instruction}` | `not_loaded` | the load call to make; the `tool_list_not_loaded` or `tool_list_loaded_this_turn` text |
+| `{tool}` | the other four | the tool that was called |
+| `{problems}` | `invalid_arguments` | the joined entries; empty when no problem can be named |
+| `{message}` | all but `loaded` | the text recorded for the call: for `tool_error` what went wrong, for `invalid_arguments` an external command's own message or the `wrong_arguments` / `unknown_group` text, otherwise the matching `messages` entry |
+
+- Every placeholder has a `_json` form (`{message_json}`): the text as a JSON
+  string, quotes included. `{tool_names_json}`, `{groups_json}` and
+  `{callable_tools_json}` are JSON arrays. In a JSON layout use these.
+  `problem_template` has `{path}` and `{code}`.
+- `{{word}}` is the literal text `{word}`.
+- Checked when the config loads: unknown placeholders, a JSON layout that a
+  quote or line break in a value would break, and any custom text no template
+  shows (for example `messages.unknown_tool` without `{message}` in
+  `unknown_tool`).
+- Scoring, projection, proofs and history use the recorded events and call
+  statuses, never these texts.
+
+Example: `tool_loading_garden_watering_own_answers` (plain text).
 
 ## Checking calls with an application's own rules (operator opt-in)
 
@@ -501,7 +551,9 @@ The command prints one JSON object: `{"status": "ok", "output": "..."}` or
 `{"status": "error", "error": "...", "classification": "wrong_arguments"}`
 (`classification` optional; it counts as a `wrong_arguments` event, otherwise
 the issue code is `tool_loading.tool_error`). Errors are recoverable and shown
-to the model. A non-zero exit, timeout, oversized output or malformed reply
+to the model, except that the built-in `tool_list` answer to a
+`wrong_arguments` reply leaves the message out (show it with `{message}` in
+your own `invalid_arguments` answer). A non-zero exit, timeout, oversized output or malformed reply
 raises `ExternalToolExecutorError` and stops the job: it is never scored as the
 model's mistake. A call never takes longer than `timeout_seconds` plus a fixed
 2-second cleanup allowance. Each call should start, answer and exit: anything

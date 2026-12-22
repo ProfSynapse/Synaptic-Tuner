@@ -294,6 +294,7 @@ class EnvironmentSession:
         tool_loading_events = None
         context_messages: List[Dict[str, str]] = []
         if self.tool_loading is not None:
+            self.tool_loading.answer_runtime_errors(executions)
             tool_loading_events, context_messages = self.tool_loading.end_turn()
 
         step_issues.extend(exec_issues)
