@@ -183,6 +183,74 @@ final_judge:
   `rubrics.response`, which rewrites the answer afterwards. They work without a judge
   too, but `tries` needs a judge with a rubric.
 
+### Checks by your own command
+
+Some mistakes only your application can find, for example in what an answer saved
+there. The person running generation can set a command for that, and a scenario asks it
+for a check by its id, with `command: true` in place of an `assertion`:
+
+```yaml
+final_judge:
+  checks:
+    - id: total
+      name: The lines add up
+      feedback: The total doesn't match the lines. Work it out again from the lines.
+      command: true
+```
+
+The command is set outside the scenario, in a file of its own, and turned on with
+`python -m SynthChat.run generate ... --answer-checker-config checker.yaml`:
+
+```yaml
+answer_checker:
+  argv: [python, examples/answer_checker/invoice_checker.py]   # list; no shell is used
+  checks: [readable, total]            # the ids it answers
+  timeout_seconds: 10                  # the rest is optional
+  max_output_bytes: 100000
+  max_stderr_bytes: 16000
+  cwd: path/to/app
+  env_passthrough: [MY_APP_CONFIG]     # variable names the command may see
+```
+
+It starts once for every finished answer, each try included, and gets one JSON request
+on stdin with all the checks that the scenario asks for:
+
+```json
+{"protocol": "synaptic-answer-check/v1", "scenario": "invoice_for_a_painter",
+ "episode_id": null, "checks": ["total"],
+ "conversation": [
+   {"role": "user", "content": "Make an invoice for 3 tins of paint at 20 each, as JSON."},
+   {"role": "assistant", "content": "{\"lines\": [{\"item\": \"Paint\", \"quantity\": 3, \"price\": 20}], \"total\": 50}"}]}
+```
+
+It prints one JSON object with exactly the checks it was asked for:
+
+```json
+{"checks": {"total": {"result": "fail", "detail": "The lines add up to 60, the invoice says 50."}}}
+```
+
+- `result` is `pass`, `fail` or `error`, and counts as described above. Use `error` when
+  the command can't tell. `detail` is optional. It is saved for a person, and no model
+  gets it: the next try is told only the scenario's `feedback`.
+- If the command crashes, takes too long or prints anything else, all the checks it was
+  asked for end as `error` and generation goes on. The log has what it wrote to stderr;
+  the row doesn't.
+- In `conversation`, a tool call is `"tool_calls": [{"name": "...", "arguments": {...}}]`
+  on the assistant's message, and its result a message with the role `tool`. Turns from
+  before this answer have `"earlier": true`. The model's reasoning and the feedback on
+  earlier tries are left out.
+- `episode_id` is the id that the
+  [tool executor](tool-loading.md#checking-calls-with-an-applications-own-rules-operator-opt-in)
+  got with every call of this answer, so the command can look at what those calls left
+  behind. It is null without `send_episode_id: true` there.
+- Before the first model call, the command gets one request with no checks and no
+  conversation and must answer `{"checks": {}}`. A wrong path then stops the run at once.
+  So does a check that has no command, or an id that isn't in `checks`.
+- These checks also work without the tool loop.
+
+Example: [invoice_checker.py](../../../examples/answer_checker/invoice_checker.py),
+[checker.yaml](../../../examples/answer_checker/checker.yaml).
+
 ### Judge prompt variables
 
 Stage and final judge prompts (`final_judge.judge.prompt`, or the rubric's

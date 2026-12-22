@@ -84,7 +84,7 @@ from .parsing import (
     normalize_generated_environment,
     _normalize_generated_assertion,
 )
-from .checks import PASS, checks_of, filled_checks, weigh_checks
+from .checks import PASS, check_command, checks_of, filled_checks, run_command_checks, weigh_checks
 from .judge_rubrics import check_judge_rubrics, rubric_judges, rubric_source
 from shared.judge_attempts import without_failed_attempts
 from .llm.client_pool import LLMClientPool
@@ -215,6 +215,7 @@ class SynthChatGenerator:
         input_snapshot: Optional[WorkflowInputSnapshot] = None,
         scenario_refs: Optional[Tuple[str, ...]] = None,
         tries_file: Optional[TriesFile] = None,
+        answer_checker: Any = None,
     ):
         """
         Initialize generator.
@@ -256,6 +257,8 @@ class SynthChatGenerator:
         self.logger = logger
         self.enable_stage_validation = enable_stage_validation
         self.environment_validator = environment_validator
+        # The operator's command for final_judge.checks (shared.environments.answer_checker).
+        self.answer_checker = answer_checker
         self.client_pool = LLMClientPool(llm_client, client_factory=create_client)
         self._llm_client_cache = self.client_pool._cache
 
@@ -1516,6 +1519,15 @@ class SynthChatGenerator:
                         ((scenario.get("judge") or {}).get("in_loop") or {}).get("feedback_visible_to_model", False)
                     ),
                 }
+        check_results = run_command_checks(
+            scenario,
+            self.answer_checker,
+            check_results,
+            scenario_key=scenario_key,
+            episode_id=(environment_trace or {}).get("episode_id"),
+            example=example,
+            logger=self.logger,
+        )
         final_review = self._run_stage_review(
             stage_name="final",
             stage_config=scenario.get("final_judge"),
@@ -1661,10 +1673,10 @@ class SynthChatGenerator:
     def _check_needs_loop(scenario: Dict[str, Any], *, loop_is_on: bool) -> None:
         if loop_is_on:
             return
-        if checks_of(scenario):
+        if any("assertion" in check for check in checks_of(scenario)):
             raise ValueError(
-                "final_judge.checks look at a finished tool loop, and the loop is off: set environment.loop.enabled: true "
-                "and use an environment backend (--env-backend), or remove the checks"
+                "final_judge.checks with an assertion look at a finished tool loop, and the loop is off: set "
+                "environment.loop.enabled: true and use an environment backend (--env-backend), or remove them"
             )
         for where, config in rubric_judges(scenario):
             if where == "judge.in_loop" and config.get("enabled", True):
@@ -1675,7 +1687,7 @@ class SynthChatGenerator:
 
     def _check_judge_rubrics(self, scenario: Dict[str, Any]) -> None:
         """Fail before any model call when a judge names a rubric it cannot use, or bad tries or checks."""
-        checks_of(scenario)
+        check_command(scenario, self.answer_checker)
         settings = try_settings(scenario)
         check_clean_worlds(
             settings,

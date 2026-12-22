@@ -109,6 +109,7 @@ def create_worker_generator(
         logger=logger,
         privacy_settings=settings.get("privacy_preprocess"),
         tries_file=TriesFile(settings["output"]["file"]) if settings["output"].get("file") else None,
+        answer_checker=settings.get("answer_checker"),
     )
     return generator
 

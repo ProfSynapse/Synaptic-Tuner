@@ -16,6 +16,8 @@ from typing import Any, Dict, List, Optional
 
 from tuner.project import ProjectContext, resolve_path
 
+from shared.environments.answer_checker import AnswerChecker
+
 from ..config.privacy import resolve_privacy_settings
 from ..utils.logger import get_logger
 from ..engine import ImprovementEngine
@@ -143,6 +145,13 @@ def generate_mode(
     if environment_validator is not None:
         print(f"Environment validation enabled (backend={environment_validator.backend})")
 
+    # Operator opt-in only: from this CLI flag, never from settings or a scenario.
+    # Workers find it here too.
+    checker_config = getattr(args, "answer_checker_config", None)
+    settings["answer_checker"] = AnswerChecker.load(checker_config) if checker_config else None
+    if checker_config:
+        settings["answer_checker"].try_out()
+
     # Create improvement engine
     validation_config = config_dir / "validation.yaml"
     engine = ImprovementEngine(
@@ -172,6 +181,7 @@ def generate_mode(
         logger=logger,
         privacy_settings=settings.get("privacy_preprocess"),
         tries_file=tries_file,
+        answer_checker=settings["answer_checker"],
     )
     if getattr(args, "resume_tries", False):
         _resume_tries(generator, tries_file, settings)

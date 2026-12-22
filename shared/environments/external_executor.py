@@ -227,113 +227,10 @@ class ExternalToolExecutor:
         }
         if self.episode_id is not None:
             request["episode_id"] = self.episode_id
-        stdout, stderr = self._invoke(json.dumps(request, ensure_ascii=False).encode("utf-8"), tool)
+        stdout, stderr = run_command(
+            self.config, json.dumps(request, ensure_ascii=False).encode("utf-8"), name="tool executor", about=f"on tool '{tool}'"
+        )
         return self._parse_reply(stdout, stderr, tool)
-
-    # -- process handling --------------------------------------------------
-
-    def _child_env(self) -> Dict[str, str]:
-        names = list(_BASELINE_ENV) + list(self.config.env_passthrough)
-        env = {}
-        for name in names:
-            # Windows environment names are case-insensitive; os.environ
-            # handles the lookup on each platform.
-            value = os.environ.get(name)
-            if value is not None:
-                env[name] = value
-        env.setdefault("PYTHONIOENCODING", "utf-8")
-        return env
-
-    def _invoke(self, payload: bytes, tool: str) -> Tuple[bytes, bytes]:
-        """Run the command once. Returns within the timeout plus a fixed cleanup allowance."""
-        config = self.config
-        popen_kwargs: Dict[str, Any] = {
-            "stdin": subprocess.PIPE,
-            "stdout": subprocess.PIPE,
-            "stderr": subprocess.PIPE,
-            "cwd": config.cwd,
-            "env": self._child_env(),
-            "shell": False,
-        }
-        if sys.platform == "win32":
-            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        else:
-            popen_kwargs["start_new_session"] = True
-        deadline = time.monotonic() + config.timeout_seconds
-        try:
-            process = subprocess.Popen(list(config.argv), **popen_kwargs)
-        except OSError as exc:
-            raise ExternalToolExecutorError(
-                f"tool executor could not start {config.argv[0]!r} for tool '{tool}': {exc}"
-            ) from None
-        tree = _ProcessTree(process)
-
-        overflow = threading.Event()
-        stdout_buf: List[bytes] = []
-        stderr_buf: List[bytes] = []
-        threads = [
-            threading.Thread(target=_feed, args=(process.stdin, payload), daemon=True),
-            threading.Thread(
-                target=_drain,
-                args=(process.stdout, stdout_buf, config.max_output_bytes, overflow),
-                daemon=True,
-            ),
-            threading.Thread(
-                target=_drain,
-                args=(process.stderr, stderr_buf, config.max_stderr_bytes, None),
-                daemon=True,
-            ),
-        ]
-        for thread in threads:
-            thread.start()
-
-        outcome = "exited"
-        while not tree.exited():
-            if overflow.is_set():
-                outcome = "overflow"
-                break
-            if time.monotonic() >= deadline:
-                outcome = "timeout"
-                break
-            time.sleep(_POLL_SECONDS)
-
-        # Stop everything the command started (and the command itself when it
-        # is still running), then reap and drain within a fixed allowance.
-        # Processes the command leaves behind after a clean exit are stopped
-        # too; its reply is what it wrote before exiting.
-        cleanup_deadline = time.monotonic() + _CLEANUP_ALLOWANCE_SECONDS
-        tree.stop_all(cleanup_deadline)
-        tree.reap(cleanup_deadline)
-        readers = threads[1:]
-        for thread in readers:
-            thread.join(max(0.0, cleanup_deadline - time.monotonic()))
-        stuck = any(thread.is_alive() for thread in readers)
-        tree.close()
-        # Each reader closes its own pipe after its last read. A reader still
-        # blocked keeps its pipe open: closing it here could block (Windows
-        # C runtime descriptor lock) or hand the number to an unrelated file.
-
-        stdout = b"".join(stdout_buf)
-        stderr = b"".join(stderr_buf)
-        if outcome == "timeout":
-            raise ExternalToolExecutorError(
-                f"tool executor timed out after {config.timeout_seconds:g}s on tool '{tool}'"
-                f"{_stderr_tail(stderr)}"
-            )
-        if outcome == "overflow" or overflow.is_set():
-            raise ExternalToolExecutorError(
-                f"tool executor output exceeded {config.max_output_bytes} bytes on tool '{tool}'"
-            )
-        if stuck:
-            raise ExternalToolExecutorError(
-                f"tool executor exited on tool '{tool}' but processes it started still hold its output "
-                "and could not be stopped on this platform"
-            )
-        if process.returncode != 0:
-            raise ExternalToolExecutorError(
-                f"tool executor exited with code {process.returncode} on tool '{tool}'{_stderr_tail(stderr)}"
-            )
-        return stdout, stderr
 
     def _parse_reply(self, stdout: bytes, stderr: bytes, tool: str) -> ExternalToolReply:
         def malformed(reason: str) -> ExternalToolExecutorError:
@@ -369,6 +266,113 @@ class ExternalToolExecutor:
         if classification is not None and classification not in REPLY_CLASSIFICATIONS:
             raise malformed(f"'classification' must be one of {sorted(REPLY_CLASSIFICATIONS)}")
         return ExternalToolReply(status=status, output=output, error=error, classification=classification)
+
+
+def _child_env(config: ExternalToolExecutorConfig) -> Dict[str, str]:
+    names = list(_BASELINE_ENV) + list(config.env_passthrough)
+    env = {}
+    for name in names:
+        # Windows environment names are case-insensitive; os.environ
+        # handles the lookup on each platform.
+        value = os.environ.get(name)
+        if value is not None:
+            env[name] = value
+    env.setdefault("PYTHONIOENCODING", "utf-8")
+    return env
+
+
+def run_command(config: ExternalToolExecutorConfig, payload: bytes, *, name: str, about: str) -> Tuple[bytes, bytes]:
+    """Run the command once. Returns within the timeout plus a fixed cleanup allowance.
+
+    ``name`` and ``about`` say in errors what the command is and what it was doing.
+    """
+    popen_kwargs: Dict[str, Any] = {
+        "stdin": subprocess.PIPE,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "cwd": config.cwd,
+        "env": _child_env(config),
+        "shell": False,
+    }
+    if sys.platform == "win32":
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        popen_kwargs["start_new_session"] = True
+    deadline = time.monotonic() + config.timeout_seconds
+    try:
+        process = subprocess.Popen(list(config.argv), **popen_kwargs)
+    except OSError as exc:
+        raise ExternalToolExecutorError(
+            f"{name} could not start {config.argv[0]!r} {about}: {exc}"
+        ) from None
+    tree = _ProcessTree(process)
+
+    overflow = threading.Event()
+    stdout_buf: List[bytes] = []
+    stderr_buf: List[bytes] = []
+    threads = [
+        threading.Thread(target=_feed, args=(process.stdin, payload), daemon=True),
+        threading.Thread(
+            target=_drain,
+            args=(process.stdout, stdout_buf, config.max_output_bytes, overflow),
+            daemon=True,
+        ),
+        threading.Thread(
+            target=_drain,
+            args=(process.stderr, stderr_buf, config.max_stderr_bytes, None),
+            daemon=True,
+        ),
+    ]
+    for thread in threads:
+        thread.start()
+
+    outcome = "exited"
+    while not tree.exited():
+        if overflow.is_set():
+            outcome = "overflow"
+            break
+        if time.monotonic() >= deadline:
+            outcome = "timeout"
+            break
+        time.sleep(_POLL_SECONDS)
+
+    # Stop everything the command started (and the command itself when it
+    # is still running), then reap and drain within a fixed allowance.
+    # Processes the command leaves behind after a clean exit are stopped
+    # too; its reply is what it wrote before exiting.
+    cleanup_deadline = time.monotonic() + _CLEANUP_ALLOWANCE_SECONDS
+    tree.stop_all(cleanup_deadline)
+    tree.reap(cleanup_deadline)
+    readers = threads[1:]
+    for thread in readers:
+        thread.join(max(0.0, cleanup_deadline - time.monotonic()))
+    stuck = any(thread.is_alive() for thread in readers)
+    tree.close()
+    # Each reader closes its own pipe after its last read. A reader still
+    # blocked keeps its pipe open: closing it here could block (Windows
+    # C runtime descriptor lock) or hand the number to an unrelated file.
+
+    stdout = b"".join(stdout_buf)
+    stderr = b"".join(stderr_buf)
+    if outcome == "timeout":
+        raise ExternalToolExecutorError(
+            f"{name} timed out after {config.timeout_seconds:g}s {about}"
+            f"{_stderr_tail(stderr)}"
+        )
+    if outcome == "overflow" or overflow.is_set():
+        raise ExternalToolExecutorError(
+            f"{name} output exceeded {config.max_output_bytes} bytes {about}"
+        )
+    if stuck:
+        raise ExternalToolExecutorError(
+            f"{name} exited {about} but processes it started still hold its output "
+            "and could not be stopped on this platform"
+        )
+    if process.returncode != 0:
+        raise ExternalToolExecutorError(
+            f"{name} exited with code {process.returncode} {about}{_stderr_tail(stderr)}"
+        )
+    return stdout, stderr
 
 
 def reject_executor_keys(environment_config: Optional[Mapping[str, Any]]) -> None:
