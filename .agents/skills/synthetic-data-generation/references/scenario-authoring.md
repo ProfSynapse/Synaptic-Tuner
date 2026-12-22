@@ -178,8 +178,7 @@ final_judge:
   those in `tool_loading`; without that block, the ones in the environment's tool schema,
   by their full name (`agent_tool`), and in `environment.allowed_tools`. If a check needs
   a tool that neither lists, add it to `allowed_tools` (which then blocks every tool that
-  isn't in it). With `tool_loading`, `tool_not_called` may name a tool that doesn't
-  exist, to see that the model didn't invent it, unless the name is nearly a real one.
+  isn't in it).
 - They need the tool loop (`environment.loop.enabled: true`) and can't be combined with
   `rubrics.response`, which rewrites the answer afterwards. They work without a judge
   too, but `tries` needs a judge with a rubric.

@@ -166,8 +166,6 @@ def assertion_name_problem(
             names |= {f"{agent}_{tool['name']}" for tool in tools or [] if isinstance(tool, Mapping) and tool.get("name")}
         problem = _unlisted("tool", name, names, "in the environment's tool schema or allowed_tools")
         return problem and f"{problem} If calls do use this name, list it in environment.allowed_tools; that blocks every tool not listed"
-    if assertion["type"] == "tool_not_called" and not get_close_matches(name, loading.all_tool_names(), n=1, cutoff=0.9):
-        return None  # A tool that doesn't exist can still be tried. Only a near miss is taken for a misspelling.
     problem = _unlisted("tool", name, loading.all_tool_names(), "in tool_loading")
     if problem or assertion.get("status", "ok") != "ok" or not assertion.get("arguments"):
         return problem

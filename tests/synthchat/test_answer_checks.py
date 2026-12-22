@@ -400,11 +400,12 @@ def test_an_argument_that_no_call_can_have_is_refused(schema, arguments):
         _filled(_find(**arguments), environment)
 
 
-def test_a_check_may_say_that_an_invented_tool_was_not_tried():
+@pytest.mark.parametrize("name", ["set_schedule", "wateringSetSchedule", "watering_schedule_set", "raed"])
+def test_a_tool_that_is_not_there_is_refused_however_far_off_its_name_is(name):
+    # Else tool_not_called would pass every answer, also one that called the tool that was meant.
     environment = ScenarioLoader(SCENARIOS).get_scenario(NATIVE_SCENARIO)["environment"]
-    assert _filled({"type": "tool_not_called", "tool": "watering_delete_schedule"}, environment)
-    with pytest.raises(ValueError, match="there is no tool 'watering_delete_schedule'"):
-        _filled({"type": "tool_called", "tool": "watering_delete_schedule"}, environment)
+    with pytest.raises(ValueError, match=f"there is no tool '{name}' in tool_loading"):
+        _filled({"type": "tool_not_called", "tool": name}, environment)
 
 
 @pytest.mark.parametrize(
