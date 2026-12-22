@@ -147,6 +147,8 @@ class EnvironmentValidationResult:
     # True on a preview whose final_text_* checks were skipped because the
     # model has not replied yet: "passed" says nothing about those checks.
     final_text_pending: bool = False
+    # The id an external tool executor received with this episode's calls.
+    episode_id: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         payload = {
@@ -164,4 +166,6 @@ class EnvironmentValidationResult:
             payload["tool_loading"] = self.tool_loading
         if self.final_text_pending:
             payload["final_text_pending"] = True
+        if self.episode_id is not None:
+            payload["episode_id"] = self.episode_id
         return payload
