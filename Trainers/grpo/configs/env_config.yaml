@@ -136,6 +136,9 @@ rewards:
   final_text_satisfied_reward: 0.2
   max_progress_reward: 0.7
   tool_text_mix_penalty: 0.35
+  # Per turn whose tool calls could not be read. Keep it at or above what a
+  # readable call with wrong arguments costs, or training may prefer broken calls.
+  unreadable_tool_call_penalty: 0.2
   placeholder_path_penalty: 0.25
   invalid_wrapper_arg_penalty: 0.35
   tool_status_rewards:

@@ -157,6 +157,7 @@ _OPEN_AT_START = re.compile(rf"\s*(?:{_ANY_OPENING})", re.IGNORECASE)
 _BEFORE_JSON = re.compile(r"\s*(?:\w+\s*\n\s*arguments:\s*)?(?=[\[{])")
 # A call marker that really starts a call, unlike one that is only mentioned.
 _CALL_BODY = re.compile(r"\s*(?:[\[{]|<function=|call:|\w+\s*\n\s*arguments:)", re.IGNORECASE)
+_NATIVE_BODY = re.compile(r"\s*<function=", re.IGNORECASE)
 _JSON = json.JSONDecoder(strict=False)
 
 
@@ -192,13 +193,15 @@ def split_thinking(text: str) -> SplitReply:
     # The latest call in the answer has no end so far. ``begun_call`` is only
     # set when the marker is followed by the start of a call.
     open_call = begun_call = False
+    # The native format escapes nothing: a tag after such a call may be its data.
+    native_call = False
     start = callable_start = position = 0
 
     while match := _TAG_OR_CALL.search(text, position):
         kind = match.lastgroup or ""
         position = match.end()
         if kind == "call":
-            end = _json_end(text, position)
+            end = json_end(text, position)
             if end is not None:
                 # In a call that may itself be drafted, a closing tag can be
                 # data or the end of the thinking.
@@ -208,12 +211,13 @@ def split_thinking(text: str) -> SplitReply:
             elif inside is None:
                 open_call = True
                 begun_call = begun_call or _CALL_BODY.match(text, position) is not None
+                native_call = native_call or _NATIVE_BODY.match(text, position) is not None
         elif kind == "end":
             open_call = begun_call = False
         elif kind.startswith("open"):
             if inside is None:
                 # A call that thinking interrupts must not be glued together.
-                certain = certain and not open_call
+                certain = certain and not open_call and not native_call
                 answer.append(text[start:match.start()])
                 callable_parts.append(text[callable_start:match.start()])
                 inside, seen_tag, start = kind[len("open"):], True, position
@@ -223,6 +227,9 @@ def split_thinking(text: str) -> SplitReply:
         elif inside is None:
             # The tag may be data of the call it stands in.
             certain = certain and not begun_call
+            if native_call:
+                before = text[:match.start()].lower()
+                certain = certain and not seen_tag and before.count("<function=") == before.count("</function>")
             callable_parts = []
             callable_start = position
             if not seen_tag:
@@ -263,7 +270,7 @@ def reply_after_prompt(prompt: str, reply: str) -> str:
     return reply
 
 
-def _json_end(text: str, position: int) -> Optional[int]:
+def json_end(text: str, position: int) -> Optional[int]:
     """Where the JSON right after a call marker ends, or ``None`` if there is none."""
     before = _BEFORE_JSON.match(text, position)
     if before is None:

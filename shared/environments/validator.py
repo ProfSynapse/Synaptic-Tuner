@@ -233,9 +233,17 @@ class EnvironmentSession:
         )
         self.runtime.setup(fixture)
 
-    def execute_response(self, response: Any) -> EnvironmentStepResult:
-        """Execute one assistant response against the persistent runtime."""
-        step = self._run_step(response, turn_index=len(self.steps) + 1, history=False)
+    @property
+    def argument_schemas(self) -> Dict[str, Dict[str, Any]]:
+        """Tool name to argument schema, as far as the environment's config declares them."""
+        return {} if self.tool_loading is None else self.tool_loading.config.argument_schemas()
+
+    def execute_response(self, response: Any, *, cut_off: bool = False) -> EnvironmentStepResult:
+        """Execute one assistant response against the persistent runtime.
+
+        ``cut_off``: the model was stopped before it ended the response.
+        """
+        step = self._run_step(response, turn_index=len(self.steps) + 1, history=False, cut_off=cut_off)
         self.issues.extend(step.issues)
         self.executed_tools.extend(step.executed_tools)
         self.steps.append(step)
@@ -260,7 +268,9 @@ class EnvironmentSession:
         self.history_steps.append(step)
         return step
 
-    def _run_step(self, response: Any, *, turn_index: int, history: bool) -> EnvironmentStepResult:
+    def _run_step(
+        self, response: Any, *, turn_index: int, history: bool, cut_off: bool = False
+    ) -> EnvironmentStepResult:
         if self.closed:
             raise RuntimeError("Environment session is closed")
 
@@ -288,6 +298,8 @@ class EnvironmentSession:
                 max_tool_calls=(None if not getattr(self.validator, "bounded_execution", False)
                     else max(0, self.max_steps - len(self.executed_tools))),
                 call_gate=None if self.tool_loading is None else self.tool_loading.gate,
+                argument_schemas=self.argument_schemas,
+                cut_off=cut_off,
             )
         except ExternalToolExecutorError:
             # The operator's command failed: stop loudly, never score it as the model's mistake.

@@ -35,9 +35,11 @@ LOOK = [
 LOOK_THINKING = [f"I look it up.\n</think>\n\n{turn}" for turn in LOOK]
 
 
-def _rollout(completions, max_turns=6, opens_thinking=False):
+def _rollout(completions, max_turns=6, opens_thinking=False, stopped_turns=()):
     tokenizer = ChatMLTokenizer(opens_thinking)
-    generator = ScriptedVLLM(tokenizer, [text + "<|im_end|>" for text in completions])
+    generator = ScriptedVLLM(tokenizer, [
+        text + ("" if index in stopped_turns else "<|im_end|>") for index, text in enumerate(completions)
+    ])
     trainer = types.SimpleNamespace(
         processing_class=tokenizer,
         use_vllm=True,
@@ -129,3 +131,36 @@ def test_the_rollout_hands_the_reward_each_turn_as_it_read_it():
     result, _, _ = _rollout([f"Sure, let me look.</think>{LOOK[0]}", LOOK[1], ASKED])
     assert result.parsed_turns[0]["text"] == "Sure, let me look.</think>"
     assert result.executed_tool_names == ["load_tool_group", "watering_get_schedule"]
+
+
+def _native(name, argument, value):
+    return f"<tool_call>\n<function={name}>\n<parameter={argument}>\n{value}\n</parameter>\n</function>\n</tool_call>"
+
+
+def test_native_calls_run_and_an_unreadable_one_gets_an_answer_instead():
+    load, look = _native("load_tool_group", "group", "watering"), _native("watering_get_schedule", "bed", "bed-2")
+    unreadable = look.replace("</function>\n", "")
+    result, generator, tokenizer = _rollout([load, unreadable, look, ASKED])
+    assert [turn["unreadable"] for turn in result.parsed_turns] == [False, True, False, False]
+    assert result.env_passed is True
+    assert result.executed_tool_names == ["load_tool_group", "watering_get_schedule"]
+    assert "No tool was run" in tokenizer.decode(generator.prompts[2])
+    assert [len(turn["tool_calls"]) for turn in result.parsed_turns] == [1, 0, 1, 0]
+
+
+def test_an_unreadable_call_is_no_final_reply():
+    unreadable = ASKED + _native("nothing", "a", "b")
+    work = [_assistant_text(message) for message in SCRIPT[:-1]]
+    result, _, _ = _grpo_episode(_environment(), [*work, unreadable])
+    assert (result.stop_reason, result.final_text_satisfied) == ("final_text_tool_calls_emitted", False)
+    # Nor when the episode ends on it: its text isn't checked as an answer.
+    result, _, _ = _rollout([*LOOK, unreadable], max_turns=3)
+    assert (result.final_text_satisfied, result.env_passed) == (False, False)
+
+
+def test_a_native_call_without_a_stop_token_is_not_run():
+    look = _native("watering_get_schedule", "bed", "bed-2")
+    assert _rollout([LOOK[0], look, ASKED])[0].executed_tool_names == ["load_tool_group", "watering_get_schedule"]
+    stopped, generator, tokenizer = _rollout([LOOK[0], look, ASKED], stopped_turns={1})
+    assert stopped.executed_tool_names == ["load_tool_group"]
+    assert "cut off" in tokenizer.decode(generator.prompts[2])

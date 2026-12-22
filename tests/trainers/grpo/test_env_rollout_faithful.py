@@ -367,11 +367,13 @@ def test_rollout_func_reports_prefix_mismatch_per_episode(monkeypatch, caplog):
 # ---------------------------------------------------------------------------
 
 class _StubSession:
+    argument_schemas = {}
+
     def __init__(self):
         self.steps = []
         self.executed_tools = []
 
-    def execute_response(self, _text):
+    def execute_response(self, _text, cut_off=False):
         self.steps.append(object())
         return types.SimpleNamespace(
             hard_error=False, recoverable_error=False, executed_tools=[], issues=[]

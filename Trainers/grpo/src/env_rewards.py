@@ -27,6 +27,8 @@ def build_env_reward_function(reward_cfg: Dict[str, Any]) -> Callable[..., List[
     expected_tool_order_reward = float(reward_cfg.get("expected_tool_order_reward", 0.0))
     final_text_satisfied_reward = float(reward_cfg.get("final_text_satisfied_reward", 0.0))
     tool_text_mix_penalty = float(reward_cfg.get("tool_text_mix_penalty", 0.0))
+    # Per turn whose tool calls could not be read, so that none of them ran.
+    unreadable_tool_call_penalty = float(reward_cfg.get("unreadable_tool_call_penalty", 0.0))
     placeholder_path_penalty = float(reward_cfg.get("placeholder_path_penalty", 0.0))
     invalid_wrapper_arg_penalty = float(reward_cfg.get("invalid_wrapper_arg_penalty", 0.0))
     tool_status_rewards = _float_map(reward_cfg.get("tool_status_rewards") or {})
@@ -96,6 +98,8 @@ def build_env_reward_function(reward_cfg: Dict[str, Any]) -> Callable[..., List[
                     reward -= invalid_wrapper_arg_penalty
             elif expected:
                 reward -= no_tool_call_penalty
+
+            reward -= unreadable_tool_call_penalty * sum(bool(turn.get("unreadable")) for turn in turns or [])
 
             if placeholder_patterns and _contains_any(completion_text, placeholder_patterns):
                 reward -= placeholder_path_penalty
