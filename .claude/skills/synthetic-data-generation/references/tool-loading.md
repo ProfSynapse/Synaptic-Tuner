@@ -373,7 +373,7 @@ judged against `expected_groups`. The summary tells these apart:
 | What the model did | Where it shows |
 |---|---|
 | Loaded what it needed | a `load` event; `efficiency.missing_loads` names needed groups it never loaded |
-| Used what was already there | `start_groups_used`: start groups with a tool that a live call ran successfully |
+| Used what was already there | `start_groups_used`: start groups with a tool that a live call ran successfully, also when the tool found nothing (an empty list is still an `ok` answer) |
 | Left something unused that was there | in `start_loaded_groups`, not in `start_groups_used` |
 | Loaded again what was already there | `needless_load` for a group in `start_loaded_groups` |
 | Loaded something it didn't need | `wrong_group`, or `needless_load` with `expected_groups: []` |
@@ -381,6 +381,13 @@ judged against `expected_groups`. The summary tells these apart:
 To require that the model uses a loaded group, add a `tool_called` assertion. A
 `group_loaded` assertion for such a group passes from the start, so it proves
 nothing.
+
+env-GRPO rewards can't use `start_groups_used`: a reward sees only the event
+counts, and this field is in the debug log alone.
+
+Earlier turns are not checked for words about loading. If an earlier reply says
+"I loaded the planting tools" about a group in `loaded_groups`, the model reads
+about a load that it never sees. Leave such lines out.
 
 Examples: `tool_loading_garden_midstream` (the history shows the load),
 `tool_loading_garden_midstream_tool_list` (the same, native teacher) and

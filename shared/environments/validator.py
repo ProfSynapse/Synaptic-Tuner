@@ -6,7 +6,7 @@ import re
 import json
 from pathlib import Path
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from .base import EnvironmentRuntime
 from .e2b_runtime import E2BEnvironmentRuntime
@@ -430,6 +430,34 @@ class EnvironmentSession:
             episode_id=self.episode_id,
         )
 
+    def run_check(self, assertion: Mapping[str, Any]) -> Tuple[str, Optional[str]]:
+        """One assertion on the finished episode, apart from the environment's own.
+
+        Returns ``pass``, ``fail`` or ``error`` with the assertion's message. An
+        ``error`` means that it could not be tested, for example because it is
+        malformed: that says nothing about the answer. Call it after
+        :meth:`finalize`, which knows the final reply.
+        """
+        item = dict(assertion)
+        try:
+            issues = (
+                _run_session_assertions(self, [item])
+                if _is_session_assertion(item)
+                else _run_assertions(self.runtime, [item])
+            )
+            for issue in issues:
+                if issue.code == "final_text_unmatched_quote":
+                    continue  # only a note for a person
+                # Every real failure starts like this. The rest are setup problems.
+                failed = issue.level.lower() == "error" and issue.message.startswith("Assertion failed")
+                if issue.message.startswith("Assertion failed reading"):
+                    # A missing file is the answer's doing, an unreadable one may not be.
+                    failed = not self.runtime.exists(str(item.get("path", "")).strip())
+                return ("fail" if failed else "error"), issue.message
+        except Exception as exc:
+            return "error", f"{type(exc).__name__}: {exc}"
+        return "pass", None
+
     def close(self) -> None:
         """Tear down the underlying runtime."""
         if self.closed:
@@ -723,6 +751,77 @@ def _run_assertions(runtime: EnvironmentRuntime, assertions: List[Dict[str, Any]
 SESSION_ASSERTION_TYPES = (
     frozenset({"tool_called", "tool_not_called", "group_loaded", "tool_arguments_match"}) | FINAL_TEXT_ASSERTION_TYPES
 )
+
+
+# What each assertion needs, and what it may have besides.
+_ASSERTION_KEYS: Dict[str, Tuple[Tuple[str, ...], Tuple[str, ...]]] = {
+    "path_exists": (("path",), ()),
+    "path_not_exists": (("path",), ()),
+    "file_contains": (("path", "text"), ()),
+    "file_contains_any": (("path", "texts"), ()),
+    "file_contains_all": (("path", "texts"), ()),
+    "file_not_contains": (("path", "text"), ()),
+    "file_not_contains_any": (("path", "texts"), ()),
+    "file_matches_regex": (("path", "pattern"), ()),
+    "file_line_contains": (("path", "line", "text"), ()),
+    "file_line_not_contains": (("path", "line", "text"), ()),
+    "dir_contains": (("item",), ("path",)),
+    "frontmatter_has_key": (("path", "field"), ()),
+    "frontmatter_has_keys": (("path", "fields"), ()),
+    "frontmatter_field_equals": (("path", "field", "value"), ()),
+    "frontmatter_field_contains": (("path", "field", "value"), ()),
+    "tool_called": (("tool",), ("status", "arguments")),
+    "tool_not_called": (("tool",), ()),
+    "tool_arguments_match": (("tool",), ("items", "fields", "equal_except")),
+    "group_loaded": (("group",), ()),
+    "final_text_contains_any": (("texts",), ()),
+    "final_text_not_contains_any": (("texts",), ()),
+    "final_text_grounded": ((), ("kinds", "allowed", "arithmetic")),
+}
+_VARIABLE = re.compile(r"\{\w+\}")
+
+
+def assertion_problem(assertion: Any, *, variables_allowed: bool = False) -> Optional[str]:
+    """Why an assertion can't settle whether an answer is right (``None`` when it can).
+
+    Stricter than running it: a forgotten or misspelled key would let every
+    answer pass, or none. With ``variables_allowed`` a value that is only a
+    template variable, such as ``{task_total}``, is left for later.
+    """
+    if not isinstance(assertion, Mapping):
+        return "the assertion must be a mapping, such as {type: path_exists, path: notes.md}"
+    atype = assertion.get("type")
+    if atype == "final_text_flags":
+        return "final_text_flags only marks things for a person and never fails, so it can't check an answer"
+    if not isinstance(atype, str) or atype not in _ASSERTION_KEYS:
+        return f"unknown assertion type: {atype}"
+    needed, optional = _ASSERTION_KEYS[atype]
+    missing = [key for key in needed if key not in assertion]
+    unknown = sorted(str(key) for key in set(assertion) - {"type", *needed, *optional})
+    if missing or unknown:
+        return f"{atype} " + " and ".join(
+            part for part in (missing and f"needs {', '.join(missing)}", unknown and f"doesn't read {', '.join(unknown)}") if part
+        )
+    for key in needed:
+        value = assertion[key]
+        if key == "value" or (variables_allowed and isinstance(value, str) and _VARIABLE.fullmatch(value.strip())):
+            continue
+        if key in {"texts", "fields"}:
+            if not isinstance(value, list) or not value or any(item is None or not str(item).strip() for item in value):
+                return f"{atype}: {key} must be a list of non-empty texts"
+        elif key == "line":
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                return f"{atype}: line must be a whole number, 1 or more"
+        elif value is None or isinstance(value, (Mapping, list)) or not str(value).strip():
+            return f"{atype}: {key} must be a non-empty text"
+        if key == "pattern":
+            try:
+                re.compile(str(value))
+            except re.error as exc:
+                return f"{atype}: bad pattern: {exc}"
+    if "arguments" in assertion and not isinstance(assertion["arguments"], Mapping):
+        return f"{atype}: arguments must be a mapping"
+    return None
 
 
 def _is_session_assertion(assertion: Any) -> bool:

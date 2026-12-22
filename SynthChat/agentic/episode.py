@@ -17,6 +17,7 @@ from ..judge_rubrics import RubricSource, build_rubric_judge
 from ..review import render_transcript
 from ..schemas.tool_response_schema import build_tool_generation_prompt
 from ..template_utils import _make_json_safe, environment_for_prompt
+from ..checks import run_checks, without_checks
 from ..tries import with_private_text
 from .harness_review import HarnessReviewConfig, build_harnessed_respond, build_review_schema
 
@@ -51,7 +52,7 @@ def build_turn_judge_template_vars(
 ) -> Dict[str, str]:
     """Build the template variable dict for a turn-level judge prompt."""
     messages = turn_payload.get("messages") or []
-    safe_scenario = _make_json_safe(scenario or {})
+    safe_scenario = _make_json_safe(without_checks(scenario or {}))
     safe_system_context = _make_json_safe(system_context or {})
     safe_task_context = _make_json_safe(task_context or {})
     safe_hard_requirements = _make_json_safe(hard_requirements or [])
@@ -381,6 +382,7 @@ def generate_agentic_episode(
     logger: Any = None,
     load_rubric: Optional[RubricSource] = None,
     private_text: Optional[str] = None,
+    checks: Sequence[Mapping[str, Any]] = (),
 ) -> Tuple[Dict[str, Any], Dict[str, Any], Optional[Dict[str, Any]]]:
     """Generate a multi-turn agentic rollout using the shared episode runner.
 
@@ -524,6 +526,7 @@ def generate_agentic_episode(
             native_inputs_only=native is not None,
             resend_reasoning=bool(native is not None and native.resend_reasoning),
         )
+        check_results = run_checks(checks, session)
     finally:
         session.close()
 
@@ -565,6 +568,8 @@ def generate_agentic_episode(
     return final_response, example, {
         **environment_trace,
         "judge_trace": list(episode.judge_trace),
+        # Not part of the environment's result: the caller takes it out before any judge reads that.
+        "checks": check_results,
     }
 
 

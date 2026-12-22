@@ -84,6 +84,7 @@ from .parsing import (
     normalize_generated_environment,
     _normalize_generated_assertion,
 )
+from .checks import checks_of, require_runnable
 from .judge_rubrics import check_judge_rubrics, rubric_judges, rubric_source
 from shared.judge_attempts import without_failed_attempts
 from .llm.client_pool import LLMClientPool
@@ -690,7 +691,7 @@ class SynthChatGenerator:
             # Known before any model call, unless a model still has to write the environment.
             environment = _deep_merge_dicts((seed_bundle or {}).get("resolved_environment_config"), scenario.get("environment"))
             loop = (environment or {}).get("loop")
-            self._check_in_loop_rubric(
+            self._check_needs_loop(
                 scenario, loop_is_on=self.environment_validator is not None and isinstance(loop, dict) and bool(loop.get("enabled"))
             )
         prompts = scenario.get("prompts", {})
@@ -830,6 +831,11 @@ class SynthChatGenerator:
         # where declared (ProofError otherwise).
         if self.environment_validator is not None:
             check_proof(self.environment_validator, resolved_environment_config)
+            require_runnable(
+                checks_of(scenario, lambda value: _render_template_object(value, template_vars, resolved_task_context)),
+                self.environment_validator,
+                resolved_environment_config or {},
+            )
 
         # Stage 1: Assistant's system prompt
         # Priority: assistant_system > system (legacy) > system: true (generate)
@@ -1307,9 +1313,12 @@ class SynthChatGenerator:
                 thinking_content=thinking_content,
                 stage_failures=stage_failures,
                 private_text=private_text,
+                checks=checks_of(scenario, lambda value: _render_template_object(value, template_vars, resolved_task_context)),
             )
+            check_results = environment_trace.pop("checks")
         else:
-            self._check_in_loop_rubric(scenario, loop_is_on=False)
+            self._check_needs_loop(scenario, loop_is_on=False)
+            check_results = []
             assistant_context = self._build_assistant_context(example, scenario)
 
             # Include thinking in context if it was generated
@@ -1519,6 +1528,7 @@ class SynthChatGenerator:
                 conversation=tuple(example.get("conversations") or []),
                 instructions=standing_instructions(scenario, assistant_prompt, thinking_prompt),
             ),
+            checks=check_results,
             scenario_key=scenario_key,
             scenario=scenario,
             task_context=resolved_task_context or {},
@@ -1592,6 +1602,7 @@ class SynthChatGenerator:
         task_context: Dict[str, Any],
         payload: Dict[str, Any],
         had_feedback: Optional[HadFeedback] = None,
+        checks: Optional[List[Dict[str, Any]]] = None,
     ) -> Optional[Dict[str, Any]]:
         return run_stage_review(
             stage_name=stage_name,
@@ -1605,6 +1616,7 @@ class SynthChatGenerator:
             logger=self.logger,
             load_rubric=self._load_judge_rubric,
             had_feedback=had_feedback,
+            checks=checks,
         )
 
     def _rubric_hashes(self, scenario: Dict[str, Any]) -> Dict[str, Optional[str]]:
@@ -1629,9 +1641,14 @@ class SynthChatGenerator:
         return json.loads(json.dumps(_make_json_safe(current))) != episode.job["scenario"]
 
     @staticmethod
-    def _check_in_loop_rubric(scenario: Dict[str, Any], *, loop_is_on: bool) -> None:
+    def _check_needs_loop(scenario: Dict[str, Any], *, loop_is_on: bool) -> None:
         if loop_is_on:
             return
+        if checks_of(scenario):
+            raise ValueError(
+                "final_judge.checks look at a finished tool loop, and the loop is off: set environment.loop.enabled: true "
+                "and use an environment backend (--env-backend), or remove the checks"
+            )
         for where, config in rubric_judges(scenario):
             if where == "judge.in_loop" and config.get("enabled", True):
                 raise ValueError(
@@ -1640,7 +1657,8 @@ class SynthChatGenerator:
                 )
 
     def _check_judge_rubrics(self, scenario: Dict[str, Any]) -> None:
-        """Fail before any model call when a judge names a rubric it cannot use, or bad tries."""
+        """Fail before any model call when a judge names a rubric it cannot use, or bad tries or checks."""
+        checks_of(scenario)
         settings = try_settings(scenario)
         check_clean_worlds(
             settings,
@@ -1760,6 +1778,7 @@ class SynthChatGenerator:
         thinking_content: Optional[str],
         stage_failures: List[str],
         private_text: Optional[str] = None,
+        checks: Sequence[Mapping[str, Any]] = (),
     ) -> Tuple[Dict[str, Any], Dict[str, Any], Optional[Dict[str, Any]]]:
         """Generate a multi-turn agentic rollout using the shared episode runner."""
         return generate_agentic_episode(
@@ -1788,6 +1807,7 @@ class SynthChatGenerator:
             logger=self.logger,
             load_rubric=self._load_judge_rubric,
             private_text=private_text,
+            checks=checks,
         )
 
     def _build_turn_judge(

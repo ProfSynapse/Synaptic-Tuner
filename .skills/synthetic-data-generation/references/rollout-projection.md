@@ -116,7 +116,8 @@ retry. Its row's `metadata.try` keeps `id`, `number` and `previous_id`.
 - **The interactions log** (`logging.save_interactions`, training data for judges and
   improvers) leaves out every try that had feedback.
 - **Unjudged rollouts** give no KTO row, positive or negative, with or without tries: a
-  judge was asked and its reply could not be read.
+  judge was asked and its reply could not be read, or one of `final_judge.checks` could
+  not run. An answer that a check did fail counts as failed, whatever the judge said.
 - **Interrupted examples** have no row in the output until `generate --resume-tries`
   finishes them, so there is nothing to export. The `<output>.tries.ndjson` file that
   holds their finished tries is not an input for this script; it gives no rows.

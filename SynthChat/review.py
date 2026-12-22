@@ -8,8 +8,9 @@ Usage: Called by SynthChatGenerator during each stage of generation to evaluate
 """
 
 import json
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
+from .checks import ERROR, FAIL, without_checks, with_result
 from .judge_rubrics import RubricSource, build_rubric_judge
 from .stage_gates import run_stage_gates
 from .template_utils import _make_json_safe, environment_for_prompt
@@ -30,8 +31,12 @@ def run_stage_review(
     logger: Any = None,
     load_rubric: Optional[RubricSource] = None,
     had_feedback: Any = None,
+    checks: Optional[List[Dict[str, Any]]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Run gate checks and optional judge for a generation stage.
+
+    ``checks`` are the results of ``final_judge.checks``. They are weighed here
+    and saved beside the judge, which never sees them.
 
     ``had_feedback`` (a tries.HadFeedback) is set for a try that had private
     feedback; see SynthChat/tries.py.
@@ -41,7 +46,7 @@ def run_stage_review(
 
     gates_cfg = stage_config.get("gates") if isinstance(stage_config.get("gates"), list) else []
     judge_cfg = stage_config.get("judge") if isinstance(stage_config.get("judge"), dict) else {}
-    if not gates_cfg and not judge_cfg:
+    if not gates_cfg and not judge_cfg and not checks:
         return None
 
     review: Dict[str, Any] = {
@@ -91,6 +96,17 @@ def run_stage_review(
                 f"[{scenario_key}] {stage_name} judge done "
                 f"(passed={judge_result.get('passed')} score={judge_result.get('score')})"
             )
+
+    if checks:
+        review["checks"] = checks
+        if with_result(review, FAIL):
+            # A mistake was found, so a judge without a verdict no longer leaves it open.
+            review["passed"] = False
+            review.pop("unjudged", None)
+        elif with_result(review, ERROR) and review["passed"]:
+            # Nothing found a mistake, but nobody can say that there is none.
+            review["passed"] = False
+            review["unjudged"] = True
 
     return review
 
@@ -213,7 +229,7 @@ def build_stage_judge_template_vars(
     safe_payload = _make_json_safe(payload or {})
     if safe_payload.get("environment_result"):
         safe_payload["environment_result"] = environment_for_prompt(safe_payload["environment_result"])
-    safe_scenario = _make_json_safe(scenario or {})
+    safe_scenario = _make_json_safe(without_checks(scenario or {}))
     safe_task_context = _make_json_safe(task_context or {})
     return {
         "stage_name": stage_name,
