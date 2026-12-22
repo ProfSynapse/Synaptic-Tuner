@@ -1201,6 +1201,7 @@ class SynthChatGenerator:
         # Stage 3: Thinking (if rubrics.thinking specified)
         thinking_rubrics = scenario_rubrics.get("thinking", [])
         thinking_content = None
+        thinking_prompt = ""
 
         if thinking_rubrics:
             # Generate thinking as separate stage
@@ -1477,7 +1478,7 @@ class SynthChatGenerator:
             had_feedback=None if private_text is None else HadFeedback(
                 settings=try_settings(scenario),
                 conversation=tuple(example.get("conversations") or []),
-                instructions=standing_instructions(scenario, assistant_prompt),
+                instructions=standing_instructions(scenario, assistant_prompt, thinking_prompt),
             ),
             scenario_key=scenario_key,
             scenario=scenario,

@@ -82,15 +82,16 @@ final_judge:
   itself, not to rely on the example for facts, and to mention none of this. A third
   try sees only the second answer and its feedback, not the first.
 - Every line of the example and the feedback starts with `| `, so nothing in them can
-  look like their end. A space goes into anything a chat template could read as a
-  marker (`<|im_start|>` becomes `< |im_start|>`, `[INST]` becomes `[ INST]`), so a
-  server never sees a turn in them.
-- The example is never shortened. If the model server refuses the retry's request (HTTP
-  400, 413 or 422, or an error that names the context length), it would refuse it every
+  look like their end. A space goes into chat-template markers (`<|im_start|>` becomes
+  `< |im_start|>`, `[INST]` becomes `[ INST]`), so a server never sees a turn in them.
+  Other tags, such as `<h1>`, stay as they are.
+- The example is never shortened. If the server says that the retry's request is too long
+  for the model (HTTP 413, or a 400, 422 or 500 that says so), it would say so every
   time, so the example ends with its last finished try, still failed.
   `metadata.tries.stopped` has the try's number, what the server said and the text that
-  was sent. Give long answers a model with enough context. A server that silently
-  drops text instead of refusing can't be noticed.
+  was sent. After any other error, such as a crashed or unloaded model, a rate limit or
+  a wrong model name, the next try stays open for `--resume-tries`. Give long answers a
+  model with enough context. A server that silently drops text can't be noticed.
 - That text is never a turn in the conversation or part of the trace. In native mode
   it follows the system message's text, so there is still one system message and the
   person's message is what the model answers. Otherwise it follows the

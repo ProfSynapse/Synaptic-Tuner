@@ -47,6 +47,22 @@ def _entry_problems(key: str, entry: Any) -> List[str]:
     return problems
 
 
+def _mark_name(key: Any, side_items: Sequence[Mapping[str, str]]) -> Optional[str]:
+    """The mark of ``side_items`` a key names; hyphens and spaces count as underscores."""
+    name = re.sub(r"[-\s]", "_", str(key).strip())
+    return name if any(item["key"] == name for item in side_items) else None
+
+
+def _marks(raw_output: Mapping[str, Any], side_items: Sequence[Mapping[str, str]]) -> Dict[str, Any]:
+    """The marks beside the rubric by their own names. One that is given twice counts as missing."""
+    marks: Dict[str, Any] = {}
+    for key, value in raw_output.items():
+        name = _mark_name(key, side_items)
+        if name is not None:
+            marks[name] = None if name in marks else value
+    return marks
+
+
 def _misspelled(raw_output: Mapping[str, Any], rubrics: List[RubricDef], side_items: Sequence[Mapping[str, str]]) -> set:
     """Keys that can only be a mark of ``side_items`` with a slip in its name.
 
@@ -54,7 +70,8 @@ def _misspelled(raw_output: Mapping[str, Any], rubrics: List[RubricDef], side_it
     then there is no verdict.
     """
     known = {dimension["key"] for rubric in rubrics for dimension in rubric.dimensions or []}
-    absent = [item["key"] for item in side_items if item["key"] not in raw_output]
+    given = {_mark_name(key, side_items) for key in raw_output}
+    absent = [item["key"] for item in side_items if item["key"] not in given]
     return {key for key in raw_output if key not in known and _close(key, absent)}
 
 
@@ -98,6 +115,7 @@ def _read_broken_off(
         except ValueError:
             break
         rest = after[1:].lstrip()[end:].lstrip().removeprefix(",").lstrip()
+        key = _mark_name(key, side_items) or key
         if key in found:
             if key not in beside:
                 return None
@@ -109,11 +127,11 @@ def _read_broken_off(
         return None  # whole, with something else after it
     if rest and not rest.startswith("}"):
         # Nothing in the unread part may be anything but these marks.
-        name = rest.lstrip('"').split('"', 1)[0]
+        name = re.sub(r"[-\s]", "_", rest.lstrip('"').split('"', 1)[0])
         if name and not any(key.startswith(name) for key in beside) and not _close(name, sorted(beside)):
             return None
         for key in re.findall(r'"([^"\\]*)"\s*:', rest):
-            if key not in {"reasoning", "score"} | beside and not _close(key, sorted(beside)):
+            if key not in {"reasoning", "score"} and not _mark_name(key, side_items) and not _close(key, sorted(beside)):
                 return None
     return {key: value for key, value in found.items() if key not in twice}
 
@@ -208,7 +226,8 @@ class JudgeService:
             latency = time.perf_counter() - start
 
             # Parse raw output into per-rubric scores
-            asked_beside = {item["key"] for item in side_items} | _misspelled(raw_output, rubrics, side_items)
+            marks = _marks(raw_output, side_items)
+            asked_beside = {key for key in raw_output if _mark_name(key, side_items)} | _misspelled(raw_output, rubrics, side_items)
             scores = self._parse_scores(
                 {key: value for key, value in raw_output.items() if key not in asked_beside} if side_items else raw_output,
                 rubrics,
@@ -222,7 +241,7 @@ class JudgeService:
                 error=None,
                 latency_s=round(latency, 3),
                 raw_text=raw_text,
-                side_items=[_side_item(item, raw_output.get(item["key"])) for item in side_items] or None,
+                side_items=[_side_item(item, marks.get(item["key"])) for item in side_items] or None,
             )
 
         except Exception as exc:

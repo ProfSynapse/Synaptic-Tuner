@@ -261,7 +261,10 @@ def whole_transcript(payload: Dict[str, Any], had_feedback: Any) -> str:
         blocks.append(f"[standing instructions to the assistant]\n{had_feedback.instructions}")
     if tools:
         functions = [tool.get("function") or tool for tool in tools]
-        listed = "\n".join(f"- {item.get('name')}: {_text(item.get('description'))}" for item in functions)
+        listed = "\n".join(
+            f"- {item.get('name')}: {_text(item.get('description'))}\n  parameters: {_text(item.get('parameters') or {})}"
+            for item in functions
+        )
         blocks.append(f"[tools the assistant could call]\n{listed}")
     return "\n\n".join([*blocks, render_transcript(whole)])
 

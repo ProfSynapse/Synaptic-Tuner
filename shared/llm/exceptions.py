@@ -19,9 +19,10 @@ class LLMResponseError(LLMError):
 
 
 class LLMRequestRefused(LLMResponseError):
-    """The server refused this very request, for example because it does not fit the context.
+    """The server refused this request because its text is too long for the model.
 
-    Sending the same request again gets the same answer. ``detail`` is what the
+    Sending the same request again gets the same answer, which is not so for a
+    crashed model, a rate limit or a wrong model name. ``detail`` is what the
     server said, when it said something.
     """
     def __init__(self, message: str, *, status_code: int, detail: str | None = None):

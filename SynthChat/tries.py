@@ -115,16 +115,20 @@ class HadFeedback:
     instructions: str = ""
 
 
-def standing_instructions(scenario: Mapping[str, Any], assistant_prompt: str) -> str:
-    """The scenario's own instructions that the generating model gets outside the conversation."""
+def standing_instructions(scenario: Mapping[str, Any], assistant_prompt: str, thinking_prompt: str = "") -> str:
+    """The scenario's own instructions that the generating model gets outside the conversation.
+
+    ``thinking_prompt`` is the thinking stage's, when the scenario has one.
+    """
     generation = scenario.get("assistant_generation") if isinstance(scenario.get("assistant_generation"), dict) else {}
     if generation.get("mode") == "native":
-        return str(generation.get("teacher_guidance") or "").strip()
+        texts = [thinking_prompt, generation.get("teacher_guidance")]
+        return "\n\n".join(str(text).strip() for text in texts if text)
     harness = scenario.get("harness_review") if isinstance(scenario.get("harness_review"), dict) else {}
     texts = [assistant_prompt]
     if harness.get("enabled"):
         texts = [(harness.get(role) or {}).get("prompt") for role in ("student", "reviewer")]
-    return "\n\n".join(str(text).strip() for text in texts if text)
+    return "\n\n".join(str(text).strip() for text in [thinking_prompt, *texts] if text)
 
 
 def try_settings(scenario: Dict[str, Any]) -> TrySettings:
@@ -227,21 +231,26 @@ def feedback_text(settings: TrySettings, failed: Mapping[str, Any]) -> str:
     return _PLACEHOLDER.sub(lambda match: values[match.group(1)], settings.template)
 
 
-# What chat templates and tokenizers read as the start of a turn, a tool call or
-# thinking: <|im_start|>, <start_of_turn>, </think>, <tool_call>, [INST] and so on.
-_ANGLE_MARKER = re.compile(r"<(?=[|\uff5c/\w])")
-_SQUARE_MARKER = re.compile(r"\[(?=/?[A-Z_]{3,}\])")
+# What chat templates and tokenizers read as the start or end of a turn, a tool
+# call or thinking. Other tags, such as <h1> or <plan>, are ordinary text.
+_MARKER = re.compile(
+    r"<(?=[|\uff5c]"  # <|im_start|> and its like, with DeepSeek's wide bar too
+    r"|\w+\|>"
+    r"|/?(?:think|thinking|tool_call|tool_response|tools|start_of_turn|end_of_turn|bos|eos|s|unk|pad)>"
+    r"|/?(?:function|parameter)(?:=|>)"
+    r"|<?/?SYS>>)"
+    r"|\[(?=/?(?:INST|SYSTEM_PROMPT|AVAILABLE_TOOLS|TOOL_CALLS|TOOL_RESULTS|TOOL_CONTENT|ARGS|THINK)\])"
+)
 
 
 def as_quoted(text: str) -> str:
     """Text that can not be taken for anything but a quote.
 
     Every line starts with "| ", so nothing inside can look like the end of
-    the example. A space goes into anything a chat template could read as a
-    marker: ``<|im_start|>`` becomes ``< |im_start|>``, so no server sees a turn
-    in it.
+    the example. A space goes into every chat-template marker:
+    ``<|im_start|>`` becomes ``< |im_start|>``, so no server sees a turn in it.
     """
-    text = _SQUARE_MARKER.sub("[ ", _ANGLE_MARKER.sub("< ", text))
+    text = _MARKER.sub(lambda match: match.group(0) + " ", text)
     return "\n".join(f"| {line}".rstrip() for line in text.splitlines())
 
 
@@ -307,9 +316,9 @@ def run_tries(
     exact private text it had and the id of the one before; earlier tries are
     kept there whole.
 
-    A retry whose request the server refuses, as it does when the private text
-    does not fit the model's context, would be refused every time. The example
-    then ends with the last finished try, still failed, and ``stopped`` says why.
+    A retry that is too long for the model's context would be refused every
+    time. The example then ends with the last finished try, still failed, and
+    ``stopped`` says why. After any other error the next try stays open.
     """
     while not episode.finished:
         try:
@@ -320,7 +329,7 @@ def run_tries(
                 raise
             episode.stopped = {
                 "number": len(episode.attempts) + 1,
-                "reason": f"The model server refused the request (HTTP {refusal.status_code}): {refusal.detail or refusal}",
+                "reason": f"The request is too long for the model (HTTP {refusal.status_code}): {refusal.detail or refusal}",
                 "feedback_sent": episode.next_feedback,
             }
             episode.finished = True

@@ -18,6 +18,21 @@ from typing import Dict, Any, List, Optional
 from .usage import LLMCompletionV1, LLMStructuredV1
 
 
+# How servers say that a request does not fit the model's context.
+_TEXT_TOO_LONG = re.compile(
+    r"trying to keep the first \d+ tokens when context the overflows"  # LM Studio, in its own words
+    r"|n_keep\W+\d+\W+>=\W+n_ctx"  # LM Studio
+    r"|exceed_context_size_error"  # llama.cpp
+    r"|context_length_exceeded"  # OpenAI and compatible servers
+    r"|maximum context length is \d+"  # OpenAI, vLLM, OpenRouter
+    r"|prompt is too long"
+    # Ollama: "the input length exceeds the context length", and the like.
+    r"|(?:input|prompt|request)\b[^\n]{0,80}\b(?:exceeds|exceeded|(?:longer|greater|larger) than)\b"
+    r"[^\n]{0,40}\bcontext (?:length|size|window)",
+    re.IGNORECASE,
+)
+
+
 class BaseLLMClient(ABC):
     """
     Base interface for LLM clients.
@@ -47,21 +62,20 @@ class BaseLLMClient(ABC):
 
     @staticmethod
     def _http_error(message: str, response: Any) -> Exception:
-        """The error for a failed HTTP request: a refusal when repeating it cannot help."""
+        """The error for a failed HTTP request: a refusal only when its text is too long.
+
+        A status alone does not say that. LM Studio also answers 400 when a
+        model crashed or none is loaded, and a wrong model name is a 400 too.
+        """
         from .exceptions import LLMRequestRefused, LLMResponseError
 
         status = getattr(response, "status_code", None)
         try:
-            detail = str(response.text or "").strip()[:500]
+            detail = str(response.text or "").strip()
         except Exception:
             detail = ""
-        too_long = re.search(
-            r"context.{0,20}(?:length|size|window|overflow)|prompt is too long|too many tokens|maximum.{0,20}tokens",
-            detail,
-            re.IGNORECASE,
-        )
-        if isinstance(status, int) and (status in (400, 413, 422) or (status >= 400 and too_long)):
-            return LLMRequestRefused(message, status_code=status, detail=detail or None)
+        if status == 413 or (status in (400, 422, 500) and _TEXT_TOO_LONG.search(detail)):
+            return LLMRequestRefused(message, status_code=status, detail=detail[:500] or None)
         return LLMResponseError(message)
 
     @staticmethod
