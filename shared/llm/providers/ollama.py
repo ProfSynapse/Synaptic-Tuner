@@ -136,8 +136,8 @@ class OllamaClient(BaseLLMClient):
         try:
             data = self._make_request(payload)
             usage = _ollama_usage(data)
-            content = data["message"]["content"]
-            raw = self._unread_reply(content, data["message"].get("thinking"))
+            content = data["message"].get("content")
+            raw = self._unread_reply(data["message"])
 
             # Parse JSON response
             if not content or not content.strip():
@@ -185,7 +185,7 @@ class OllamaClient(BaseLLMClient):
         except requests.exceptions.Timeout as e:
             raise LLMConnectionError(f"Ollama request timed out: {e}")
         except requests.exceptions.HTTPError as e:
-            raise LLMResponseError(f"Ollama HTTP error: {e}")
+            raise self._http_error(f"Ollama HTTP error: {e}", e.response)
         except Exception as e:
             raise LLMConnectionError(f"Ollama request failed: {e}")
 

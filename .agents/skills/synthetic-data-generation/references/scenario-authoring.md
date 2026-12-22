@@ -79,7 +79,18 @@ final_judge:
 - With `feedback`, the next try privately gets the failed answer as an example (its
   tool calls and replies, without tool results or thinking) and the failed items with
   the judge's reasoning. The default text tells the model to do better, to do the work
-  itself, not to rely on the example for facts, and to mention none of this.
+  itself, not to rely on the example for facts, and to mention none of this. A third
+  try sees only the second answer and its feedback, not the first.
+- Every line of the example and the feedback starts with `| `, so nothing in them can
+  look like their end. A space goes into anything a chat template could read as a
+  marker (`<|im_start|>` becomes `< |im_start|>`, `[INST]` becomes `[ INST]`), so a
+  server never sees a turn in them.
+- The example is never shortened. If the model server refuses the retry's request (HTTP
+  400, 413 or 422, or an error that names the context length), it would refuse it every
+  time, so the example ends with its last finished try, still failed.
+  `metadata.tries.stopped` has the try's number, what the server said and the text that
+  was sent. Give long answers a model with enough context. A server that silently
+  drops text instead of refusing can't be noticed.
 - That text is never a turn in the conversation or part of the trace. In native mode
   it follows the system message's text, so there is still one system message and the
   person's message is what the model answers. Otherwise it follows the
@@ -90,7 +101,8 @@ final_judge:
   documents mention the example, the feedback or an earlier try, and whether the
   thinking does. Mentioning a change is fine when the person asked for one. If either
   mark fails or is missing, the answer keeps its verdict but the row is left out of
-  training; `metadata.tries.training` says why.
+  training; `metadata.tries.training` says why. A mark with a misspelled name, or one in
+  which the judge's reply broke off, counts as missing and doesn't cost the verdict.
 - The result is one row, the last try. If the tries run out, it stays failed.
   `metadata.tries` lists every try with its `id`, `previous_id`, `verdict`, `training`
   and `feedback_sent` (the exact private text); earlier tries are kept whole under
@@ -104,7 +116,8 @@ final_judge:
   with the same command plus `--resume-tries` (and the same `--output`, provider and
   model); then generate any examples the run had not started.
 - A resumed example goes on with the scenario it started with, and says so if the file
-  was edited since. It is refused if any rubric the scenario names has changed. An
+  was edited since. It is refused if any rubric the scenario names has changed, for a judge or under
+  `rubrics:`. An
   example that cannot go on is reported and kept; the others are finished.
 - The tries file is removed once every example in it has its row. Until then it holds
   the conversation as generated, before any privacy step on the output.

@@ -161,8 +161,8 @@ class LMStudioClient(BaseLLMClient):
             data = self._make_request(payload)
             usage = usage_from_openai_block(data.get("usage"))
             message = data["choices"][0]["message"]
-            content = message["content"]
-            raw = self._unread_reply(content, message.get("reasoning_content"))
+            content = message.get("content")
+            raw = self._unread_reply(message)
 
             # Parse JSON response
             if not content or not content.strip():
@@ -265,7 +265,7 @@ class LMStudioClient(BaseLLMClient):
         except requests.exceptions.Timeout as e:
             raise LLMConnectionError(f"LM Studio request timed out: {e}")
         except requests.exceptions.HTTPError as e:
-            raise LLMResponseError(f"LM Studio HTTP error: {e}")
+            raise self._http_error(f"LM Studio HTTP error: {e}", e.response)
         except Exception as e:
             raise LLMConnectionError(f"LM Studio request failed: {e}")
 

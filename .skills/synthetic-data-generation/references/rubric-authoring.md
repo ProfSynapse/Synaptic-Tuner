@@ -135,8 +135,9 @@ judge_prompt: |
   `metadata.judge.trace[*]`, one entry per step.
 - `prompt`, `system`, `output_schema` and `min_quality_score` cannot sit next to
   `rubric`, and an in-loop rubric does not support `feedback_visible_to_model`
-  or `stop_on_hard_failure`. Naming a rubric switches the judge on; `enabled:
-  false` switches it off.
+  or `stop_on_hard_failure`. It judges the steps of the tool loop, so it is refused when
+  `environment.loop` is off or there is no environment backend. Naming a rubric
+  switches the judge on; `enabled: false` switches it off.
 - `judge_prompt` uses the judge's variables, not the table below: see
   [scenario-authoring.md](scenario-authoring.md). `{transcript}`,
   `{environment_issues_json}`, `{assistant_response_json}` and
@@ -156,9 +157,12 @@ A second try with feedback (`final_judge.judge.tries`, see
 [scenario-authoring.md](scenario-authoring.md)) is judged by the same rubric, total and
 floors as any other. The same call also:
 
-- tells the judge to go only by this try's conversation and tool results, because the
-  assistant may have copied a fact from the example it was given, and shows it the
-  whole try (as `{transcript}`, or added at the end when `judge_prompt` does not use it);
+- tells the judge to go only by what it is shown, because the assistant may have copied
+  a fact from the example. Figures correctly worked out from what is shown are fine;
+- shows it all that the assistant was given and did: the system message, the
+  scenario's own instructions, the tools' names and descriptions, the conversation, and
+  its thinking, tool calls and results. Never the private text. It is `{transcript}`, or
+  added at the end when `judge_prompt` does not use that;
 - asks for two more marks, in the same `{reasoning, score}` form: whether the reply,
   actions and saved documents mention an example, feedback or an earlier try, and
   whether the thinking does. They are saved beside the verdict in `side_items` and

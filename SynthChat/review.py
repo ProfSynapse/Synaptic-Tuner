@@ -33,8 +33,8 @@ def run_stage_review(
 ) -> Optional[Dict[str, Any]]:
     """Run gate checks and optional judge for a generation stage.
 
-    ``had_feedback`` is set (to the scenario's TrySettings) for a try that had
-    private feedback; see SynthChat/tries.py.
+    ``had_feedback`` (a tries.HadFeedback) is set for a try that had private
+    feedback; see SynthChat/tries.py.
     """
     if not isinstance(stage_config, dict):
         return None
@@ -95,14 +95,13 @@ def run_stage_review(
     return review
 
 
-def review_unjudged_steps(environment_trace: Any) -> Optional[Dict[str, Any]]:
+def review_unjudged_steps(judge_trace: Any) -> Optional[Dict[str, Any]]:
     """A review for steps that a rubric judge in the loop could not judge, or None.
 
     Like a final judge without a verdict, this is not a fail, but the example
     must not pass for a judged one.
     """
-    trace = environment_trace.get("judge_trace") if isinstance(environment_trace, dict) else None
-    steps = [entry["turn_index"] for entry in trace or [] if entry.get("passed", True) is None]
+    steps = [entry["turn_index"] for entry in judge_trace or [] if entry.get("passed", True) is None]
     if not steps:
         return None
     return {"stage": "judge_in_loop", "enforce": True, "passed": False, "unjudged": True, "unjudged_steps": steps}
@@ -172,8 +171,9 @@ def run_configured_stage_judge(
             payload=payload,
         )
         if had_feedback is not None:
-            # The judge has to see all that this try wrote, wherever its reasoning was kept.
-            variables["transcript"] = render_transcript(_whole_trace(payload))
+            # The judge is told to go only by what it is shown, so it gets all
+            # that the model was given (except the private text) and wrote.
+            variables["transcript"] = whole_transcript(payload, had_feedback)
         return rubric_judge.judge(variables).to_dict()
     if not isinstance(judge_config, dict) or not bool(judge_config.get("enabled")):
         return None
@@ -241,21 +241,29 @@ def build_stage_judge_template_vars(
     }
 
 
-def _whole_trace(payload: Dict[str, Any]) -> list:
-    """The payload's conversation with reasoning under any of the names a provider uses."""
-    trace = payload.get("conversation_trace") or [
-        {"role": "user", "content": payload.get("user_text")},
-        {"role": "assistant", "raw": payload.get("assistant_response")},
-    ]
+def whole_transcript(payload: Dict[str, Any], had_feedback: Any) -> str:
+    """All that the model was given and wrote: the conversation with its system message and
+    reasoning, the scenario's standing instructions and the tools it could call.
+    """
+    trace = payload.get("conversation_trace") or list(had_feedback.conversation)
     whole = []
+    tools: list = []
     for entry in trace:
         if entry.get("role") == "assistant":
-            message = entry["raw"] if isinstance(entry.get("raw"), dict) else {"content": entry.get("content")}
+            tools = entry.get("tools") or tools
+            message = entry["raw"] if isinstance(entry.get("raw"), dict) else entry
             texts = [message.get(name) for name in ("reasoning_content", "reasoning", "thinking")]
             reasoning = "\n".join(dict.fromkeys(text for text in texts if isinstance(text, str) and text.strip()))
             entry = {**entry, "raw": {**message, "reasoning_content": reasoning}}
         whole.append(entry)
-    return whole
+    blocks = []
+    if had_feedback.instructions:
+        blocks.append(f"[standing instructions to the assistant]\n{had_feedback.instructions}")
+    if tools:
+        functions = [tool.get("function") or tool for tool in tools]
+        listed = "\n".join(f"- {item.get('name')}: {_text(item.get('description'))}" for item in functions)
+        blocks.append(f"[tools the assistant could call]\n{listed}")
+    return "\n\n".join([*blocks, render_transcript(whole)])
 
 
 def render_transcript(trace: Any) -> str:

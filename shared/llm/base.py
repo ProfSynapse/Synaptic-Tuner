@@ -11,6 +11,7 @@ the return value as a bare ``str`` or ``dict``.
 """
 
 import json
+import re
 from abc import ABC, abstractmethod
 from typing import Dict, Any, List, Optional
 
@@ -45,12 +46,63 @@ class BaseLLMClient(ABC):
         return json.loads(text, object_pairs_hook=unique if enforce_schema else None)
 
     @staticmethod
-    def _unread_reply(content: Any, thinking: Any = None) -> Optional[str]:
-        """What to keep of a reply that could not be read: its text, else its marked thinking."""
+    def _http_error(message: str, response: Any) -> Exception:
+        """The error for a failed HTTP request: a refusal when repeating it cannot help."""
+        from .exceptions import LLMRequestRefused, LLMResponseError
+
+        status = getattr(response, "status_code", None)
+        try:
+            detail = str(response.text or "").strip()[:500]
+        except Exception:
+            detail = ""
+        too_long = re.search(
+            r"context.{0,20}(?:length|size|window|overflow)|prompt is too long|too many tokens|maximum.{0,20}tokens",
+            detail,
+            re.IGNORECASE,
+        )
+        if isinstance(status, int) and (status in (400, 413, 422) or (status >= 400 and too_long)):
+            return LLMRequestRefused(message, status_code=status, detail=detail or None)
+        return LLMResponseError(message)
+
+    @staticmethod
+    def _only_answer(text: str) -> str:
+        """The one JSON object of a free-form reply, for a caller that must not guess.
+
+        Thinking is no answer. With two objects, such as a draft and a final
+        one, nobody can say which is meant.
+        """
+        from .exceptions import LLMResponseError
+
+        answer = text.rsplit("</think>", 1)[-1]
+        if "<think>" in answer:
+            raise LLMResponseError("Structured output broke off while thinking", raw_response=text)
+        start = answer.find("{")
+        if start < 0:
+            return answer
+        try:
+            _, end = json.JSONDecoder().raw_decode(answer, start)
+        except json.JSONDecodeError:
+            return answer[start:]  # not one whole object; parsing it says what is wrong
+        if "{" in answer[end:]:
+            raise LLMResponseError("Structured output has more than one answer", raw_response=text)
+        return answer[start:end]
+
+    @staticmethod
+    def _unread_reply(message: Any) -> Optional[str]:
+        """What to keep of a reply that could not be read: its text, else its marked thinking.
+
+        Servers name the thinking ``reasoning_content``, ``reasoning`` or
+        ``thinking``, and some leave ``content`` out when there is only that.
+        """
+        if not isinstance(message, dict):
+            return None
+        content = message.get("content")
         if isinstance(content, str) and content.strip():
             return content
-        if isinstance(thinking, str) and thinking.strip():
-            return f"<think>{thinking}</think>"
+        for name in ("reasoning_content", "reasoning", "thinking"):
+            thinking = message.get(name)
+            if isinstance(thinking, str) and thinking.strip():
+                return f"<think>{thinking}</think>"
         return None
 
     @staticmethod

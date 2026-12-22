@@ -8,8 +8,11 @@ Summary: Executes a single LLM judge call via BaseLLMClient.structured_output(),
          JudgeValidator) and SynthChat consumers.
 """
 
+import difflib
+import json
 import logging
 import math
+import re
 import time
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
@@ -42,6 +45,77 @@ def _entry_problems(key: str, entry: Any) -> List[str]:
     elif not 0.0 <= score <= 1.0:
         problems.append(f"{key} scores {score}, outside 0.0 to 1.0")
     return problems
+
+
+def _misspelled(raw_output: Mapping[str, Any], rubrics: List[RubricDef], side_items: Sequence[Mapping[str, str]]) -> set:
+    """Keys that can only be a mark of ``side_items`` with a slip in its name.
+
+    Such a mark counts as missing. Any other unknown key stays unknown, and
+    then there is no verdict.
+    """
+    known = {dimension["key"] for rubric in rubrics for dimension in rubric.dimensions or []}
+    absent = [item["key"] for item in side_items if item["key"] not in raw_output]
+    return {key for key in raw_output if key not in known and _close(key, absent)}
+
+
+def _close(key: Any, names: Sequence[str]) -> bool:
+    return bool(difflib.get_close_matches(str(key).strip().lower(), names, n=1, cutoff=0.85))
+
+
+def _read_broken_off(
+    text: Any, rubrics: List[RubricDef], side_items: Sequence[Mapping[str, str]]
+) -> Optional[Dict[str, Any]]:
+    """The rubric's items from a reply that only went wrong inside the marks beside it.
+
+    That is a reply cut off after the last rubric item, or one that gives a
+    mark twice. None when any rubric item is missing, unfinished or repeated:
+    then there is nothing to rely on.
+    """
+    if not isinstance(text, str):
+        return None
+    wanted = {dimension["key"] for rubric in rubrics for dimension in rubric.dimensions or []}
+    beside = {item["key"] for item in side_items}
+    found: Dict[str, Any] = {}
+    twice = set()
+
+    def unique(pairs):
+        if len({key for key, _ in pairs}) != len(pairs):
+            raise ValueError("a key is there twice")
+        return dict(pairs)
+
+    decoder = json.JSONDecoder(object_pairs_hook=unique)
+    rest = text.rsplit("</think>", 1)[-1]
+    if "{" not in rest or "<think>" in rest:
+        return None
+    rest = rest[rest.index("{") + 1 :].lstrip()
+    while rest and not rest.startswith("}"):
+        try:
+            key, end = decoder.raw_decode(rest)
+            after = rest[end:].lstrip()
+            if not isinstance(key, str) or not after.startswith(":"):
+                break
+            value, end = decoder.raw_decode(after[1:].lstrip())
+        except ValueError:
+            break
+        rest = after[1:].lstrip()[end:].lstrip().removeprefix(",").lstrip()
+        if key in found:
+            if key not in beside:
+                return None
+            twice.add(key)
+        found[key] = value
+    if not wanted <= set(found):
+        return None
+    if rest.startswith("}") and rest[1:].strip().strip("`").strip():
+        return None  # whole, with something else after it
+    if rest and not rest.startswith("}"):
+        # Nothing in the unread part may be anything but these marks.
+        name = rest.lstrip('"').split('"', 1)[0]
+        if name and not any(key.startswith(name) for key in beside) and not _close(name, sorted(beside)):
+            return None
+        for key in re.findall(r'"([^"\\]*)"\s*:', rest):
+            if key not in {"reasoning", "score"} | beside and not _close(key, sorted(beside)):
+                return None
+    return {key: value for key, value in found.items() if key not in twice}
 
 
 def _side_item(item: Mapping[str, str], entry: Any) -> Dict[str, Any]:
@@ -116,18 +190,25 @@ class JudgeService:
             start = time.perf_counter()
             # reasoning_effort is only meaningful for the openai_responses
             # provider (gpt-5-family judge); other providers ignore it.
-            raw_output = self.llm_client.structured_output(
-                messages=messages,
-                schema=schema,
-                temperature=self.judge_config.temperature,
-                max_tokens=self.judge_config.max_tokens,
-                reasoning_effort=self.judge_config.reasoning_effort,
-                **({"enforce_schema": True} if strict else {}),
-            ).value
+            raw_text = None
+            try:
+                raw_output = self.llm_client.structured_output(
+                    messages=messages,
+                    schema=schema,
+                    temperature=self.judge_config.temperature,
+                    max_tokens=self.judge_config.max_tokens,
+                    reasoning_effort=self.judge_config.reasoning_effort,
+                    **({"enforce_schema": True} if strict else {}),
+                ).value
+            except Exception as exc:
+                raw_text = getattr(exc, "raw_response", None)
+                raw_output = _read_broken_off(raw_text, rubrics, side_items) if side_items else None
+                if raw_output is None:
+                    raise
             latency = time.perf_counter() - start
 
             # Parse raw output into per-rubric scores
-            asked_beside = {item["key"] for item in side_items}
+            asked_beside = {item["key"] for item in side_items} | _misspelled(raw_output, rubrics, side_items)
             scores = self._parse_scores(
                 {key: value for key, value in raw_output.items() if key not in asked_beside} if side_items else raw_output,
                 rubrics,
@@ -140,6 +221,7 @@ class JudgeService:
                 raw_output=raw_output,
                 error=None,
                 latency_s=round(latency, 3),
+                raw_text=raw_text,
                 side_items=[_side_item(item, raw_output.get(item["key"])) for item in side_items] or None,
             )
 

@@ -99,7 +99,7 @@ def build_rubric_judge(
 ) -> Optional[RubricJudge]:
     """The judge for a config that names a rubric, or None when it is switched off.
 
-    ``had_feedback`` (the scenario's TrySettings) judges a try that had private
+    ``had_feedback`` (a tries.HadFeedback) judges a try that had private
     feedback: it is asked two more things beside the rubric.
     """
     if not config.get("enabled", True):
@@ -107,7 +107,7 @@ def build_rubric_judge(
     if load_rubric is None:
         raise ValueError("a judge that names a rubric needs a place to load rubrics from")
     rubric = load_rubric(config["rubric"])
-    beside = None if had_feedback is None else had_feedback.side_items(rubric.judge_prompt)
+    beside = None if had_feedback is None else had_feedback.settings.side_items(rubric.judge_prompt)
     return RubricJudge(rubric=rubric, llm_clients=llm_clients, side_items=beside, **_settings(config))
 
 
