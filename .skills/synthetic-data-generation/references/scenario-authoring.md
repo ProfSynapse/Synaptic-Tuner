@@ -73,7 +73,8 @@ final_judge:
     #   on_thinking_fail: leave_out   # the only choice for now
 ```
 
-- A try is the whole answer, however many steps it takes. When the judge fails it,
+- A try is the whole answer, however many steps it takes. When the judge or a
+  [check](#checks-in-code-beside-the-judge) fails it,
   the job starts again from the same conversation and a clean environment. A pass
   ends it, and so does a judge that gives no verdict (`unjudged`).
 - With `feedback`, the next try privately gets the failed answer as an example (its
@@ -126,6 +127,63 @@ final_judge:
   command's config, or the run is refused: only the command can give each try a clean
   world of its own. See
   [tool-loading.md](tool-loading.md#checking-calls-with-an-applications-own-rules-operator-opt-in).
+
+### Checks in code beside the judge
+
+Some mistakes need no judge: a total that is wrong, a file that is missing. Name
+them as `checks`, next to the judge:
+
+```yaml
+final_judge:
+  checks:
+    - id: total                          # unique in this scenario
+      name: The total is right           # for the person who reads the results
+      feedback: The total doesn't match the costs. Add them up again from the list.
+      assertion: {type: file_contains, path: budget.md, text: "Total: 90"}
+  judge:
+    rubric: helpdesk_answer
+    tries: 2
+```
+
+- `assertion` is one environment assertion (`file_contains`, `tool_called`,
+  `final_text_grounded` and so on) on the finished episode. `{task_...}` variables
+  are filled in there, and nowhere else. `final_text_flags` can't be a check, since it
+  never fails.
+- Put texts in quotes, numbers and times too: YAML reads an unquoted `12:30` as 750 and
+  `yes` as true. For a time in a file's front matter, use `file_matches_regex` and allow
+  for quotes, since the file may have either form. A date is the same date with or
+  without them.
+- A failed check fails the answer whatever the judge says, also when the judge gives
+  no verdict, and also with `final_judge.enforce: false`: that lets only a fail by the
+  judge or a gate through, never an answer whose check failed or couldn't run. With
+  `tries` above 1, a failed check starts the next try.
+- The next try is told `name: feedback` for each failed check, then the judge's
+  reasoning if the judge failed the answer too. Both are fixed texts that the model
+  reads, so don't put the right answer in them. What the assertion found stays in
+  the saved result and is never sent.
+- The judge is always asked, and never sees the checks or their results. To let it see
+  one, or to let the episode end as soon as something is done, use
+  `environment.assertions` instead. A value in `task_context` is shown to a judge whose
+  prompt uses `{task_context_json}` or `{payload_json}`.
+- A check that can't run, such as a file that can't be read, is no fail: the answer
+  gets no verdict (`unjudged`), is not tried again and is not trained on. If the
+  judge or another check failed the answer, it is failed all the same.
+- The results are in `metadata.stage_reviews.final.checks` (`id`, `name`, `result`:
+  `pass`, `fail` or `error`, and `detail`), apart from the judge's in `judge`.
+- A check that could never settle anything stops the run before the first model call: a
+  misspelled or empty key, a bad pattern, a variable that nothing fills, or a `checks`
+  block in the wrong place. A model-written, seeded or document-based scenario is looked
+  at when its turn comes.
+- So does a tool, group or argument that the environment doesn't have. The tools are
+  those in `tool_loading`; without that block, the ones in the environment's tool schema,
+  by their full name (`agent_tool`), and in `environment.allowed_tools`. If a check needs
+  a tool that neither lists, add it to `allowed_tools` (which then blocks every tool that
+  isn't in it).
+- They need the tool loop (`environment.loop.enabled: true`) and can't be combined with
+  `rubrics.response`, which rewrites the answer afterwards. They work without a judge
+  too, but `tries` needs a judge with a rubric.
+
+### Judge prompt variables
 
 Stage and final judge prompts (`final_judge.judge.prompt`, or the rubric's
 `judge_prompt`) fill these

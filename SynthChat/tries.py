@@ -1,10 +1,11 @@
 """SynthChat Tries - do the whole job again when the final judge fails it.
 
 Location: SynthChat/tries.py
-Purpose: ``final_judge.judge.tries`` and ``feedback``. A failed answer is
-         thrown away and the job starts again from the original conversation
-         and a clean environment. With feedback, the model privately gets the
-         failed answer as an example with the judge's feedback on it. In the
+Purpose: ``final_judge.judge.tries`` and ``feedback``. An answer that the
+         judge or one of ``final_judge.checks`` failed is thrown away and the
+         job starts again from the original conversation and a clean
+         environment. With feedback, the model privately gets the failed
+         answer as an example with the feedback on it. In the
          same call that judges the new answer, the judge also marks whether it
          mentions any of this, which decides only whether it is trained on.
 Usage: Called by SynthChatGenerator.generate_single.
@@ -19,6 +20,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 from shared.llm.exceptions import request_refused
 from shared.rubric_judge import SideItems
 
+from .checks import ERROR, FAIL, with_result
 from .judge_rubrics import STAGES_WITH_JUDGES
 from .tries_file import SavedEpisode, TriesFile
 
@@ -196,7 +198,13 @@ def training_use(attempt: Mapping[str, Any]) -> Dict[str, Any]:
     left out when it mentions the feedback, or when the judge did not say.
     """
     if attempt["verdict"] != "passed":
-        return {"allowed": False, "reasons": [f"the final judge's verdict is: {attempt['verdict']}"]}
+        review = _final_review(attempt["example"])
+        reasons = [f"the check '{check['name']}' failed" for check in with_result(review, FAIL)]
+        reasons += [f"the check '{check['name']}' could not run" for check in with_result(review, ERROR)]
+        judged = _judge_verdict(attempt["example"])
+        if judged != "passed" or not reasons:
+            reasons.append(f"the final judge's verdict is: {judged}")
+        return {"allowed": False, "reasons": reasons}
     if attempt["feedback_sent"] is None:
         return {"allowed": True, "reasons": []}
     marks = {item["key"]: item for item in _final_verdict(attempt["example"]).get("side_items") or []}
@@ -216,16 +224,22 @@ def with_private_text(instructions: str, private_text: Optional[str]) -> str:
 
 
 def feedback_text(settings: TrySettings, failed: Mapping[str, Any]) -> str:
-    """What the next try is privately told: a failed try as an example, with the judge's feedback on it."""
+    """What the next try is privately told: a failed try as an example, with the feedback on it.
+
+    That is the fixed sentence of each failed check, then the judge's reasoning
+    on its low items if the judge failed the answer too.
+    """
     judge = _final_verdict(failed["example"])
-    low = [
-        item
-        for item in judge["per_dimension"]
-        if item["score"] < judge["pass_threshold"] or item["key"] in judge["failed_floors"]
-    ]
+    lines = [f"- {check['name']}: {check['feedback']}" for check in with_result(_final_review(failed["example"]), FAIL)]
+    if judge.get("passed") is False:
+        lines += [
+            f"- {item['name']}: {item['reasoning'].strip()}"
+            for item in judge["per_dimension"]
+            if item["score"] < judge["pass_threshold"] or item["key"] in judge["failed_floors"]
+        ]
     values = {
         "example": as_quoted(example_answer(failed["example"])),
-        "feedback": as_quoted("\n".join(f"- {item['name']}: {item['reasoning'].strip()}" for item in low)),
+        "feedback": as_quoted("\n".join(lines)),
     }
     # One pass, so braces inside the example are never filled.
     return _PLACEHOLDER.sub(lambda match: values[match.group(1)], settings.template)
@@ -335,7 +349,7 @@ def run_tries(
             episode.finished = True
             tries_file.write_stopped(episode.episode_id, episode.stopped)
             break
-        verdict = {True: "passed", False: "failed", None: "unjudged"}[_final_verdict(result.example).get("passed")]
+        verdict = _try_verdict(result.example)
         attempt = {
             "id": uuid.uuid4().hex,
             "number": len(episode.attempts) + 1,
@@ -385,6 +399,25 @@ def _take_training_label(metadata: Dict[str, Any]) -> None:
     }
 
 
+def _final_review(example: Mapping[str, Any]) -> Dict[str, Any]:
+    return (example["metadata"].get("stage_reviews") or {}).get("final") or {}
+
+
 def _final_verdict(example: Mapping[str, Any]) -> Dict[str, Any]:
-    review = (example["metadata"].get("stage_reviews") or {}).get("final") or {}
-    return review.get("judge") or {}
+    return _final_review(example).get("judge") or {}
+
+
+def _judge_verdict(example: Mapping[str, Any]) -> str:
+    return {True: "passed", False: "failed", None: "unjudged"}[_final_verdict(example).get("passed")]
+
+
+def _try_verdict(example: Mapping[str, Any]) -> str:
+    """The judge and the checks together. A mistake that either found is a fail.
+
+    That also holds when the judge gave no verdict: the check found a real
+    mistake. A check that could not run is no mistake, but no pass either.
+    """
+    review, judged = _final_review(example), _judge_verdict(example)
+    if with_result(review, FAIL):
+        return "failed"
+    return "unjudged" if judged == "passed" and with_result(review, ERROR) else judged

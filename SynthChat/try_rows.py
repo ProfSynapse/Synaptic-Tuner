@@ -10,6 +10,8 @@ Usage: Called by scripts/project_rollout_datasets.py for every rollout.
 
 from typing import Any, Dict, Iterator, List, Optional
 
+from SynthChat.checks import FAIL, with_result
+
 
 def try_info(metadata: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """``metadata.tries``, or None for a scenario that allows one try."""
@@ -56,9 +58,13 @@ def had_feedback(metadata: Dict[str, Any]) -> bool:
 
 
 def is_unjudged(metadata: Dict[str, Any]) -> bool:
-    """Whether a judge was asked about this rollout and gave no verdict that could be read."""
+    """Whether nobody could say if this rollout was good or bad.
+
+    A judge gave no verdict that could be read, or a check could not run. A
+    check that failed did find a mistake, whatever the final judge said.
+    """
     for review in (metadata.get("stage_reviews") or {}).values():
-        if not isinstance(review, dict):
+        if not isinstance(review, dict) or with_result(review, FAIL):
             continue
         judge = review.get("judge") if isinstance(review.get("judge"), dict) else {}
         if review.get("unjudged") or judge.get("error"):

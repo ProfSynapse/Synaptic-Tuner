@@ -6,7 +6,7 @@ import re
 import json
 from pathlib import Path
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from .base import EnvironmentRuntime
 from .e2b_runtime import E2BEnvironmentRuntime
@@ -430,6 +430,34 @@ class EnvironmentSession:
             episode_id=self.episode_id,
         )
 
+    def run_check(self, assertion: Mapping[str, Any]) -> Tuple[str, Optional[str]]:
+        """One assertion on the finished episode, apart from the environment's own.
+
+        Returns ``pass``, ``fail`` or ``error`` with the assertion's message. An
+        ``error`` means that it could not be tested, for example because it is
+        malformed: that says nothing about the answer. Call it after
+        :meth:`finalize`, which knows the final reply.
+        """
+        item = dict(assertion)
+        try:
+            issues = (
+                _run_session_assertions(self, [item])
+                if _is_session_assertion(item)
+                else _run_assertions(self.runtime, [item])
+            )
+            for issue in issues:
+                if issue.code == "final_text_unmatched_quote":
+                    continue  # only a note for a person
+                # Every real failure starts like this. The rest are setup problems.
+                failed = issue.level.lower() == "error" and issue.message.startswith("Assertion failed")
+                if issue.message.startswith("Assertion failed reading"):
+                    # A missing file is the answer's doing, an unreadable one may not be.
+                    failed = not self.runtime.exists(str(item.get("path", "")).strip())
+                return ("fail" if failed else "error"), issue.message
+        except Exception as exc:
+            return "error", f"{type(exc).__name__}: {exc}"
+        return "pass", None
+
     def close(self) -> None:
         """Tear down the underlying runtime."""
         if self.closed:
@@ -686,7 +714,7 @@ def _run_assertions(runtime: EnvironmentRuntime, assertions: List[Dict[str, Any]
                 issues.append(EnvironmentIssue("error", error))
                 continue
             actual = frontmatter.get(field)
-            if actual != expected:
+            if actual != expected and same_form(actual) != same_form(expected):
                 issues.append(
                     EnvironmentIssue(
                         "error",
@@ -764,7 +792,7 @@ def _run_session_assertions(session: "EnvironmentSession", assertions: List[Dict
             matched = any(
                 call.name == tool
                 and call.status == status
-                and all(call.arguments.get(key) == value for key, value in expected_args.items())
+                and all(same_form(call.arguments.get(key)) == same_form(value) for key, value in expected_args.items())
                 for call in session.executed_tools
             )
             if not matched:
@@ -1101,14 +1129,28 @@ def _extract_frontmatter_block(content: str) -> Optional[str]:
     return None
 
 
+def same_form(value: Any) -> Any:
+    """A value as it is after a round trip through JSON.
+
+    YAML turns ``2026-12-22`` into a date, in a scenario and in a file's front
+    matter. Tool calls and saved scenarios hold it as text.
+    """
+    if isinstance(value, Mapping):
+        return {str(key): same_form(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [same_form(item) for item in value]
+    return value if value is None or isinstance(value, (str, int, float, bool)) else str(value)
+
+
 def _value_contains(actual: Any, expected: Any) -> bool:
     if isinstance(actual, list):
-        return expected in actual
+        numbers = [str(item) for item in actual if isinstance(item, (int, float)) and not isinstance(item, bool)]
+        return expected in actual or same_form(expected) in same_form(actual) or expected in numbers
     if isinstance(actual, str):
         return str(expected) in actual
     if isinstance(actual, dict):
-        return expected in actual
-    return actual == expected
+        return expected in actual or same_form(expected) in same_form(actual)
+    return actual == expected or same_form(actual) == same_form(expected)
 
 
 def _read_file(runtime: EnvironmentRuntime, path: str) -> tuple[str, Optional[str]]:

@@ -10,6 +10,7 @@ Usage: Called by SynthChatGenerator during each stage of generation to evaluate
 import json
 from typing import Any, Dict, Optional
 
+from .checks import without_checks
 from .judge_rubrics import RubricSource, build_rubric_judge
 from .stage_gates import run_stage_gates
 from .template_utils import _make_json_safe, environment_for_prompt
@@ -213,7 +214,7 @@ def build_stage_judge_template_vars(
     safe_payload = _make_json_safe(payload or {})
     if safe_payload.get("environment_result"):
         safe_payload["environment_result"] = environment_for_prompt(safe_payload["environment_result"])
-    safe_scenario = _make_json_safe(scenario or {})
+    safe_scenario = _make_json_safe(without_checks(scenario or {}))
     safe_task_context = _make_json_safe(task_context or {})
     return {
         "stage_name": stage_name,

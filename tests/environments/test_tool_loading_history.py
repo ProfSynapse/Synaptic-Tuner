@@ -270,6 +270,13 @@ def test_the_catalogue_shows_loaded_tools_as_callable_and_is_unchanged_without_a
     assert '"planting_list"' in loaded.split("More tools are available")[0]
 
 
+def test_the_catalogue_shows_a_tool_that_loaded_groups_share_once():
+    environment = _environment(loaded_groups=["planting", "watering"])
+    environment["tool_loading"]["groups"]["watering"]["tools"] = ["watering_set", "planting_list"]
+    callable_now = ToolLoadingConfig.from_environment_config(environment).render_catalogue().split("More tools are available")[0]
+    assert [callable_now.count(f'"{tool}"') for tool in ("beds_list", "planting_list", "watering_set")] == [1, 1, 1]
+
+
 @pytest.mark.parametrize(
     "loaded_groups, message",
     [
@@ -324,6 +331,23 @@ def test_a_grader_can_tell_what_the_model_did_with_the_groups(calls, used, count
     assert {kind: count for kind, count in summary["counts"].items() if count} == counts
     assert summary["efficiency"]["required_loads"] == ["watering"]
     assert summary["efficiency"]["missing_loads"] == missing
+
+
+def test_a_call_that_failed_while_running_is_no_use_of_a_group():
+    environment = _environment(history=None, loaded_groups=["planting"])
+    # A real read of a file that isn't there: the arguments are fine, the call still fails.
+    environment["tool_loading"]["tools"]["planting_list"] = {
+        "description": "Read a bed's crop list.",
+        "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]},
+        "action": "read",
+    }
+    session, _ = _start(environment)
+    try:
+        session.execute_response(_response(_call("planting_list", {"path": "bed-9.md"})))
+        assert [call.status for call in session.executed_tools] == ["error"]
+        assert session.finalize().tool_loading["start_groups_used"] == []
+    finally:
+        session.close()
 
 
 def test_a_cold_start_says_nothing_about_groups_at_the_start():
