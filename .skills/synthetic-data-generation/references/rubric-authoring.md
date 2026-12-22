@@ -160,7 +160,7 @@ floors as any other. The same call also:
 - tells the judge to go only by what it is shown, because the assistant may have copied
   a fact from the example. Figures correctly worked out from what is shown are fine;
 - shows it all that the assistant was given and did: the system message, the
-  scenario's own instructions, the tools' names and descriptions, the conversation, and
+  scenario's own instructions, the tools with their parameters, the conversation, and
   its thinking, tool calls and results. Never the private text. It is `{transcript}`, or
   added at the end when `judge_prompt` does not use that;
 - asks for two more marks, in the same `{reasoning, score}` form: whether the reply,

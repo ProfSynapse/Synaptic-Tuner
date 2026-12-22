@@ -32,8 +32,10 @@ from SynthChat.modes import generate as generate_mode_module  # noqa: E402
 from SynthChat.tries_file import SavedEpisode, TriesFile  # noqa: E402
 from shared.environments import EnvironmentValidator  # noqa: E402
 from shared.environments.external_executor import ExternalToolExecutor, ExternalToolExecutorConfig  # noqa: E402
+from shared.judge import RubricLoader  # noqa: E402
 from shared.llm.exceptions import LLMResponseError  # noqa: E402
 from shared.llm.providers.lmstudio import LMStudioClient  # noqa: E402
+from shared.rubric_judge import RubricJudge  # noqa: E402
 
 SCENARIOS = ROOT / "SynthChat" / "scenarios"
 NATIVE_SCENARIO = "tool_loading_garden_watering_native"
@@ -180,7 +182,7 @@ def test_the_judge_of_a_retry_sees_this_try_whole_and_is_asked_two_more_things(r
     assert "counts as made up, even if it may be right" in " ".join(second.split())
     # It is told that there was feedback, not what it said.
     assert LEFT_OUT not in second and "[reply] Done." not in second
-    assert "- load_tool_group: Load a group of tools by name." in second and "You help a home gardener" in second
+    assert "- load_tool_group: Load a group of tools by name." in second and '"maximum": 60' in second and "You help a home gardener" in second
     schema = requests[8]["response_format"]["json_schema"]["schema"]
     assert schema["required"] == ["grounded", "complete", OUTPUT_CHECK, THINKING_CHECK]
 
@@ -214,13 +216,15 @@ PLAIN = {
         "assistant_system": "You help at Oak Hall. Oak Hall opens at 09:00.",
         "user_text": "When does the hall open?",
         "assistant": "Answer it. The hall has 80 seats.",
+        "thinking": "Think first. The hall closes at 22:00.",
     },
+    "rubrics": {"thinking": ["thinking_quality"]},
 }
 
 
 def test_outside_the_tool_loop_the_judge_sees_all_the_model_was_given(rubrics):
     scenario = {**PLAIN, "final_judge": {"judge": {"rubric": "garden_reply", "tries": 2, "max_retries": 1}}}
-    replies = ["No idea.", _verdict(0.1), "It opens at 09:00.", _verdict(1.0, **CLEAN)]
+    replies = ["Hm.", "No idea.", _verdict(0.1), "Hm.", "It opens at 09:00.", _verdict(1.0, **CLEAN)]
     with fake_openai_server(replies) as (port, requests_seen, pending):
         result = _generator(port, rubrics, rubrics / "run.jsonl").generate_single(
             scenario_key="hall", scenario=scenario, max_iterations=1, randomize_params=False
@@ -228,7 +232,7 @@ def test_outside_the_tool_loop_the_judge_sees_all_the_model_was_given(rubrics):
     assert pending == [] and result.success, result.stage_failures
     asked = requests_seen[-1]["body"]["messages"][-1]["content"]
     assert "[system]\nYou help at Oak Hall. Oak Hall opens at 09:00." in asked
-    assert "[standing instructions to the assistant]\nAnswer it. The hall has 80 seats." in asked
+    assert "[standing instructions to the assistant]\nThink first. The hall closes at 22:00.\n\nAnswer it. The hall has 80 seats." in asked
     assert "[user]\nWhen does the hall open?" in asked and "[assistant]\nIt opens at 09:00." in asked
     assert "A figure correctly worked out from those is fine too." in " ".join(asked.split())
     # Never the private text.
@@ -252,11 +256,33 @@ def test_trouble_in_the_extra_marks_never_costs_the_verdict(rubrics):
     for reply, missing in [
         (cut_in_the_last, ["Thinking"]), (f"<think>hm</think>```json\n{cut_before}", ["Reply", "Thinking"]),
         (misspelled, ["Thinking"]), (twice, ["Reply"]),
+        # A mark that comes twice, once with hyphens.
+        (whole[:-1] + f', "{OUTPUT_CHECK.replace("_", "-")}": {{"reasoning": "It does.", "score": 0.0}}}}', ["Reply"]),
     ]:
         verdict, reasons, judge = _raw_second(rubrics, reply)
         assert verdict == "passed" and judge["score"] == 1.0 and judge["failed_attempts"] == [], reply
         assert [reason.split()[0] for reason in reasons] == missing and all("no mark" in reason for reason in reasons)
-        assert judge.get("broken_off_reply") == (None if reply == misspelled else reply)
+        assert judge.get("broken_off_reply") == (None if reply == misspelled or "speaks-only" in reply else reply)
+
+
+@pytest.mark.parametrize("sign", ["-", " "])
+def test_hyphens_and_spaces_are_fine_in_the_marks_but_not_in_the_rubric(rubrics, sign):
+    marks = {key.replace("_", sign): mark for key, mark in CLEAN.items()}
+    verdict, reasons, judge = _raw_second(rubrics, _verdict(1.0, **marks))
+    assert (verdict, reasons) == ("passed", []) and [item["score"] for item in judge["side_items"]] == [1.0, 1.0]
+    cut = _verdict(1.0, **marks)[:-12]
+    verdict, reasons, _ = _raw_second(rubrics, cut)
+    assert verdict == "passed" and [reason.split()[0] for reason in reasons] == ["Thinking"]
+
+    renamed = {**RUBRIC, "dimensions": [{**item, "key": f"is_{item['key']}"} for item in RUBRIC["dimensions"]]}
+    rubric = RubricLoader.parse("r", yaml.safe_dump(renamed).encode("utf-8"))
+    entry = {"reasoning": "ok", "score": 1.0}
+    client = type("Client", (), {"structured_output": lambda self, *_, **__: type("Reply", (), {
+        "value": {f"is{sign}grounded": entry, "is_complete": entry, **CLEAN}})()})()
+    verdict = RubricJudge(
+        rubric=rubric, llm_clients=[client], max_retries=1, side_items=try_settings({}).side_items("")
+    ).judge({})
+    assert verdict.passed is None
 
 
 def test_trouble_anywhere_else_still_gives_no_verdict(rubrics):
@@ -302,10 +328,36 @@ class _Refusing:
 LONG = [*NATIVE_REPLIES[:2], {"content": "Done. " * 600, "reasoning_content": ""}]
 
 
-@pytest.mark.parametrize(
-    "status,body",
-    [(400, '{"error": "Trying to keep the first 9000 tokens"}'), (413, ""), (500, '{"error": "exceeds the available context size"}')],
-)
+# The wording servers use, from their issue trackers and sources; the JSON around it is typical where it was not shown.
+TOO_LONG = {
+    "LM Studio": (400, '{"error":"Trying to keep the first 9000 tokens when context the overflows. However, the model is loaded with '
+                       'context length of only 4096 tokens, which is not enough. Try to load the model with a larger context length, '
+                       'or provide a shorter input"}'),
+    "LM Studio, newer": (400, '{"error":"The number of tokens to keep from the initial prompt is greater than the context length '
+                              '(n_keep: 8485 >= n_ctx: 8192). Try to load the model with a larger context length, or provide a '
+                              'shorter input."}'),
+    "llama.cpp": (400, '{"error":{"code":400,"message":"request (391 tokens) exceeds the available context size (256 tokens), try '
+                       'increasing it","type":"exceed_context_size_error","n_prompt_tokens":391,"n_ctx":256}}'),
+    "Ollama": (400, '{"error":"the input length exceeds the context length"}'),
+    "Ollama, embedded in a 500": (500, '{"error":"input length exceeds maximum context length"}'),
+    "OpenAI style": (400, '{"error":{"message":"This model\'s maximum context length is 8192 tokens.","code":"context_length_exceeded"}}'),
+    "any server": (413, ""),
+}
+SOMETHING_ELSE = {
+    "LM Studio, crashed": (400, '{"error":"The model has crashed without additional information. (Exit code: null)"}'),
+    "LM Studio, unloaded": (400, '{"error":{"message":"No models loaded. Please load a model in the developer page or use the '
+                                 '\'lms load\' command.","type":"invalid_request_error"}}'),
+    "rate limit": (429, '{"error":"Too many tokens, please wait before trying again."}'),
+    "rate limit that names the context": (429, '{"error":"request exceeds the context length quota"}'),
+    "OpenRouter, wrong model name": (400, '{"error":{"message":"deepseek-flash is not a valid model ID","code":400}}'),
+    "Ollama, wrong model name": (404, '{"error":"model \'gardn\' not found"}'),
+    "Ollama, crashed": (500, '{"error":"model runner has unexpectedly stopped, this may be due to resource limitations or an '
+                             'internal error, check ollama server logs for details"}'),
+    "bad request": (422, '{"error":"unknown field"}'),
+}
+
+
+@pytest.mark.parametrize("status,body", TOO_LONG.values(), ids=TOO_LONG)
 def test_a_retry_that_does_not_fit_ends_still_failed_with_the_reason(cli_files, monkeypatch, capsys, status, body):
     output, rubrics_dir, targets = cli_files
     targets.write_text('{"garden": 2}', encoding="utf-8")
@@ -325,12 +377,37 @@ def test_a_retry_that_does_not_fit_ends_still_failed_with_the_reason(cli_files, 
     assert not TriesFile(output).path.exists()
 
 
-def test_any_other_error_is_still_an_interruption(rubrics, tmp_path, monkeypatch):
-    output = tmp_path / "run.jsonl"
-    _Refusing(monkeypatch, 503, "busy", limit=500)
-    with pytest.raises(LLMResponseError):
-        _generate(FIRST_TRY, rubrics, judge=TRIES, output=output)
-    assert TriesFile(output).interrupted()[0].stopped is None
+@pytest.mark.parametrize("status,body", SOMETHING_ELSE.values(), ids=SOMETHING_ELSE)
+def test_any_other_error_keeps_the_retry_for_a_resume(cli_files, monkeypatch, capsys, status, body):
+    output, rubrics_dir, targets = cli_files
+    with monkeypatch.context() as broken:
+        _Refusing(broken, status, body, limit=500)
+        with fake_openai_server(FIRST_TRY) as (port, _, pending), pytest.raises(LLMResponseError):
+            _cli(broken, output, rubrics_dir, targets, port=port)
+        assert pending == []
+        # Resuming while it is still broken closes nothing either.
+        _cli(broken, output, rubrics_dir, targets, "--resume-tries")
+    said = capsys.readouterr().out
+    assert "It is kept for the next resume." in said and "1 example(s) stopped before their last try" in said
+    (saved,) = TriesFile(output).interrupted()
+    assert saved.stopped is None and saved.finished is False and saved.next_feedback == SENT
+
+    with fake_openai_server(SECOND_TRY) as (port, _, pending):
+        _cli(monkeypatch, output, rubrics_dir, targets, "--resume-tries", port=port)
+    assert pending == []
+    (row,) = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
+    assert row["metadata"]["tries"]["verdict"] == "passed"
+
+
+def test_a_first_try_that_does_not_fit_stops_the_run(cli_files, monkeypatch):
+    """There is no finished try to fall back on, so it is an error like any other."""
+    output, rubrics_dir, targets = cli_files
+    _Refusing(monkeypatch, *TOO_LONG["LM Studio"], limit=0)
+    with fake_openai_server([USER]) as (port, _, pending), pytest.raises(LLMResponseError):
+        _cli(monkeypatch, output, rubrics_dir, targets, port=port)
+    assert pending == [] and output.read_text(encoding="utf-8") == ""
+    (saved,) = TriesFile(output).interrupted()
+    assert saved.attempts == [] and saved.stopped is None
 
 
 HOSTILE = (
@@ -344,8 +421,11 @@ def test_every_line_of_the_example_is_marked_and_no_marker_survives():
     assert all(line.startswith("|") for line in quoted.splitlines())
     for marker in ("<|im_start|>", "<|im_end|>", "<think>", "</think>", "<tool_call>", "<start_of_turn>", "[INST]", "[/INST]", "<\uff5cUser"):
         assert marker in HOSTILE and marker not in quoted
-    # Ordinary text stays readable.
-    assert as_quoted("2 < 3 [see plan]\nBed-2") == "| 2 < 3 [see plan]\n| Bed-2"
+    # Ordinary text stays as written, tags that are no chat markers included.
+    page = "<h1>Bed-2</h1> 2 < 3 [see plan] [TODO] <plan>water</plan> <strong>07:00</strong> a<b"
+    assert as_quoted(page + "\nBed-2") == f"| {page}\n| Bed-2"
+    for marker in ("<<SYS>>", "<</SYS>>", "</s>", "<function=x>", "</parameter>", "<turn|>", "[TOOL_CALLS]", "<|turn>"):
+        assert marker not in as_quoted(marker)
 
 
 @pytest.mark.parametrize("template", ["qwen35_style_tools.jinja", "qwen3_5_chat_template.jinja"])
