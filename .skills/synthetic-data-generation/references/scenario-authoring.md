@@ -81,6 +81,8 @@ final_judge:
   `metadata.tries` lists every try with its `id`, `previous_id`, `verdict`,
   `guidance` (the exact text sent) and `guidance_points`; earlier tries are kept
   whole under `example`.
+- Projection trains a passed retry as if it were the first try, and leaves failed
+  tries out: see [rollout-projection.md](rollout-projection.md).
 - An external tool command that keeps state needs its own way to tell tries apart.
 - [rubric-authoring.md](rubric-authoring.md) covers what the judge may put in
   guidance.

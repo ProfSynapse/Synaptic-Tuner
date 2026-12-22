@@ -94,6 +94,27 @@ projection:
 
 ---
 
+## Second tries (`final_judge.judge.tries`)
+
+A retry that passed is projected as if it had been the first try: the original
+conversation and the new answer, with no failed answer, guidance or other sign of a
+retry. Its row's `metadata.try` keeps `id`, `number` and `previous_id`.
+
+- **Failed tries** are in no training export, and the summary counts them in
+  `failed_tries_left_out`. `--include-failed-tries` lets them into the KTO export,
+  under the same rules as any other rollout. The canonical output still holds whole
+  records, `metadata.tries` included, so it is not training data.
+- **Answers that give the retry away are refused** when the try had guidance: a reply,
+  tool argument (saved documents included) or captured reasoning that mentions
+  guidance or an earlier attempt ("Thanks, I've fixed the total", "The updated answer
+  is..."), or repeats six words in a row of the guidance. The same words are fine when
+  the person asked for a change. `retries_refused` in the summary names each row, the
+  place and the words.
+- The built-in patterns are English. Add your own language or phrases with
+  `--retry-leak-pattern REGEX` (repeatable).
+
+---
+
 ## 2. Full-Trajectory SFT Projection (`--sft-output`)
 
 The projector has an **optional** `--sft-output <path>`. When provided, each quality-positive rollout is projected into a single FULL multi-turn SFT row:
