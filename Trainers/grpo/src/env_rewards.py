@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any, Callable, Dict, List
 
+from shared.environments.final_text import strip_reasoning
 from shared.validation.parsing.response_parser import parse_response
 
 
@@ -83,7 +84,8 @@ def build_env_reward_function(reward_cfg: Dict[str, Any]) -> Callable[..., List[
             parsed = parse_response(completion_text)
             if parsed.has_tool_calls:
                 progress_reward += tool_call_parse_reward
-                if parsed.text_content.strip():
+                # Thinking before a call is not text mixed into it.
+                if strip_reasoning(parsed.text_content).strip():
                     reward -= tool_text_mix_penalty
                 if _has_invalid_wrapper_arg(
                     parsed.tool_calls,

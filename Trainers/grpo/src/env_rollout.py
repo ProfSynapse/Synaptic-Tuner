@@ -499,7 +499,8 @@ def _run_single_episode(
 
             parsed = parse_response(completion_text)
             has_tool_calls = parsed.has_tool_calls
-            text_content = parsed.text_content.strip()
+            # The reply itself: thinking alone is not an answer.
+            text_content = strip_reasoning(parsed.text_content).strip()
 
             # The decoded text drives parsing and the environment. The ids the
             # model sees next come from turn_segments, not from re-rendering
@@ -566,7 +567,7 @@ def _run_single_episode(
                 if stop_on_text_response:
                     stop_reason = "text_response"
                     if final_text_pending:
-                        final_text_satisfied = True
+                        final_text_satisfied = bool(text_content)
                     break
 
         # The final reply (when the episode ended on text) and every message

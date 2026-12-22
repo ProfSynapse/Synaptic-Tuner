@@ -7,13 +7,23 @@ import sys
 import types
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "Trainers" / "grpo" / "src"))
 
 from env_rollout import EpisodeSpec, _run_single_episode  # noqa: E402
 
 from tests.environments.test_proof import CANNOT  # noqa: E402
-from tests.trainers.grpo.test_env_rollout_tool_loading import ChatMLTokenizer, ScriptedVLLM, _assistant_text, _tool_message  # noqa: E402
+from tests.trainers.grpo.test_env_rollout_tool_loading import (  # noqa: E402
+    SCRIPT,
+    ChatMLTokenizer,
+    ScriptedVLLM,
+    _assistant_text,
+    _environment,
+    _grpo_episode,
+    _tool_message,
+)
 
 PROMPT = [{"role": "system", "content": "S"}, {"role": "user", "content": "When is bed-2 watered?"}]
 LOOK = [
@@ -55,3 +65,26 @@ def test_cannot_world_reply_passes_without_a_task_complete_nudge():
 def test_no_final_reply_fails_and_earns_no_pass():
     result, _, _ = _rollout(LOOK, max_turns=2)
     assert result.env_passed is False
+
+
+THINKING_ONLY = ["I should tell them.\n</think>\n\n", "<think>\nI should tell them.\n</think>\n\n", "<thinking>I should tell them.</thinking>"]
+
+
+@pytest.mark.parametrize("reply", THINKING_ONLY)
+def test_thinking_alone_is_no_final_reply(reply):
+    # After the environment passed and a final reply was asked for.
+    *work, answer = SCRIPT
+    asked, _, _ = _grpo_episode(_environment(), [*map(_assistant_text, work), reply])
+    assert (asked.stop_reason, asked.final_text_satisfied) == ("final_text_missing", False)
+    # The model's own reply, in a world whose checks read it.
+    own, _, _ = _rollout([*LOOK, reply])
+    assert (own.stop_reason, own.final_text_satisfied, own.env_passed) == ("text_response", False, False)
+
+
+@pytest.mark.parametrize("thinking", THINKING_ONLY)
+def test_a_reply_after_thinking_is_a_final_reply(thinking):
+    *work, answer = SCRIPT
+    asked, _, _ = _grpo_episode(_environment(), [*map(_assistant_text, work), thinking + _assistant_text(answer)])
+    assert (asked.stop_reason, asked.final_text_satisfied) == ("environment_passed_final_text", True)
+    own, _, _ = _rollout([*LOOK, thinking + "There is no schedule set for bed-2 yet."])
+    assert (own.stop_reason, own.final_text_satisfied, own.env_passed) == ("text_response", True, True)
