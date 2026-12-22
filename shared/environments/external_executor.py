@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import select
 import signal
 import subprocess
@@ -89,6 +90,8 @@ _BASELINE_ENV = (
     "LC_ALL",
 )
 _STDERR_TAIL_CHARS = 2000
+# Half of a character that takes two units in UTF-16, as a text cut in the middle of an emoji leaves it.
+_HALF_CHARACTER = re.compile("[\ud800-\udfff]")
 _READ_CHUNK = 65536
 # Fixed time added to the configured timeout for stopping, reaping and
 # draining. A call never takes longer than timeout_seconds plus this.
@@ -227,7 +230,9 @@ class ExternalToolExecutor:
         }
         if self.episode_id is not None:
             request["episode_id"] = self.episode_id
-        stdout, stderr = self._invoke(json.dumps(request, ensure_ascii=False).encode("utf-8"), tool)
+        # Half of a character in a model's arguments has no bytes in UTF-8, so it goes as its escape.
+        text = _HALF_CHARACTER.sub(lambda half: f"\\u{ord(half.group()):04x}", json.dumps(request, ensure_ascii=False))
+        stdout, stderr = self._invoke(text.encode("utf-8"), tool)
         return self._parse_reply(stdout, stderr, tool)
 
     # -- process handling --------------------------------------------------
@@ -349,6 +354,9 @@ class ExternalToolExecutor:
             reply = json.loads(text)
         except json.JSONDecodeError as exc:
             raise malformed(f"stdout is not one JSON object ({exc.msg})") from None
+        except RecursionError:
+            # Otherwise it would count as the model's mistake, like any other error in a call.
+            raise malformed("stdout is nested too deeply") from None
         if not isinstance(reply, dict):
             raise malformed("expected a JSON object")
         unknown = sorted(set(reply) - _REPLY_KEYS)

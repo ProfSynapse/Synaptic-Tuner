@@ -616,6 +616,9 @@ command once and sends one JSON request on stdin:
  "group": "watering", "loaded_groups": ["watering"], "turn_index": 2}
 ```
 
+The request is UTF-8. Half of a character in the model's arguments, as a text cut in
+the middle of an emoji leaves it, is sent as its JSON escape (`\ud83d`).
+
 The command prints one JSON object: `{"status": "ok", "output": "..."}` or
 `{"status": "error", "error": "...", "classification": "wrong_arguments"}`
 (`classification` optional; it counts as a `wrong_arguments` event, otherwise
