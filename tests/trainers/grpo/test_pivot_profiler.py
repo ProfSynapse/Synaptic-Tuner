@@ -82,6 +82,20 @@ class TestExtractCandidates:
         # Third candidate sees all preceding messages (5 messages before index 5)
         assert len(cands[2].state_messages) == 5
 
+    def test_a_call_drafted_in_thinking_is_not_the_turns_call(self, tmp_path):
+        def call(name):
+            return '<tool_call>{"name": "%s", "arguments": {}}</tool_call>' % name
+
+        _write_jsonl(tmp_path / "data.jsonl", [
+            {"conversations": [
+                {"role": "user", "content": "Hi"},
+                {"role": "assistant", "content": f"<think>{call('draft')}?</think>{call('real')}"},
+                {"role": "user", "content": "And?"},
+                {"role": "assistant", "content": f"<think>{call('draft')}?</think>Hello."},
+            ]}
+        ])
+        assert [cand.ground_truth_tool for cand in extract_candidates(tmp_path / "data.jsonl")] == ["real", None]
+
     def test_with_system_message(self, tmp_path):
         _write_jsonl(tmp_path / "data.jsonl", [
             {"conversations": [

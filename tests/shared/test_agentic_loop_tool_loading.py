@@ -146,6 +146,15 @@ def test_thinking_alone_is_no_final_reply(content, stop_reason):
     assert episode.final_text_satisfied is (stop_reason == "environment_passed_final_text")
 
 
+@pytest.mark.parametrize(("content", "satisfied"), [("<think>Done, I think.</think>", False), ("Done.", True)])
+def test_the_models_own_last_reply_needs_more_than_thinking(content, satisfied):
+    # Its final-reply check is still pending, so the loop doesn't ask for a reply.
+    environment = _environment()
+    environment["assertions"].append({"type": "final_text_contains_any", "texts": ["done"]})
+    episode, _ = _run(environment, [*SCRIPT[:-1], {"role": "assistant", "content": content, "tool_calls": None}])
+    assert (episode.stop_reason, episode.final_text_satisfied) == ("text_response", satisfied)
+
+
 def test_message_delivery_appends_schema_message_after_tool_results():
     episode, model = _run(_environment(delivery="message"))
 

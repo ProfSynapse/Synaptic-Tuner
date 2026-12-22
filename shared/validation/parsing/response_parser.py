@@ -208,7 +208,8 @@ def parse_response(
             Qwen3.5's native format can't be read without it.
         cut_off: The model was stopped before it ended its reply. In the native
             format, which escapes nothing, even a complete-looking call may
-            then be only the start of a longer one.
+            then be only the start of a longer one. After thinking, any call
+            may still be a draft.
 
     Returns:
         ParsedResponse with all extracted components
@@ -282,6 +283,13 @@ def _parse_string_format(
         result.text_content = text_content
         if tried and not split.callable_text:
             result.unreadable_calls = ["it is unclear whether the call belongs to the thinking"]
+    if result.tool_calls and cut_off and split.has_tags:
+        # The closing tag may only have been mentioned. A finished reply would
+        # show that by closing its thinking again.
+        result.tool_calls = []
+        result.unreadable_calls = ["the reply was cut off, so its call may still belong to the thinking"]
+    elif split.calls_in_unclosed and not cut_off and not result.tries_tool_calls:
+        result.unreadable_calls = ["the call stands inside thinking that was never closed"]
 
 
 def _parse_answer(

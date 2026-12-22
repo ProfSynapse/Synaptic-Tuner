@@ -642,6 +642,19 @@ LFM2.5, gpt-oss and newer Mistral models; issue #325 lists them. The evaluator
 can't read native Qwen3.5 calls from plain text either. It needs a server that
 returns structured `tool_calls`.
 
+The model's thinking never counts as part of its reply:
+
+- **Tags:** `<think>`, `<thinking>`, `<thought>`, `<reasoning>`, `<seed:think>`,
+  `[THINK]` and Gemma 4's thought channel. The rollout checks whether the prompt
+  already opened the thinking. A tag in quotes or backticks is only a mention.
+- **Calls in thinking are drafts and never run.** If the thinking was never
+  closed, the model is told so. If the reply was cut off after its thinking, no
+  call in it runs.
+- **Thinking alone, or cut-off thinking, is no final reply.** Such an episode
+  gets no final-reply reward.
+- **Limit:** a tag mentioned without quotes is taken for a real one. Text after a
+  bare `<think>` in a reply then counts as thinking.
+
 Mid-conversation episodes (scenario `environment.history`) need no extra
 config: the prompt carries the earlier turns, and the rollout replays their
 tool calls before the first live turn, failing loudly if the prompt and the

@@ -137,6 +137,9 @@ def repair_truncated_json(json_str: str) -> str:
 _TAG_PAIRS = (
     (r"<think(?:\s[^<>]*)?>", r"</think\s*>"),
     (r"<thinking(?:\s[^<>]*)?>", r"</thinking\s*>"),
+    (r"<thought(?:\s[^<>]*)?>", r"</thought\s*>"),
+    (r"<reasoning(?:\s[^<>]*)?>", r"</reasoning\s*>"),
+    (r"<seed:think>", r"</seed:think\s*>"),
     (r"\[THINK\]", r"\[/THINK\]"),
     (r"<\|channel>thought\b", r"<channel\|>"),
 )
@@ -170,6 +173,19 @@ class SplitReply:
     # The part of the answer that is certainly not thinking. Tool calls may be
     # read from here only.
     callable_text: str
+    # The end of ``thinking`` that has no closing tag.
+    unclosed: str = ""
+    # Whether the reply has any thinking tag, also around nothing.
+    has_tags: bool = False
+
+    @property
+    def calls_in_unclosed(self) -> bool:
+        """Whether a call was started in thinking that never closes."""
+        return any(
+            _CALL_BODY.match(self.unclosed, match.end())
+            for match in _TAG_OR_CALL.finditer(self.unclosed)
+            if match.lastgroup == "call"
+        )
 
 
 def split_thinking(text: str) -> SplitReply:
@@ -182,6 +198,7 @@ def split_thinking(text: str) -> SplitReply:
     - Any later closing tag without an opening one is a stray. The text before
       it stays in the answer, but calls are only read from the text after it.
     - Tags inside the JSON of a complete call in the answer are just data.
+    - A tag in quotes or backticks is only mentioned.
     """
     text = text or ""
     answer: List[str] = []
@@ -200,6 +217,8 @@ def split_thinking(text: str) -> SplitReply:
     while match := _TAG_OR_CALL.search(text, position):
         kind = match.lastgroup or ""
         position = match.end()
+        if kind.startswith(("open", "close")) and _is_quoted(text, match):
+            continue
         if kind == "call":
             end = json_end(text, position)
             if end is not None:
@@ -250,7 +269,18 @@ def split_thinking(text: str) -> SplitReply:
         thinking=_join(thinking),
         answer=_join(answer),
         callable_text=_join(callable_parts) if certain else "",
+        unclosed="" if inside is None else text[start:],
+        has_tags=seen_tag,
     )
+
+
+def _is_quoted(text: str, tag: "re.Match[str]") -> bool:
+    line = text[text.rfind("\n", 0, tag.start()) + 1:tag.start()]
+    quote = line[-1:]
+    if quote not in ("`", '"', "'") or text[tag.end():tag.end() + 1] != quote:
+        return False
+    # An even number means that this quote ended one, as in `a`</think>`b`.
+    return line.count(quote) % 2 == 1
 
 
 def reply_after_prompt(prompt: str, reply: str) -> str:

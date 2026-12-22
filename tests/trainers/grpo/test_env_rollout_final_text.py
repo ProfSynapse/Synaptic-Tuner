@@ -89,7 +89,7 @@ ASKED = "There is no schedule set for bed-2 yet."
 def _both_ways(opens_thinking, reply):
     """The reply after the environment passed and asked for one, and as the model's own."""
     before = "On it.\n</think>\n\n" if opens_thinking else ""
-    work = [before + _assistant_text(message) for message in SCRIPT[:-1]]
+    work = [before + _assistant_text(message) + "<|im_end|>" for message in SCRIPT[:-1]]
     asked, _, _ = _grpo_episode(_environment(), [*work, reply], opens_thinking=opens_thinking)
     own, _, _ = _rollout([*(before + turn for turn in LOOK), reply], opens_thinking=opens_thinking)
     return asked, own
@@ -117,7 +117,8 @@ def test_a_reply_after_thinking_is_a_final_reply(opens_thinking, thinking):
 @pytest.mark.parametrize("opens_thinking", [False, True])
 def test_a_call_drafted_in_thinking_is_never_run(opens_thinking, cut_off):
     reply = ("" if opens_thinking else "<think>") + f"Maybe {LOOK[0]} first?"
-    result, _, _ = _rollout([reply if cut_off else f"{reply}</think>{ASKED}"], opens_thinking=opens_thinking)
+    replies = [reply if cut_off else f"{reply}</think>{ASKED}"]
+    result, _, _ = _rollout(replies, opens_thinking=opens_thinking, stopped_turns={0} if cut_off else ())
     assert (result.executed_tool_names, result.env_passed) == ([], False)
 
 
@@ -146,6 +147,13 @@ def test_native_calls_run_and_an_unreadable_one_gets_an_answer_instead():
     assert result.executed_tool_names == ["load_tool_group", "watering_get_schedule"]
     assert "No tool was run" in tokenizer.decode(generator.prompts[2])
     assert [len(turn["tool_calls"]) for turn in result.parsed_turns] == [1, 0, 1, 0]
+
+
+def test_a_call_in_thinking_that_never_closes_gets_an_answer():
+    result, generator, tokenizer = _rollout([f"<think>I look it up. {LOOK[0]}", *LOOK, ASKED])
+    assert result.env_passed is True
+    assert result.executed_tool_names == ["load_tool_group", "watering_get_schedule"]
+    assert "never closed" in tokenizer.decode(generator.prompts[1])
 
 
 def test_an_unreadable_call_is_no_final_reply():
