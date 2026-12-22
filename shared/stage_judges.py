@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import time
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional
+
+from shared.judge_attempts import failed_attempt
 
 
 def default_stage_judge_schema() -> Dict[str, Any]:
@@ -75,6 +77,8 @@ class ConfigurableStageJudge:
 
         started_at = time.perf_counter()
         last_error: Optional[Exception] = None
+        # Replies that could not be read: a retry must not hide what they said.
+        failed: List[Dict[str, Any]] = []
         for client_index, client in enumerate(self.llm_clients):
             for attempt in range(1, self.max_retries + 1):
                 try:
@@ -103,10 +107,12 @@ class ConfigurableStageJudge:
                             "attempt": attempt,
                             "provider": getattr(client, "provider_name", None),
                             "model": getattr(client, "model_name", None),
+                            **({"failed_attempts": failed} if failed else {}),
                         },
                     )
                 except Exception as exc:  # pragma: no cover - provider-specific failures
                     last_error = exc
+                    failed.append(failed_attempt(client, client_index=client_index, attempt=attempt, error=exc))
 
         latency = round(time.perf_counter() - started_at, 3)
         return StageJudgeResult(
@@ -114,6 +120,7 @@ class ConfigurableStageJudge:
             feedback=f"Judge call failed: {last_error}",
             error=str(last_error) if last_error else None,
             latency_s=latency,
+            metadata={"failed_attempts": failed} if failed else {},
         )
 
 

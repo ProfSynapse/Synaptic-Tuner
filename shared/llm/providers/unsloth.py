@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Dict, Any, List
 
 from ..base import BaseLLMClient
-from ..exceptions import LLMError, LLMConnectionError
+from ..exceptions import LLMError, LLMConnectionError, LLMResponseError
 from ..usage import LLMCompletionV1, LLMStructuredV1, usage_from_counts
 
 
@@ -264,7 +264,9 @@ class UnslothClient(BaseLLMClient):
             # Try to extract JSON from the response
             # Handle cases where model might wrap in ```json ... ```
             json_match = re.search(r'```(?:json)?\s*([\s\S]*?)\s*```', response)
-            if json_match:
+            if kwargs.get("enforce_schema"):
+                json_str = self._only_answer(response)
+            elif json_match:
                 json_str = json_match.group(1)
             else:
                 # Try to find raw JSON object
@@ -274,13 +276,15 @@ class UnslothClient(BaseLLMClient):
                 else:
                     json_str = response
 
-            value = json.loads(json_str)
+            value = self._parse_structured(json_str, enforce_schema=bool(kwargs.get("enforce_schema")))
             if not isinstance(value, dict):
-                raise LLMError("Structured output is not a JSON object")
+                raise LLMResponseError("Structured output is not a JSON object", raw_response=response)
             return LLMStructuredV1(value, completion.usage)
 
         except json.JSONDecodeError as e:
-            raise LLMError(f"Failed to parse JSON from response: {e}\nResponse: {response[:500]}")
+            raise LLMResponseError(
+                f"Failed to parse JSON from response: {e}\nResponse: {response[:500]}", raw_response=response
+            )
 
     def test_connection(self) -> bool:
         """Test if the model is loaded and ready.

@@ -1,0 +1,61 @@
+# Example: a final judge that scores with a rubric file.
+#
+# `final_judge.judge.rubric` names SynthChat/rubrics/helpdesk_answer.yaml. The
+# judge returns {"reasoning", "score"} for each of its dimensions; code works
+# out the total and the pass, and every score is saved in
+# metadata.stage_reviews.final.judge.per_dimension. See
+# .skills/synthetic-data-generation/references/rubric-authoring.md.
+
+scenarios:
+  library_helpdesk_rubric_judge:
+    type: tool
+    environment_mode: provided
+    tool_call_format: openai_native
+    assistant_generation:
+      schema: use_tools_response
+    environment:
+      loop:
+        enabled: true
+        mode: agentic
+        max_turns: 4
+        stop_on_text_response: true
+        stop_on_environment_pass: true
+        continue_on_execution_error: true
+        require_final_text_after_pass: true
+        tool_result_format: json
+        final_text_prompt: >-
+          Reply to the person with a short text-only answer. Do not call any
+          more tools.
+      tool_loading:
+        loader: {name: load_tools, description: Load a group of tools by name.}
+        starting_tools: [catalogue_search]
+        tools:
+          catalogue_search:
+            description: Search the library catalogue by title.
+            parameters:
+              type: object
+              properties:
+                title: {type: string}
+              required: [title]
+              additionalProperties: false
+            simulated_output: '[{"title": "Tide Tables", "copies": 2, "on_shelf": 1, "shelf": "C4"}]'
+      assertions:
+        - {type: tool_called, tool: catalogue_search}
+    prompts:
+      assistant_system: |
+        You work at a library help desk. Use tools to look things up.
+
+        {tool_catalogue}
+      user: |
+        OUTPUT ONLY the user request text.
+
+        Write a short, natural question from a visitor who wants to know
+        whether "Tide Tables" can be borrowed today and where it is shelved.
+      assistant: |
+        Continue the task. Search the catalogue before you answer.
+    final_judge:
+      judge:
+        rubric: helpdesk_answer
+        # provider, model, temperature, max_tokens and max_retries are optional.
+        temperature: 0
+        max_retries: 2

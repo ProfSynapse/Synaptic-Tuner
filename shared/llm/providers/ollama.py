@@ -89,13 +89,16 @@ class OllamaClient(BaseLLMClient):
         schema: Dict[str, Any],
         temperature: float = 0.3,
         max_tokens: int = 2048,
+        enforce_schema: bool = False,
         **kwargs
     ) -> LLMStructuredV1:
         """
         Request structured JSON output from Ollama.
 
         Ollama supports 'format': 'json' to request JSON output.
-        We also inject schema instructions for better results.
+        We also inject schema instructions for better results. With
+        ``enforce_schema`` the schema itself is the 'format', so the server
+        holds the reply to it.
         """
         # Inject JSON schema instructions into messages
         enhanced_messages = messages.copy()
@@ -121,7 +124,7 @@ class OllamaClient(BaseLLMClient):
             "model": self.model,
             "messages": enhanced_messages,
             "stream": False,
-            "format": "json",  # Ollama's way of requesting JSON
+            "format": schema if enforce_schema else "json",  # Ollama's way of requesting JSON
             "options": {
                 "temperature": temperature,
                 "num_predict": max_tokens,
@@ -129,10 +132,12 @@ class OllamaClient(BaseLLMClient):
         }
 
         content = ""
+        raw = None
         try:
             data = self._make_request(payload)
             usage = _ollama_usage(data)
-            content = data["message"]["content"]
+            content = data["message"].get("content")
+            raw = self._unread_reply(data["message"])
 
             # Parse JSON response
             if not content or not content.strip():
@@ -148,15 +153,17 @@ class OllamaClient(BaseLLMClient):
                 content = content[:-3]
             content = content.strip()
 
-            value = json.loads(content)
+            value = self._parse_structured(content, enforce_schema=enforce_schema)
             if not isinstance(value, dict):
                 raise LLMResponseError("Structured output from Ollama is not a JSON object")
             return LLMStructuredV1(value, usage)
 
         except json.JSONDecodeError as e:
-            raise LLMResponseError(f"Failed to parse JSON from Ollama: {e}\nResponse: {content[:200]}")
+            raise LLMResponseError(
+                f"Failed to parse JSON from Ollama: {e}\nResponse: {content[:200]}", raw_response=raw
+            )
         except Exception as e:
-            raise LLMResponseError(f"Ollama structured output failed: {e}")
+            raise LLMResponseError(f"Ollama structured output failed: {e}", raw_response=raw)
 
     def _make_request(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """Make HTTP request to Ollama API."""

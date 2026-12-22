@@ -140,6 +140,10 @@ and a stage-specific judge to any generation stage:
 - `assistant_generation.gates` / `assistant_generation.judge`
 - `final_judge.gates` / `final_judge.judge`
 
+A judge can name a rubric file (`final_judge.judge.rubric: helpdesk_answer`)
+instead of carrying a prompt and schema; see
+`SynthChat/scenarios/judge_rubric_example.yaml`.
+
 If a stage has no gate/judge config, nothing runs for that stage. Keep this in
 YAML; do not hardcode which stages are judged in Python.
 

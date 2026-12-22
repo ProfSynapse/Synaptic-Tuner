@@ -6,6 +6,7 @@ sessions. Shared response-parser/tool-executor custody is a separate gate.
 from dataclasses import dataclass, field
 import re
 
+from .judge_rubrics import rubric_judges
 from .utils.yaml_loader import parse_workflow_yaml
 
 _REF = re.compile(r"[A-Za-z][A-Za-z0-9_.:-]{0,127}\Z")
@@ -124,6 +125,9 @@ class WorkflowInputSnapshot:
             judge = scenario.get("judge")
             if isinstance(judge, dict):
                 reject_snapshot_client_override(judge.get("in_loop"))
+            for where, config in rubric_judges(scenario):
+                if type(config["rubric"]) is not str or not self.has("rubric", f"rubric:{config['rubric']}"):
+                    raise ValueError(f"Rubric named by {where} is absent from snapshot")
             for selector, registry in (("tool_call_format", registries["tool_call_formats"]),
                                     ("workspace_format", registries["workspace_formats"])):
                 named = scenario.get(selector)

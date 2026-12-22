@@ -46,7 +46,6 @@ llm:
 
 improvement:
   max_iterations: 10
-  on_max_iterations: skip  # skip | fail | save_partial
   default_rubrics:
     - system_prompt_format
     - thinking_quality

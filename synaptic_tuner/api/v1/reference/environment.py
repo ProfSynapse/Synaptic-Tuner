@@ -325,8 +325,21 @@ def admit_environment(request, ports):
             raw = _read(ports.config_dir / "validation.yaml")
             capture("validation", "config:validation", raw)
             _no_external_refs(_yaml(raw))
+        captured_rubrics = set(rubric_refs) if engine else set()
+        if request.mode is DataMode.GENERATE:
+            # Rubrics that a scenario's judges name are needed without the engine too.
+            from SynthChat.judge_rubrics import rubric_judges
+            try:
+                named = [config["rubric"] for definition in definitions.values()
+                         for _, config in rubric_judges(definition)]
+            except ValueError:
+                raise _invalid() from None
+            if any(type(ref) is not str for ref in named):
+                raise _invalid()
+            captured_rubrics.update(named)
+        if captured_rubrics:
             discovered = {path.stem: (raw, document) for path, raw, document in _scan(ports.rubrics_dir) if path.name != "quality_labels.yaml"}
-            for ref in sorted(rubric_refs):
+            for ref in sorted(captured_rubrics):
                 logical_ref(ref, "rubric")
                 if ref not in discovered:
                     raise _invalid()

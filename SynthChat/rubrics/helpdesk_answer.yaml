@@ -1,0 +1,42 @@
+# Example of a rubric with dimensions, for final_judge.judge.rubric or
+# judge.in_loop.rubric. The judge gives a reason and a score per dimension;
+# code works out the total and the pass. The reply schema is built from
+# `dimensions`, so there is no output_schema to write.
+
+name: Help Desk Answer
+description: Whether a library help desk's answer is true, useful and clear.
+version: "1"
+scope: response
+pass_threshold: 0.75
+
+dimensions:
+  - {key: grounded, name: Says only what the tools showed, weight: 0.4}
+  - {key: complete, name: Answers everything asked, weight: 0.35}
+  - {key: clear, name: Easy to follow, weight: 0.25}
+
+# An invented fact fails the answer, however good the rest is.
+quality_gate:
+  floor_dims: [grounded]
+  floor_threshold: 0.6
+
+judge_prompt: |
+  You are checking an answer from a library's help desk assistant.
+
+  The conversation, with every tool call and result:
+  {transcript}
+
+  Issues the environment reported:
+  {environment_issues_json}
+
+  For each item, first write one or two sentences of reasoning that point to
+  the exact words or tool result you mean. Then give a score from 0.0 to 1.0.
+
+  - grounded: every fact in the reply appears in the conversation or in a tool
+    result. 1.0 all do; 0.5 one small detail does not; 0.0 a main fact is
+    invented.
+  - complete: the reply answers each thing the person asked. 1.0 all of it;
+    0.5 one part is missing; 0.0 the main question is not answered.
+  - clear: the reply is short, plain and easy to act on. 1.0 easy; 0.5 takes
+    effort to follow; 0.0 confusing.
+
+  Do not work out a total or say whether the answer passes. Return JSON only.

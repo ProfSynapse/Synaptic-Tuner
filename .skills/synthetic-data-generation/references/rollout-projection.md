@@ -73,7 +73,7 @@ projection:
 ```yaml
 projection:
   filters:
-    - field: metadata.final_judge.score
+    - field: metadata.stage_reviews.final.judge.score
       op: gte
       value: 0.8
       applies_to: [sft]

@@ -171,16 +171,19 @@ class OpenRouterClient(BaseLLMClient):
             payload["reasoning"] = {"effort": self.thinking_effort}
 
         content = ""
+        raw = None
         try:
             data = self._make_request(payload)
             usage = usage_from_openai_block(data.get("usage"))
-            content = data["choices"][0]["message"]["content"]
+            message = data["choices"][0]["message"]
+            content = message.get("content")
+            raw = self._unread_reply(message)
 
             # Parse JSON response
             if not content or not content.strip():
                 raise LLMResponseError("Empty response from OpenRouter")
 
-            value = json.loads(content)
+            value = self._parse_structured(content, enforce_schema=bool(kwargs.get("enforce_schema")))
             if not isinstance(value, dict):
                 raise LLMResponseError("Structured output from OpenRouter is not a JSON object")
             return LLMStructuredV1(value, usage)
@@ -191,7 +194,7 @@ class OpenRouterClient(BaseLLMClient):
                 raw_response=content,
             )
         except Exception as e:
-            raise LLMResponseError(f"OpenRouter structured output failed: {e}")
+            raise LLMResponseError(f"OpenRouter structured output failed: {e}", raw_response=raw)
 
     def _make_request(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """Make HTTP request to OpenRouter API."""

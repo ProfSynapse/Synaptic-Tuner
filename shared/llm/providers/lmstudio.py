@@ -110,13 +110,15 @@ class LMStudioClient(BaseLLMClient):
         schema: Dict[str, Any],
         temperature: float = 0.3,
         max_tokens: int = 2048,
+        enforce_schema: bool = False,
         **kwargs
     ) -> LLMStructuredV1:
         """
         Request structured JSON output from LM Studio.
 
-        Note: LM Studio may not support response_format parameter.
-        We add JSON instructions to the system prompt instead.
+        JSON instructions go into the system prompt. With ``enforce_schema``
+        the request also carries the schema as ``response_format``, so the
+        server only lets the model write JSON that fits it.
         """
         # Inject JSON schema instructions into copies of the messages; the
         # caller's dicts are reused across retries and must not change.
@@ -139,7 +141,7 @@ class LMStudioClient(BaseLLMClient):
                 "content": f"You are a helpful assistant.{json_instruction}"
             })
 
-        # Regular chat request (no response_format)
+        # Regular chat request (response_format only when asked for)
         payload = {
             "model": self.model,
             "messages": enhanced_messages,
@@ -147,12 +149,20 @@ class LMStudioClient(BaseLLMClient):
             "max_tokens": max_tokens,
             "stream": False
         }
+        if enforce_schema:
+            payload["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {"name": "response", "strict": True, "schema": schema},
+            }
 
         content = ""
+        raw = None
         try:
             data = self._make_request(payload)
             usage = usage_from_openai_block(data.get("usage"))
-            content = data["choices"][0]["message"]["content"]
+            message = data["choices"][0]["message"]
+            content = message.get("content")
+            raw = self._unread_reply(message)
 
             # Parse JSON response
             if not content or not content.strip():
@@ -182,15 +192,17 @@ class LMStudioClient(BaseLLMClient):
                 content = content[:-3]  # Remove trailing ```
             content = content.strip()
 
-            value = json.loads(content)
+            value = self._parse_structured(content, enforce_schema=enforce_schema)
             if not isinstance(value, dict):
                 raise LLMResponseError("Structured output from LM Studio is not a JSON object")
             return LLMStructuredV1(value, usage)
 
         except json.JSONDecodeError as e:
-            raise LLMResponseError(f"Failed to parse JSON from LM Studio: {e}\nResponse: {content[:200]}")
+            raise LLMResponseError(
+                f"Failed to parse JSON from LM Studio: {e}\nResponse: {content[:200]}", raw_response=raw
+            )
         except Exception as e:
-            raise LLMResponseError(f"LM Studio structured output failed: {e}")
+            raise LLMResponseError(f"LM Studio structured output failed: {e}", raw_response=raw)
 
     def native_tool_chat(
         self,

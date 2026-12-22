@@ -10,6 +10,7 @@ Usage: Called by SynthChatGenerator during each stage of generation to evaluate
 import json
 from typing import Any, Dict, Optional
 
+from .judge_rubrics import RubricSource, build_rubric_judge
 from .stage_gates import run_stage_gates
 from .template_utils import _make_json_safe, environment_for_prompt
 from .workspace.fixture_helpers import _merged_fixture_from_config
@@ -27,6 +28,7 @@ def run_stage_review(
     llm_client: Any,
     get_stage_llm_clients: Any,
     logger: Any = None,
+    load_rubric: Optional[RubricSource] = None,
 ) -> Optional[Dict[str, Any]]:
     """Run gate checks and optional judge for a generation stage."""
     if not isinstance(stage_config, dict):
@@ -63,9 +65,13 @@ def run_stage_review(
         payload=payload,
         llm_client=llm_client,
         get_stage_llm_clients=get_stage_llm_clients,
+        load_rubric=load_rubric,
     )
     if judge_result is not None:
         review["judge"] = judge_result
+        if judge_result.get("passed", True) is None:
+            # No verdict is not a fail, but it must not let the example through.
+            review["unjudged"] = True
         if not judge_result.get("passed", True):
             review["passed"] = False
         min_quality_score = judge_cfg.get("min_quality_score")
@@ -81,6 +87,18 @@ def run_stage_review(
             )
 
     return review
+
+
+def review_unjudged_steps(judge_trace: Any) -> Optional[Dict[str, Any]]:
+    """A review for steps that a rubric judge in the loop could not judge, or None.
+
+    Like a final judge without a verdict, this is not a fail, but the example
+    must not pass for a judged one.
+    """
+    steps = [entry["turn_index"] for entry in judge_trace or [] if entry.get("passed", True) is None]
+    if not steps:
+        return None
+    return {"stage": "judge_in_loop", "enforce": True, "passed": False, "unjudged": True, "unjudged_steps": steps}
 
 
 def build_environment_generation_review_payload(
@@ -129,8 +147,22 @@ def run_configured_stage_judge(
     payload: Dict[str, Any],
     llm_client: Any,
     get_stage_llm_clients: Any,
+    load_rubric: Optional[RubricSource] = None,
 ) -> Optional[Dict[str, Any]]:
     """Run an LLM-as-judge evaluation for a generation stage."""
+    if isinstance(judge_config, dict) and "rubric" in judge_config:
+        rubric_judge = build_rubric_judge(judge_config, load_rubric, get_stage_llm_clients(judge_config))
+        if rubric_judge is None:
+            return None
+        return rubric_judge.judge(
+            build_stage_judge_template_vars(
+                stage_name=stage_name,
+                scenario_key=scenario_key,
+                scenario=scenario,
+                task_context=task_context,
+                payload=payload,
+            )
+        ).to_dict()
     if not isinstance(judge_config, dict) or not bool(judge_config.get("enabled")):
         return None
     prompt_template = str(judge_config.get("prompt") or "").strip()

@@ -71,16 +71,20 @@ from .parsing import (
     normalize_generated_environment,
     _normalize_generated_assertion,
 )
+from .judge_rubrics import check_judge_rubrics, rubric_judges, rubric_source
+from shared.judge_attempts import without_failed_attempts
 from .llm.client_pool import LLMClientPool
 from .llm.caller import call_llm, call_llm_structured
 from .review import (
     run_stage_review,
+    review_unjudged_steps,
     build_environment_generation_review_payload,
     run_configured_stage_judge,
     build_stage_judge_template_vars,
 )
 from .agentic.episode import (
     generate_agentic_episode,
+    build_rubric_turn_vars,
     build_turn_judge,
     build_turn_judge_template_vars,
     synthchat_loop_response,
@@ -265,6 +269,9 @@ class SynthChatGenerator:
         )
         self._privacy_preprocessor_cache: Dict[str, PrivacyPreprocessor] = {}
         self._privacy_doc_cache: Dict[Tuple[str, str], Dict[str, Any]] = {}
+
+        # Rubric files that judges name (``rubric:`` in final_judge.judge or judge.in_loop).
+        self._load_judge_rubric = rubric_source(rubrics_dir, input_snapshot)
 
         # Initialize or use provided improvement engine
         if engine is None and enable_stage_validation:
@@ -489,6 +496,7 @@ class SynthChatGenerator:
     ) -> Dict[str, Any]:
         """Prepare a reusable environment/system-context seed for one or more rollouts."""
         self._validate_snapshot_selection(scenario_key, scenario)
+        self._check_judge_rubrics(scenario)
         prompts = scenario.get("prompts", {})
         template_vars = {}
         doc_seed = self._resolve_doc_seed(scenario, doc_context)
@@ -615,6 +623,14 @@ class SynthChatGenerator:
             GenerationResult with final example and metrics
         """
         self._validate_snapshot_selection(scenario_key, scenario, max_iterations=max_iterations)
+        self._check_judge_rubrics(scenario)
+        if seed_bundle is not None or self._resolve_environment_mode(scenario) not in {"generated", "hybrid"}:
+            # Known before any model call, unless a model still has to write the environment.
+            environment = _deep_merge_dicts((seed_bundle or {}).get("resolved_environment_config"), scenario.get("environment"))
+            loop = (environment or {}).get("loop")
+            self._check_in_loop_rubric(
+                scenario, loop_is_on=self.environment_validator is not None and isinstance(loop, dict) and bool(loop.get("enabled"))
+            )
         prompts = scenario.get("prompts", {})
         # Get all rubrics from scenario config - fully config-driven
         scenario_rubrics = scenario.get("rubrics", {})
@@ -1118,6 +1134,7 @@ class SynthChatGenerator:
                 stage_failures=stage_failures,
             )
         else:
+            self._check_in_loop_rubric(scenario, loop_is_on=False)
             assistant_context = self._build_assistant_context(example, scenario)
 
             # Include thinking in context if it was generated
@@ -1179,6 +1196,9 @@ class SynthChatGenerator:
 
         # Add metadata
         environment_trace = locals().get("environment_trace")
+        # A repair below replaces this record. What the in-loop judge said, or
+        # failed to say, about the episode still holds.
+        in_loop_trace = (environment_trace or {}).get("judge_trace")
         if self.environment_validator is not None and environment_trace is None:
             try:
                 assistant_msg = next(
@@ -1229,7 +1249,7 @@ class SynthChatGenerator:
                     if isinstance(issue, dict) and str(issue.get("message") or "").strip()
                 ]
                 prompt_context = {
-                    "environment_result": environment_trace,
+                    "environment_result": without_failed_attempts(environment_trace),
                     "environment_passed": False,
                     "environment_issue_summary": "\n".join(f"- {message}" for message in issue_messages),
                 }
@@ -1308,10 +1328,10 @@ class SynthChatGenerator:
             example["metadata"]["derivation_summary"] = derived_task_spec.derivation_summary
         if environment_trace is not None:
             example["metadata"]["environment"] = environment_trace
-            if isinstance(environment_trace.get("judge_trace"), list):
+            if isinstance(in_loop_trace, list):
                 example["metadata"]["judge"] = {
                     "in_loop": True,
-                    "trace": environment_trace.get("judge_trace", []),
+                    "trace": in_loop_trace,
                     "feedback_visible_to_model": bool(
                         ((scenario.get("judge") or {}).get("in_loop") or {}).get("feedback_visible_to_model", False)
                     ),
@@ -1326,7 +1346,7 @@ class SynthChatGenerator:
                 "user_text": user_content,
                 "assistant_response": assistant_msg,
                 "assistant_response_json": json.dumps(_make_json_safe(assistant_msg), ensure_ascii=False, indent=2),
-                "environment_result": environment_trace or {},
+                "environment_result": without_failed_attempts(environment_trace) or {},
                 "environment_passed": bool((environment_trace or {}).get("passed")) if environment_trace is not None else None,
                 "final_text_required": (environment_trace or {}).get("final_text_required") if isinstance(environment_trace, dict) else None,
                 "final_text_satisfied": (environment_trace or {}).get("final_text_satisfied") if isinstance(environment_trace, dict) else None,
@@ -1340,6 +1360,13 @@ class SynthChatGenerator:
             stage_reviews["final"] = final_review
             if final_review.get("passed") is False and final_review.get("enforce", True):
                 stage_failures.append("final")
+        unjudged_steps = review_unjudged_steps(in_loop_trace)
+        if unjudged_steps is not None:
+            stage_reviews["judge_in_loop"] = unjudged_steps
+        # Without a verdict nothing passes, not even where ``enforce: false`` lets a fail through.
+        stage_failures.extend(
+            stage for stage, review in stage_reviews.items() if review.get("unjudged") and stage not in stage_failures
+        )
         example, output_privacy = self._sanitize_generated_output(
             scenario_key=scenario_key,
             scenario=scenario,
@@ -1395,6 +1422,33 @@ class SynthChatGenerator:
             llm_client=self.llm_client,
             get_stage_llm_clients=self._get_stage_llm_clients,
             logger=self.logger,
+            load_rubric=self._load_judge_rubric,
+        )
+
+    @staticmethod
+    def _check_in_loop_rubric(scenario: Dict[str, Any], *, loop_is_on: bool) -> None:
+        if loop_is_on:
+            return
+        for where, config in rubric_judges(scenario):
+            if where == "judge.in_loop" and config.get("enabled", True):
+                raise ValueError(
+                    "judge.in_loop.rubric judges the steps of the tool loop, and the loop is off: set "
+                    "environment.loop.enabled: true and use an environment backend (--env-backend), or remove the judge"
+                )
+
+    def _check_judge_rubrics(self, scenario: Dict[str, Any]) -> None:
+        """Fail before any model call when a judge names a rubric it cannot use."""
+        turn_vars = build_turn_judge_template_vars(
+            scenario_key="", scenario={}, assistant_prompt="", system_context={}, task_context={},
+            hard_requirements=[], quality_rubric=[], turn_payload={},
+        )
+        check_judge_rubrics(
+            scenario,
+            self._load_judge_rubric,
+            stage_variables=list(
+                build_stage_judge_template_vars(stage_name="", scenario_key="", scenario={}, task_context={}, payload={})
+            ),
+            turn_variables=list(build_rubric_turn_vars(turn_vars, {})),
         )
 
     def _build_environment_generation_review_payload(
@@ -1452,6 +1506,7 @@ class SynthChatGenerator:
             payload=payload,
             llm_client=self.llm_client,
             get_stage_llm_clients=self._get_stage_llm_clients,
+            load_rubric=self._load_judge_rubric,
         )
 
     def _build_stage_judge_template_vars(
@@ -1512,6 +1567,7 @@ class SynthChatGenerator:
             resolve_tool_response_contract=self._resolve_tool_response_contract,
             call_llm_structured=self._call_llm_structured,
             logger=self.logger,
+            load_rubric=self._load_judge_rubric,
         )
 
     def _build_turn_judge(
@@ -1538,6 +1594,7 @@ class SynthChatGenerator:
             llm_client=self.llm_client,
             get_stage_llm_clients=self._get_stage_llm_clients,
             logger=self.logger,
+            load_rubric=self._load_judge_rubric,
         )
 
     def _build_turn_judge_template_vars(
