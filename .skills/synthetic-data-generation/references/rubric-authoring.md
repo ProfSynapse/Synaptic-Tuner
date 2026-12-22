@@ -150,31 +150,22 @@ judge_prompt: |
 Worked example:
 [judge_rubric_example.yaml](../../../SynthChat/scenarios/judge_rubric_example.yaml).
 
-### Guidance for another try
+### When the answer had feedback
 
-With `final_judge.judge.tries` above 1 (see
-[scenario-authoring.md](scenario-authoring.md)), a rubric can ask the judge for
-advice that the next try may see:
+A second try with feedback (`final_judge.judge.tries`, see
+[scenario-authoring.md](scenario-authoring.md)) is judged by the same rubric, total and
+floors as any other. The same call also:
 
-```yaml
-guidance: true        # or your own instructions for the field, as text
-dimensions:
-  - key: complete
-    name: Answers everything asked
-    description: Each question in the message gets its own answer.
-    weight: 0.35
-```
+- tells the judge to go only by this try's conversation and tool results, because the
+  assistant may have copied a fact from the example it was given, and shows it the
+  whole try (as `{transcript}`, or added at the end when `judge_prompt` does not use it);
+- asks for two more marks, in the same `{reasoning, score}` form: whether the reply,
+  actions and saved documents mention an example, feedback or an earlier try, and
+  whether the thinking does. They are saved beside the verdict in `side_items` and
+  decide only whether the row may be trained on.
 
-- The judge then writes `guidance` next to `reasoning` and `score`. `reasoning` stays
-  an honest review for a person. `guidance` is advice for a first answer, and its
-  built-in instructions forbid handing over the answer: neither a fact the model has
-  not been shown, nor a result it should work out itself, such as a total or the
-  right choice.
-- As a backstop, guidance that names a value (a number, date, quoted text, file
-  name, ...) the conversation has not shown is refused.
-- When guidance is refused, empty or not asked for, the next try gets the failed
-  dimension's `name` and `description` instead. Write them so they say what to take
-  care of. The judge's reasoning is never sent.
+So write each item's `reasoning` for a person, and remember that a failed item's
+reasoning is what the next try reads as feedback.
 
 ---
 

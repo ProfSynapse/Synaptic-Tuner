@@ -61,9 +61,10 @@ scenarios:
         max_retries: 2
 
   # The same job with a second try. A failed answer is dropped and the job
-  # starts again from the same conversation in a clean environment, with
-  # private guidance for the generating model. Only the last try is the row;
-  # metadata.tries keeps every one. `feedback: false` gives a plain rerun.
+  # starts again from the same conversation in a clean environment. The model
+  # privately gets the failed answer as an example, with the judge's feedback
+  # on it. Only the last try is the row; metadata.tries keeps every one.
+  # `feedback: false` gives a plain rerun.
   library_helpdesk_two_tries:
     <<: *library_helpdesk
     final_judge:

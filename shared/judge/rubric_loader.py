@@ -97,7 +97,6 @@ class RubricLoader:
             weights_ratified=bool(data.get("weights_ratified", False)),
             quality_gate=data.get("quality_gate"),
             version=None if data.get("version") is None else str(data["version"]),
-            guidance=data.get("guidance"),
             sha256=hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest(),
         )
 

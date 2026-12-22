@@ -21,7 +21,7 @@ from ..utils.logger import get_logger
 from ..engine import ImprovementEngine
 from ..generator import SynthChatGenerator
 from ..targets import _extract_shared_seed_spec, _normalize_target_spec
-from ..tries_file import TriesFile, drop_torn_line
+from ..tries_file import TriesFile
 from ..result_writer import StreamingResultWriter, generate_output_path, print_summary
 from ..parallel.workers import (
     run_parallel_generation,
@@ -321,12 +321,22 @@ def _resume_tries(generator: SynthChatGenerator, tries_file: TriesFile, settings
     interrupted = tries_file.interrupted()
     print(f"Resuming {len(interrupted)} interrupted example(s) from {tries_file.path}")
     if not interrupted:
+        tries_file.remove_if_complete()
         return
-    drop_torn_line(tries_file.output_file)
     results = []
     with _reporting_interrupted_tries(tries_file), StreamingResultWriter(tries_file.output_file, settings) as writer:
         for episode in interrupted:
-            result = generator.continue_tries(episode)
+            scenario_key = episode.job["scenario_key"]
+            if generator.scenario_edited(episode):
+                print(
+                    f"\nScenario '{scenario_key}' was edited after this example started. The example goes on with the "
+                    "scenario it started with; new examples use the edited one."
+                )
+            try:
+                result = generator.continue_tries(episode)
+            except Exception as exc:  # one bad example must not hold up the others
+                print(f"\nCould not go on with an example of '{scenario_key}': {exc}\nIt is kept for the next resume.")
+                continue
             writer.write(result)
             results.append(result)
     print_summary(results, tries_file.output_file)

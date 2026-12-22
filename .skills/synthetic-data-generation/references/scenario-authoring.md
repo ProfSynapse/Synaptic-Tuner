@@ -65,37 +65,53 @@ final_judge:
   judge:
     rubric: helpdesk_answer
     tries: 2                 # total tries; default 1, no retry
-    feedback: true           # default true; false reruns without guidance
-    # guidance_template: "..."   optional; must contain {points}
+    feedback: true           # default true; false reruns without any
+    # feedback_template: "..."   optional; must use {example} and {feedback}
+    # feedback_checks:           optional; reword what the judge marks beside the rubric
+    #   output: {name: "...", question: "..."}
+    #   thinking: {name: "...", question: "..."}
+    #   on_thinking_fail: leave_out   # the only choice for now
 ```
 
 - A try is the whole answer, however many steps it takes. When the judge fails it,
   the job starts again from the same conversation and a clean environment. A pass
   ends it, and so does a judge that gives no verdict (`unjudged`).
-- The next try is not told that there was an earlier one. With `feedback`, it gets
-  guidance for the failed dimensions, phrased as advice for a first answer: in
-  native mode after the system message's text, otherwise with the scenario's
-  `prompts.assistant` instructions. Guidance is never a message in the conversation,
-  the trace or the judge's input.
+- With `feedback`, the next try privately gets the failed answer as an example (its
+  tool calls and replies, without tool results or thinking) and the failed items with
+  the judge's reasoning. The default text tells the model to do better, to do the work
+  itself, not to rely on the example for facts, and to mention none of this.
+- That text is never a turn in the conversation or part of the trace. In native mode
+  it follows the system message's text, so there is still one system message and the
+  person's message is what the model answers. Otherwise it follows the
+  `prompts.assistant` instructions, which come after the person's message inside the
+  one prompt that those modes send.
+- The rubric's verdict on the new answer is the same as without feedback. In the same
+  call the judge marks two things beside it: whether the reply, actions and saved
+  documents mention the example, the feedback or an earlier try, and whether the
+  thinking does. Mentioning a change is fine when the person asked for one. If either
+  mark fails or is missing, the answer keeps its verdict but the row is left out of
+  training; `metadata.tries.training` says why.
 - The result is one row, the last try. If the tries run out, it stays failed.
-  `metadata.tries` lists every try with its `id`, `previous_id`, `verdict`,
-  `guidance` (the exact text sent) and `guidance_points`; earlier tries are kept
-  whole under `example`.
-- Each try is saved to `<output>.tries.ndjson` when it ends, with the guidance for
+  `metadata.tries` lists every try with its `id`, `previous_id`, `verdict`, `training`
+  and `feedback_sent` (the exact private text); earlier tries are kept whole under
+  `example`.
+- Projection trains a passed retry as if it were the first try, and leaves failed
+  tries out: see [rollout-projection.md](rollout-projection.md).
+- Each try is saved to `<output>.tries.ndjson` when it ends, with the feedback for
   the next, before that next try starts. If the run crashes or is killed, the
   example has **no row** in the output, so it can never pass or be exported. Its
   last record in that file says `episode_finished: false`. Go on from the next try
   with the same command plus `--resume-tries` (and the same `--output`, provider and
-  model); then generate any examples the run had not started. The rubric must be
-  unchanged.
+  model); then generate any examples the run had not started.
+- A resumed example goes on with the scenario it started with, and says so if the file
+  was edited since. It is refused if any rubric the scenario names has changed. An
+  example that cannot go on is reported and kept; the others are finished.
 - The tries file is removed once every example in it has its row. Until then it holds
   the conversation as generated, before any privacy step on the output.
 - With an external tool command, more than one try needs `send_episode_id: true` in the
   command's config, or the run is refused: only the command can give each try a clean
   world of its own. See
   [tool-loading.md](tool-loading.md#checking-calls-with-an-applications-own-rules-operator-opt-in).
-- [rubric-authoring.md](rubric-authoring.md) covers what the judge may put in
-  guidance.
 
 Stage and final judge prompts (`final_judge.judge.prompt`, or the rubric's
 `judge_prompt`) fill these
