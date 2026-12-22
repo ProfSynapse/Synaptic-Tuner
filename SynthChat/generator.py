@@ -287,6 +287,44 @@ class SynthChatGenerator:
         else:
             self.engine = engine
 
+    def check_targets(self, targets: Dict[str, Any], shared_seed_spec: Optional[Dict[str, Any]] = None) -> None:
+        """Check every selected scenario's config before the first model call.
+
+        A bad scenario then stops the run at the start, not partway. Checked:
+        judge rubrics, and for environments written in the scenario the
+        ``tool_loading`` and ``history`` blocks. An environment that a model
+        writes, or that needs a document or a shared seed, is checked when its
+        turn comes, as before.
+        """
+        seeded = set((shared_seed_spec or {}).get("targets") or targets) if shared_seed_spec else set()
+        for scenario_key in targets:
+            scenario = self.scenario_loader.get_scenario(scenario_key)
+            if not scenario:
+                continue
+            try:
+                self._check_judge_rubrics(scenario)
+                environment = scenario.get("environment")
+                if (
+                    scenario_key in seeded
+                    or not isinstance(environment, dict)
+                    or self._resolve_environment_mode(scenario) in {"generated", "hybrid"}
+                    or "{doc_" in json.dumps(environment, default=str)
+                ):
+                    continue
+                task_context = _make_json_safe(
+                    derive_task_spec(
+                        scenario_key=scenario_key,
+                        scenario=scenario,
+                        environment_config=deepcopy(environment),
+                        existing_task_context=deepcopy(scenario.get("task_context")),
+                    ).task_context
+                )
+                environment = _render_template_object(environment, _task_context_template_vars(task_context), task_context)
+                ToolLoadingConfig.from_environment_config(environment)
+                parse_history(environment)
+            except ValueError as exc:
+                raise ValueError(f"[{scenario_key}] {exc}") from exc
+
     def generate_batch(
         self,
         targets: Dict[str, Any],  # {scenario_key: count|target_spec}
@@ -331,6 +369,7 @@ class SynthChatGenerator:
             else:
                 total += target_spec["seed_count"] * target_spec["rollouts_per_seed"]
 
+        self.check_targets(targets, shared_seed_spec)
         current = 0
 
         if using_shared_seed:

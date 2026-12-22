@@ -233,6 +233,8 @@ def generate_mode(
         num_workers = 1
         args.workers = 1
     results = []
+    # Before any model call and before the output file exists.
+    generator.check_targets(targets, shared_seed_spec)
 
     # Determine output path early so we can stream results to disk
     output_file = Path(args.output) if args.output else generate_output_path(settings)

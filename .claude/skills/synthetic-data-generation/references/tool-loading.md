@@ -507,12 +507,21 @@ presentation:
   `{callable_tools_json}` are JSON arrays. In a JSON layout use these.
   `problem_template` has `{path}` and `{code}`.
 - `{{word}}` is the literal text `{word}`.
-- Checked when the config loads: unknown placeholders, a JSON layout that a
-  quote or line break in a value would break, and any custom text no template
-  shows (for example `messages.unknown_tool` without `{message}` in
-  `unknown_tool`).
+- Checked when the config loads: unknown placeholders, a layout that looks like
+  JSON but never is (a missing brace, `{message}` where `{message_json}` is
+  needed), a JSON layout that a quote or line break in a value would break, and
+  any custom text no template shows (for example `messages.unknown_tool` without
+  `{message}` in `unknown_tool`). One JSON object per line is fine, and so is a
+  sentence in quotes.
+- A misspelt placeholder in `messages` is only a warning: the model sees it as
+  written.
+- Translating? `tool_list_not_loaded` and `tool_list_loaded_this_turn` are two
+  texts for the same answer. If you change only the first, a tool whose group was
+  loaded in the same step still gets the built-in English sentence.
 - Scoring, projection, proofs and history use the recorded events and call
-  statuses, never these texts.
+  statuses, never these texts. One check does read them: `final_text_grounded`
+  accepts a value in the final reply when any text the model saw shows it, these
+  answers included.
 
 Example: `tool_loading_garden_watering_own_answers` (plain text).
 

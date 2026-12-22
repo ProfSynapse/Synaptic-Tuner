@@ -1076,6 +1076,7 @@ class ReferenceDataOperationsV1:
             input_snapshot=snapshot,
             scenario_refs=None if snapshot is None else tuple(target.scenario_ref for target in plan.scenarios),
         )
+        generator.check_targets({target.scenario_ref: 1 for target in plan.scenarios})
         for target in plan.scenarios:
             boundary()
             scenario = generator.scenario_loader.get_scenario(target.scenario_ref)
