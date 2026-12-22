@@ -1,6 +1,8 @@
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "Trainers" / "grpo" / "src"))
 
@@ -28,3 +30,40 @@ def test_build_env_reward_function_applies_stop_reason_penalties():
     assert scores[0] == 0.9
     assert scores[1] == -1.8
 
+
+CALL = '<tool_call>{"name": "beds_list", "arguments": {}}</tool_call>'
+
+
+@pytest.mark.parametrize(
+    "before_call,score",
+    [
+        ("", 1.0),
+        ("<think>\nI need the beds first.\n</think>\n\n", 1.0),
+        ("I need the beds first.\n</think>\n\n", 1.0),  # the generation prompt opened the block
+        ("<think>\n\n</think>\n\n", 1.0),
+        ("<thinking>I need the beds first.</thinking>", 1.0),
+        # Real chatter still costs, with or without thinking.
+        ("Sure, let me look.\n", 0.65),
+        ("<think>I need the beds first.</think>\nSure, let me look.\n", 0.65),
+        ("Sure, let me look.\n<think>I need the beds first.</think>\n", 0.65),
+        ("I need the beds first.\n</think>\nSure, let me look.\n", 0.65),
+    ],
+)
+def test_thinking_before_a_tool_call_is_not_mixed_text(before_call, score):
+    reward = build_env_reward_function({"success_reward": 1.0, "tool_text_mix_penalty": 0.35})
+    assert reward([before_call + CALL], env_passed=[True]) == [pytest.approx(score)]
+
+
+def test_thinking_in_a_multi_turn_episode_costs_nothing_and_hides_no_call():
+    reward = build_env_reward_function({"tool_text_mix_penalty": 0.35, "tool_call_parse_reward": 0.1, "no_tool_call_penalty": 0.5})
+    episode = f"First the beds.\n</think>\n\n{CALL}\ntool result\nNow I know.\n</think>\n\nBed-2 is free."
+    assert reward([episode], env_passed=[True], expected_tool_names=[["beds_list"]]) == [pytest.approx(1.1)]
+
+
+def test_thinking_without_a_call_still_counts_as_no_call():
+    reward = build_env_reward_function({"tool_text_mix_penalty": 0.35, "no_tool_call_penalty": 0.5})
+    scores = reward(
+        ["<think>I need the beds first.</think>", "I need the beds first.\n</think>\n\n"],
+        env_passed=[True, True], expected_tool_names=[["beds_list"]] * 2,
+    )
+    assert scores == [0.5, 0.5]
