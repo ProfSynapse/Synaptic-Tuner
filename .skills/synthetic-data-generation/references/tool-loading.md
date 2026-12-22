@@ -44,6 +44,7 @@ environment:
           - arguments: {name: watering}              # matches when the call has these values
             output: {outcome: completed, result: {name: watering}}
             loads: [watering]                        # optional: groups this answer also loads
+    loaded_groups: [planting]        # optional; already loaded when the episode starts (below)
     expected_groups: [watering]      # optional; [] means the task needs no load
     best_path: {tool_calls: 2}       # optional; fewest tool calls (loads included) from the start state
     presentation: {...}              # optional; see below
@@ -59,13 +60,15 @@ is not also in a group (a tool may belong to several groups, for example a page
 reader that a web group and a documents group both load; loading the second
 group adds no duplicate, and a not-loaded answer names the first group that
 lists it); `parameters` are valid JSON Schema objects; group descriptions
-are one line; `expected_groups` name real groups; no unknown keys. Keys that
+are one line; `expected_groups` and `loaded_groups` name real groups, and
+`loaded_groups` names none twice; no unknown keys. Keys that
 look like command execution (`*executor*`, `*command*`, `argv`) are rejected:
 an external tool executor can only be enabled by the person running the job.
 
 ## Runtime behaviour
 
-- Callable at the start: the loader and `starting_tools`.
+- Callable at the start: the loader, `starting_tools` and the tools of
+  `loaded_groups`.
 - A valid loader call answers with the group's schemas. Loaded tools become
   callable from the **next** assistant turn, in that episode only.
 - With tool loading on, the declared tools are the whole tool surface. Any other
@@ -105,8 +108,8 @@ Where they show up:
 - Row metadata: `metadata.environment.tool_loading` with `loaded_groups`,
   `expected_groups`, `counts` per kind and `events`; each step in
   `episode_trace.steps[*].tool_loading_events`. Issue codes are
-  `tool_loading.<kind>`. Mid-conversation episodes add `start_loaded_groups`
-  and `history_events` (never counted). With `expected_groups` or
+  `tool_loading.<kind>`. Mid-conversation episodes add `start_loaded_groups`,
+  `start_groups_used` and `history_events` (never counted). With `expected_groups` or
   `best_path` the summary adds `efficiency` (below).
 - In-loop judge prompts: `{tool_loading_json}` (summary so far, including
   `efficiency`), plus `{environment_step_json}`.
@@ -291,7 +294,7 @@ Projection (`--sft-projection per_turn`) for these episodes:
 
 `best_path.tool_calls` is the fewest tool calls, loads included, that finish
 the task from the episode's start state. Count only live turns: groups loaded
-in the history are already there. The summary's `efficiency` block reports:
+at the start are already there. The summary's `efficiency` block reports:
 
 | Field | Meaning |
 |---|---|
@@ -306,40 +309,82 @@ in the history are already there. The summary's `efficiency` block reports:
 ## Mid-conversation starts
 
 Most examples should start cold: only the loader and `starting_tools`, so the
-model learns to find the tools a task needs. A smaller share should start
-part-way through a conversation, with some groups already loaded and a new
-request that may need more. Put the earlier turns in `environment.history`:
+model learns to find the tools a task needs. A smaller share should start in
+the middle of a conversation, with some groups already loaded and a new request
+that may need more. Three questions describe such a start:
+
+| Question | Answer |
+|---|---|
+| What do the earlier turns show? | `environment.history` |
+| What is already loaded? | `tool_loading.loaded_groups`, then every group the history loads |
+| What does the grader count? | only what the model does after that |
 
 ```yaml
 environment:
+  tool_loading:
+    loaded_groups: [planting]        # loaded before the first turn shown here
+    expected_groups: [planting, watering]
   history:
     - user: What is planted in bed-1 at the moment?
-    - tool_calls:
-        - {name: load_tool_group, arguments: {group: planting}}
     - tool_calls:
         - {name: planting_list_crops, arguments: {bed: bed-1}}
     - assistant: Bed-1 has tomato and basil.
 ```
 
-- Each item has one key: `user` (text), `assistant` (text) or `tool_calls`
-  (one assistant turn calling the listed tools). It must start with `user`.
+### What the earlier turns show
+
+- Each `history` item has one key: `user` (text), `assistant` (text) or
+  `tool_calls` (one assistant turn calling the listed tools). It must start with
+  `user`.
 - The history is replayed through the real environment before the first live
-  turn, so the earlier tool results are the real ones (including the loaded
-  schemas) and the runtime and loaded groups are where the history leaves
-  them. It goes between the system prompt and the generated request.
+  turn, so the earlier tool results are the real ones and the runtime is where
+  the history leaves it. It goes between the system prompt and the generated
+  request.
 - Every replayed turn must run cleanly; a call before its group is loaded,
-  wrong arguments or a group loaded twice fails the example before any model
-  call (`EnvironmentHistoryError`). History loads are never judged against
-  `expected_groups`.
-- History turns are never scored: they are kept out of the counts, live tool
-  calls, `tool_called` assertions and `best_path`.
+  wrong arguments or a group loaded twice fails the example
+  (`EnvironmentHistoryError`).
 - Write the scenario's `user` prompt as a follow-up to the history.
 - With `delivery: tool_list` the history is native: each earlier tool call is
   an assistant `tool_calls` message followed by one `tool` message per call
   (traced as `history_tool_result`) carrying the same compact answer a live
-  call gets, and the first live request's tool list already includes the
-  groups the history loaded. History assistant turns carry no reasoning.
-  Example: `tool_loading_garden_midstream_tool_list` (native teacher).
+  call gets. History assistant turns carry no reasoning.
+
+### What is already loaded
+
+- **The load is part of the shown turns:** let the history call the loader.
+- **The load happened before them,** or the application doesn't show old loads
+  to the model: name the group in `loaded_groups`. The model sees no load, and
+  the history may use the group's tools straight away.
+- Don't do both for one group: the history would load it a second time, which
+  is refused.
+- `loaded_groups` come first, in the order given, then the groups the history
+  loads. With `delivery: tool_list` their tools follow the loader in the first
+  request's tool list. In the other deliveries `{tool_catalogue}` lists the
+  tools of `loaded_groups` with the ones callable now.
+- `loaded_groups` also works without a history. The model then has tools that
+  nothing explains, so prefer to give both.
+
+### What the grader counts
+
+Only live turns count. History turns stay out of the counts, live tool calls,
+`tool_called` assertions and `best_path`, and nothing loaded at the start is
+judged against `expected_groups`. The summary tells these apart:
+
+| What the model did | Where it shows |
+|---|---|
+| Loaded what it needed | a `load` event; `efficiency.missing_loads` names needed groups it never loaded |
+| Used what was already there | `start_groups_used`: start groups with a tool that a live call ran successfully |
+| Left something unused that was there | in `start_loaded_groups`, not in `start_groups_used` |
+| Loaded again what was already there | `needless_load` for a group in `start_loaded_groups` |
+| Loaded something it didn't need | `wrong_group`, or `needless_load` with `expected_groups: []` |
+
+To require that the model uses a loaded group, add a `tool_called` assertion. A
+`group_loaded` assertion for such a group passes from the start, so it proves
+nothing.
+
+Examples: `tool_loading_garden_midstream` (the history shows the load),
+`tool_loading_garden_midstream_tool_list` (the same, native teacher) and
+`tool_loading_garden_midstream_loaded` (loaded before the shown turns).
 
 Set the mix with generation targets, for example
 [targets_tool_loading_mix_example.json](../../../SynthChat/config/targets_tool_loading_mix_example.json)

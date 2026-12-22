@@ -174,6 +174,7 @@ _TOP_LEVEL_KEYS = {
     "enabled",
     "loader",
     "starting_tools",
+    "loaded_groups",
     "groups",
     "tools",
     "expected_groups",
@@ -349,6 +350,9 @@ class ToolLoadingConfig:
     # Tool calls (loads included) in the scenario's best path, counted from
     # the first live turn. ``None`` when the scenario does not state one.
     best_path_tool_calls: Optional[int] = None
+    # Groups an earlier part of the conversation loaded, before anything the
+    # episode shows.
+    loaded_groups: Tuple[str, ...] = ()
 
     # -- construction -----------------------------------------------------
 
@@ -406,6 +410,11 @@ class ToolLoadingConfig:
                             f"tool_loading.tools.{spec.name}.answers[{index}].loads names unknown group '{name}'"
                         )
 
+        loaded = _string_list(raw.get("loaded_groups", []), "tool_loading.loaded_groups")
+        for name in loaded:
+            if name not in groups:
+                raise ToolLoadingConfigError(f"tool_loading.loaded_groups names unknown group '{name}'")
+
         expected_raw = raw.get("expected_groups")
         expected: Optional[Tuple[str, ...]] = None
         if expected_raw is not None:
@@ -427,6 +436,7 @@ class ToolLoadingConfig:
             expected_groups=expected,
             presentation=presentation,
             best_path_tool_calls=_parse_best_path(raw.get("best_path")),
+            loaded_groups=tuple(loaded),
         )
         if config.tool_list_delivery:
             _check_tool_list_templates(config)
@@ -520,7 +530,10 @@ class ToolLoadingConfig:
         return json.dumps({self.loader.group_argument: group}, ensure_ascii=False)
 
     def render_catalogue(self) -> str:
-        """Model-facing catalogue: starting tools (with schemas) plus one line per group."""
+        """Model-facing catalogue: tools callable at the start (with schemas) plus one line per group."""
+        callable_now = [self.loader.name, *self.starting_tools]
+        for name in self.loaded_groups:
+            callable_now.extend(self.groups[name].tools)
         group_lines = [
             _fill(self.presentation.group_line_template, {"group": group.name, "description": group.description})
             for group in self.groups.values()
@@ -528,7 +541,7 @@ class ToolLoadingConfig:
         return _fill(
             self.presentation.catalogue_template,
             {
-                "starting_tools": self.render_tools([self.loader.name, *self.starting_tools]),
+                "starting_tools": self.render_tools(list(dict.fromkeys(callable_now))),
                 "loader_name": self.loader.name,
                 "group_argument": self.loader.group_argument,
                 "loader_args_example": self.loader_args_example(),
@@ -652,20 +665,22 @@ class ToolLoadingSession:
     a turn are pending until ``end_turn`` commits them, so loaded tools are
     callable from the next turn.
 
-    A mid-conversation episode first replays scripted earlier turns
-    (``begin_turn(0, history=True)``). Their loads set the start state, are
-    never judged against ``expected_groups`` and are kept in
-    ``history_events``, apart from the scored ``events``.
+    A mid-conversation episode starts with the config's ``loaded_groups``
+    loaded, then replays any scripted earlier turns
+    (``begin_turn(0, history=True)``). Together they set the start state
+    (``start_loaded``). Loads in the replayed turns are never judged against
+    ``expected_groups`` and are kept in ``history_events``, apart from the
+    scored ``events``.
     """
 
     def __init__(self, config: ToolLoadingConfig):
         self.config = config
-        self.loaded: List[str] = []
+        self.loaded: List[str] = list(config.loaded_groups)
         self.pending: List[str] = []
         self.events: List[ToolLoadingEvent] = []
         self.history_events: List[ToolLoadingEvent] = []
         # Groups already loaded when the first live turn starts.
-        self.start_loaded: List[str] = []
+        self.start_loaded: List[str] = list(config.loaded_groups)
         self.in_history = False
         self.turn_index = 0
         self._turn_event_start = 0
@@ -729,8 +744,8 @@ class ToolLoadingSession:
     def signature(self) -> str:
         return json.dumps(sorted(self.loaded))
 
-    def summary(self, tool_calls: Optional[int] = None) -> Dict[str, Any]:
-        """Episode summary. ``tool_calls`` is the number of live tool calls."""
+    def summary(self, executed_tools: Sequence[ExecutedToolCall]) -> Dict[str, Any]:
+        """Episode summary. ``executed_tools`` are the live tool calls, blocked and failed ones included."""
         counts = {kind: 0 for kind in EVENT_KINDS}
         for event in self.events:
             counts[event.kind] += 1
@@ -742,13 +757,17 @@ class ToolLoadingSession:
         }
         if self.history_events or self.start_loaded:
             summary["start_loaded_groups"] = list(self.start_loaded)
+            ran = {call.name for call in executed_tools if call.status == "ok"}
+            summary["start_groups_used"] = [
+                group for group in self.start_loaded if not ran.isdisjoint(self.config.groups[group].tools)
+            ]
             summary["history_events"] = [event.to_dict() for event in self.history_events]
-        efficiency = self._efficiency(counts, tool_calls)
+        efficiency = self._efficiency(counts, len(executed_tools))
         if efficiency is not None:
             summary["efficiency"] = efficiency
         return summary
 
-    def _efficiency(self, counts: Mapping[str, int], tool_calls: Optional[int]) -> Optional[Dict[str, Any]]:
+    def _efficiency(self, counts: Mapping[str, int], tool_calls: int) -> Optional[Dict[str, Any]]:
         """How close the live turns came to the scenario's best path.
 
         Needs ``expected_groups`` or ``best_path``. Groups loaded before the
@@ -767,7 +786,7 @@ class ToolLoadingSession:
             required = [group for group in expected if group not in self.start_loaded]
             efficiency["required_loads"] = required
             efficiency["missing_loads"] = [group for group in required if group not in self.loaded]
-        if best is not None and tool_calls is not None:
+        if best is not None:
             efficiency["tool_calls"] = tool_calls
             efficiency["best_tool_calls"] = best
             efficiency["excess_tool_calls"] = max(0, tool_calls - best)

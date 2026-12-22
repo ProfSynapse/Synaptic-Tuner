@@ -185,7 +185,7 @@ def test_answer_loads_count_toward_the_groups_a_task_needs():
     try:
         session.execute_response(_response(_call("guide_open", {"name": "drawing"})))
         session.execute_response(_response(_call("drawing_create", {"text": "a cat"})))
-        efficiency = session.tool_loading.summary(tool_calls=2)["efficiency"]
+        efficiency = session.tool_loading.summary(session.executed_tools)["efficiency"]
         assert efficiency["missing_loads"] == []
         assert efficiency["extra_loads"] == 0
         assert efficiency["excess_tool_calls"] == 0

@@ -425,7 +425,7 @@ class EnvironmentSession:
             snapshot=snapshot,
             episode_trace=trace,
             tool_loading=(
-                None if self.tool_loading is None else self.tool_loading.summary(tool_calls=len(self.executed_tools))
+                None if self.tool_loading is None else self.tool_loading.summary(self.executed_tools)
             ),
             episode_id=self.episode_id,
         )

@@ -160,6 +160,9 @@ def play(environment, script, executor=None):
         session.close()
     result = episode.environment_result.to_dict()
     result["snapshot"] = {}  # the runtime's temporary folder
+    # Added to mid-conversation summaries later. Everything else is as before.
+    assert ("start_groups_used" in result["tool_loading"]) is ("history" in environment)
+    result["tool_loading"].pop("start_groups_used", None)
     row = {"metadata": {"environment": result}, "conversation_trace": episode.conversation_trace}
     native = environment["tool_loading"]["presentation"]["delivery"] == "tool_list"
     options = {"reasoning": proj.ReasoningOptions(required="never")} if native else {}
