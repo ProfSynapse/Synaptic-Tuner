@@ -1105,6 +1105,24 @@ def _write_jsonl(path: Path, rows: Iterable[Dict[str, Any]]) -> int:
     return count
 
 
+_HALF_CHARACTER = re.compile("[\ud800-\udfff]")
+
+
+def _without_half_characters(output: str, rows: List[Dict[str, Any]], left_out: Dict[str, List[str]]) -> List[Dict[str, Any]]:
+    """Take out the rows that hold half of a character and name them in ``left_out``.
+
+    A text cut in the middle of an emoji ends in half of a character. One such row makes
+    the whole file unreadable for ``datasets``, so the row stays out of the training file.
+    """
+    kept = []
+    for row in rows:
+        if _HALF_CHARACTER.search(json.dumps(row, ensure_ascii=False)):
+            left_out.setdefault(output, []).append(str(row.get("source_example_id")))
+        else:
+            kept.append(row)
+    return kept
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Project SynthChat rollout artifacts into canonical/KTO/GRPO datasets.")
     parser.add_argument("--input", action="append", required=True, help="Input rollout JSONL artifact. Repeat for multiple files.")
@@ -1301,9 +1319,10 @@ def main() -> int:
                 for new_row in rows[start:]:
                     new_row["metadata"]["try"] = try_link(row["metadata"])
 
+    half_characters: Dict[str, List[str]] = {}
     canonical_count = _write_jsonl(Path(args.canonical_output), canonical_rows)
-    kto_count = _write_jsonl(Path(args.kto_output), kto_rows)
-    grpo_count = _write_jsonl(Path(args.grpo_output), grpo_rows)
+    kto_count = _write_jsonl(Path(args.kto_output), _without_half_characters("kto", kto_rows, half_characters))
+    grpo_count = _write_jsonl(Path(args.grpo_output), _without_half_characters("grpo", grpo_rows, half_characters))
 
     summary: Dict[str, Any] = {
         "canonical_output": str(Path(args.canonical_output)),
@@ -1324,7 +1343,7 @@ def main() -> int:
         # Right answers that mention their feedback, and answers without a verdict.
         summary["left_out_of_training"] = left_out
     if args.sft_output:
-        sft_count = _write_jsonl(Path(args.sft_output), sft_rows)
+        sft_count = _write_jsonl(Path(args.sft_output), _without_half_characters("sft", sft_rows, half_characters))
         summary["sft_output"] = str(Path(args.sft_output))
         summary["sft_count"] = sft_count
         summary["sft_projection"] = args.sft_projection
@@ -1340,10 +1359,13 @@ def main() -> int:
             summary["sft_reasoning"] = reasoning_summary(reasoning_stats)
     if args.dpo_output:
         summary["dpo_output"] = str(Path(args.dpo_output))
-        summary["dpo_count"] = _write_jsonl(Path(args.dpo_output), dpo_rows)
+        summary["dpo_count"] = _write_jsonl(Path(args.dpo_output), _without_half_characters("dpo", dpo_rows, half_characters))
     if filter_set is not None and not filter_set.is_empty:
         summary["filter_config"] = str(Path(args.filter_config))
         summary["filter_stats"] = filter_stats.as_dict()
+    if half_characters:
+        # Rows that would make their training file unreadable. The canonical file keeps them.
+        summary["left_out_with_half_a_character"] = half_characters
     print(json.dumps(summary, indent=2))
     return 0
 

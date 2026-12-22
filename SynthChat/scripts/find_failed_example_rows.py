@@ -15,6 +15,10 @@ canonical output. Without them nothing says which example failed; then
 ``--export`` alone lists the rows whose last thought stops in the middle of a
 sentence, which is only a hint.
 
+It also lists the rows that hold half of a character, as a text cut in the
+middle of an emoji leaves it. An earlier export wrote such rows, and one of
+them makes the whole file unreadable for ``datasets``.
+
 Prints one JSON report and returns 1 when a row was found.
 """
 
@@ -31,7 +35,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from SynthChat.scripts.project_rollout_datasets import _iter_records, _stage_failures  # noqa: E402
+from SynthChat.scripts.project_rollout_datasets import _HALF_CHARACTER, _iter_records, _stage_failures  # noqa: E402
 
 # "run.jsonl:4", "run.jsonl:4:turn2" (SFT), "run.jsonl:4:turn:2" (GRPO) and "run.jsonl:4:try1" (KTO).
 _EXAMPLE_ID = re.compile(r"^(.*?:\d+)(?::(?:turn:?\d+|try\d+))*$")
@@ -78,6 +82,7 @@ def check_export(path: Path, failed: Dict[str, Dict[str, Any]], with_rollouts: b
     rows = 0
     from_failed: List[str] = []
     mid_sentence: List[str] = []
+    half_character: List[str] = []
     with path.open("r", encoding="utf-8") as handle:
         for number, line in enumerate(handle):
             if not line.strip():
@@ -91,10 +96,13 @@ def check_export(path: Path, failed: Dict[str, Dict[str, Any]], with_rollouts: b
             thought = last_thought(row)
             if thought is not None and not _ENDS_A_SENTENCE.search(thought.strip()):
                 mid_sentence.append(row_id)
+            if _HALF_CHARACTER.search(json.dumps(row, ensure_ascii=False)):
+                half_character.append(row_id)
     report: Dict[str, Any] = {"rows": rows}
     if with_rollouts:
         report["rows_from_failed_examples"] = from_failed
     report["last_thought_stops_mid_sentence"] = mid_sentence
+    report["rows_with_half_a_character"] = half_character
     return report
 
 
@@ -113,7 +121,7 @@ def main() -> int:
     if exports:
         report["exports"] = exports
     print(json.dumps(report, indent=2))
-    hit = any(found.get("rows_from_failed_examples") for found in exports.values())
+    hit = any(found.get("rows_from_failed_examples") or found["rows_with_half_a_character"] for found in exports.values())
     return 1 if hit or (failed and not exports) else 0
 
 

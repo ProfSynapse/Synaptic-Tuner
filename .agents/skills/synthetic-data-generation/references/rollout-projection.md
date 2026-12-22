@@ -6,6 +6,8 @@ A rollout is a **quality positive** when its environment passed and nothing in i
 
 An earlier projector only looked at the environment and the reviews, so files it wrote can hold rows from failed examples. [find_failed_example_rows.py](../../../SynthChat/scripts/find_failed_example_rows.py) lists them: `python SynthChat/scripts/find_failed_example_rows.py --rollouts run.jsonl --export sft.jsonl --export grpo.jsonl`. `--rollouts` takes the files `generate` wrote, or the canonical output. Without them it can only list rows whose last thought stops in the middle of a sentence, which is a hint and no proof.
 
+A row that holds half of a character is left out of the SFT, GRPO, DPO and KTO files. A text cut in the middle of an emoji ends in half of a character (`\ud83d` in JSON), and one such row makes the whole file unreadable for `datasets`. The row is refused and not repaired: a `�` in its place would become something the model learns to write, or a prompt the model never saw. The summary names each row under `left_out_with_half_a_character`, by output, and the canonical output keeps the example as it was made. The finder script lists such rows in a file an earlier projector wrote, as `rows_with_half_a_character`.
+
 This reference covers three things:
 
 1. The generic, config-driven **rollout-filter engine** (`--filter-config`)
