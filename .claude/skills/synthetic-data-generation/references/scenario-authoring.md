@@ -233,8 +233,9 @@ It prints one JSON object with exactly the checks it was asked for:
   the command can't tell. `detail` is optional. It is saved for a person, and no model
   gets it: the next try is told only the scenario's `feedback`.
 - If the command crashes, takes too long or prints anything else, all the checks it was
-  asked for end as `error` and generation goes on. The log has what it wrote to stderr;
-  the row doesn't.
+  asked for end as `error` and generation goes on. A key written twice counts as anything
+  else. Half of a character in a `detail`, as a text cut in the middle of an emoji leaves
+  it, is replaced by `�`.
 - In `conversation`, a tool call is `"tool_calls": [{"name": "...", "arguments": {...}}]`
   on the assistant's message, and its result a message with the role `tool`. Turns from
   before this answer have `"earlier": true`. The model's reasoning and the feedback on
@@ -247,6 +248,23 @@ It prints one JSON object with exactly the checks it was asked for:
   conversation and must answer `{"checks": {}}`. A wrong path then stops the run at once.
   So does a check that has no command, or an id that isn't in `checks`.
 - These checks also work without the tool loop.
+
+What leaves Tuner, and where it is kept:
+
+- The request goes to the standard input of the program you named, and nowhere else. It
+  holds the scenario's name, the `episode_id`, the check ids and the whole conversation:
+  the system message, earlier turns, tool calls with their arguments, tool results and
+  replies.
+- The command gets the conversation as it was generated, before any privacy step on the
+  output (`privacy_preprocess.apply_to.generated_output`). With that step on, every
+  check's `detail` goes through it before the row is saved.
+- When the command breaks, up to 2,000 characters of what it wrote to stderr go to the
+  run's log and not into the row. No privacy step looks at the log, and the command may
+  have quoted the conversation there.
+- With reasoning written into the reply's own text, as `rubrics.thinking` does for tool
+  calls, the command sees it.
+- `--resume-tries` doesn't notice that the command or its settings changed since the run
+  was interrupted.
 
 Example: [invoice_checker.py](../../../examples/answer_checker/invoice_checker.py),
 [checker.yaml](../../../examples/answer_checker/checker.yaml).

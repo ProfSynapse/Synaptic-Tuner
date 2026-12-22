@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -47,6 +48,9 @@ PROTOCOL = "synaptic-answer-check/v1"
 CONFIG_KEY = "answer_checker"
 RESULTS = ("pass", "fail", "error")
 _COMMAND_KEYS = {"argv", "timeout_seconds", "max_output_bytes", "max_stderr_bytes", "cwd", "env_passthrough"}
+# Half of a character that takes two units in UTF-16: what is left when a program cuts a text in the middle of
+# an emoji and writes it as JSON. It can't be saved as UTF-8.
+_HALF_CHARACTER = re.compile("[\ud800-\udfff]")
 
 
 @dataclass(frozen=True)
@@ -102,8 +106,12 @@ class AnswerChecker:
             "checks": list(checks),
             "conversation": conversation,
         }
-        # Escaped, so a lone surrogate in a model's text can't break the request.
-        stdout, _ = run_command(self.command, json.dumps(request).encode("ascii"), name="answer checker", about=f"on scenario '{scenario}'")
+        try:
+            # Escaped, so a lone surrogate in a model's text can't break the request.
+            payload = json.dumps(request).encode("ascii")
+        except RecursionError:
+            raise ExternalToolExecutorError(f"answer checker can't be asked on scenario '{scenario}': the conversation is nested too deeply") from None
+        stdout, _ = run_command(self.command, payload, name="answer checker", about=f"on scenario '{scenario}'")
         return _parse_reply(stdout, checks)
 
 
@@ -111,8 +119,21 @@ def _parse_reply(stdout: bytes, checks: Sequence[str]) -> Dict[str, Tuple[str, O
     def malformed(reason: str) -> ExternalToolExecutorError:
         return ExternalToolExecutorError(f"answer checker returned malformed output: {reason}")
 
+    def no_key_twice(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+        found: Dict[str, Any] = {}
+        for key, value in pairs:
+            if key in found:
+                # The last one would count, and nobody could see that there was another.
+                raise _KeyTwice(f"the key {json.dumps(key)} is there twice")
+            found[key] = value
+        return found
+
     try:
-        reply = json.loads(stdout.decode("utf-8"))
+        reply = json.loads(stdout.decode("utf-8"), object_pairs_hook=no_key_twice)
+    except _KeyTwice as exc:
+        raise malformed(str(exc)) from None
+    except RecursionError:
+        raise malformed("stdout is nested too deeply") from None
     except ValueError:
         raise malformed("stdout is not one JSON object in UTF-8") from None
     if not isinstance(reply, dict) or set(reply) != {"checks"} or not isinstance(reply["checks"], dict):
@@ -127,5 +148,10 @@ def _parse_reply(stdout: bytes, checks: Sequence[str]) -> Dict[str, Tuple[str, O
             raise malformed(f"'{check}' needs a result (pass, fail or error) and may have a detail, nothing else")
         if not isinstance(entry.get("detail"), (str, type(None))):
             raise malformed(f"the detail of '{check}' must be a text")
-        results[check] = (entry["result"], entry.get("detail"))
+        detail = entry.get("detail")
+        results[check] = (entry["result"], detail if detail is None else _HALF_CHARACTER.sub("\ufffd", detail))
     return results
+
+
+class _KeyTwice(Exception):
+    pass

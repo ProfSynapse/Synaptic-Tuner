@@ -60,13 +60,15 @@ def _checker(folder, body=CHECKER, checks=("total",), **settings):
     return AnswerChecker.from_mapping(raw)
 
 
-def _run(replies, folder, checker, *, checks=(TOTAL,), validator=None, scenario=None, tries=2):
+def _run(replies, folder, checker, *, checks=(TOTAL,), validator=None, scenario=None, tries=2, prepare=None):
     scenario = scenario or ScenarioLoader(SCENARIOS).get_scenario(NATIVE_SCENARIO)
     judge = {"max_retries": 1, "rubric": "garden_reply", "tries": tries}
     scenario = {**scenario, "final_judge": {"checks": list(checks), "judge": judge}}
     with fake_openai_server(replies) as (port, seen, pending):
         generator = _generator(port, folder, folder / "run.jsonl", validator)
         generator.answer_checker = checker
+        if prepare:
+            prepare(generator)
         result = generator.generate_single(scenario_key="watering", scenario=scenario, max_iterations=1, randomize_params=False)
     assert pending == []
     return result, [json.dumps(request["body"], ensure_ascii=False) for request in seen]
@@ -120,6 +122,15 @@ BROKEN = {
     "another check": ("print('{\"checks\": {\"total\": {\"result\": \"pass\"}, \"x\": {\"result\": \"pass\"}}}')", "answered"),
     "unknown result": ("print('{\"checks\": {\"total\": {\"result\": \"ok\"}}}')", "'total' needs a result"),
     "detail not text": ("print('{\"checks\": {\"total\": {\"result\": \"fail\", \"detail\": 1}}}')", "detail of 'total' must be a text"),
+    # The last one would have counted: a fail turned into a pass.
+    "check twice": (
+        "print('{\"checks\": {\"total\": {\"result\": \"fail\"}, \"total\": {\"result\": \"pass\"}}}')",
+        'the key "total" is there twice',
+    ),
+    "result twice": ("print('{\"checks\": {\"total\": {\"result\": \"fail\", \"result\": \"pass\"}}}')", 'the key "result" is there twice'),
+    "checks twice": ("print('{\"checks\": {}, \"checks\": {\"total\": {\"result\": \"pass\"}}}')", 'the key "checks" is there twice'),
+    "nested too deeply": ("print('{\"checks\": ' + '[' * 200000)", "nested too deeply"),
+    "half a character in a key": ("print('{\"checks\": {\"\\\\ud83d\": {\"result\": \"pass\"}}}')", "answered ["),
     "too slow": ("import time; time.sleep(30)", "timed out after 1s"),
 }
 
@@ -147,6 +158,57 @@ def test_the_command_also_checks_answers_without_the_tool_loop(folder):
     _run(["When?", "At 07:00.", _verdict(1.0)], folder, _checker(folder), scenario=PLAIN)
     [request] = _requests(folder)
     assert request["episode_id"] is None and request["conversation"][-1] == {"role": "assistant", "content": "At 07:00."}
+
+
+HALF_EMOJI = 'print(\'{"checks": {"total": {"result": "fail", "detail": "cut here \\\\ud83d"}}}\')'
+
+
+def test_half_a_character_in_a_detail_is_replaced_and_the_verdict_stays(folder):
+    # What JSON.stringify writes for a text cut in the middle of an emoji. It can't be saved as UTF-8.
+    result, _ = _run([USER, *BAD_REPLIES, _verdict(1.0), *BAD_REPLIES, _verdict(1.0)], folder, _checker(folder, HALF_EMOJI))
+    one, two = result.example["metadata"]["tries"]["attempts"]
+    assert (one["verdict"], two["verdict"]) == ("failed", "failed")
+    assert [check["detail"] for check in _checks(result.example)] == ["cut here \ufffd"]
+    json.dumps(result.example, ensure_ascii=False).encode("utf-8")
+
+
+def test_a_conversation_that_can_not_be_sent_is_no_verdict(folder):
+    checker = _checker(folder)
+    deep: list = []
+    for _ in range(100_000):
+        deep = [deep]
+    with pytest.raises(ExternalToolExecutorError, match="nested too deeply"):
+        checker.run(["total"], scenario="s", episode_id=None, conversation=[{"role": "assistant", "content": "", "tool_calls": deep}])
+    written = "[" * 100_000
+    trace = [{"role": "assistant", "kind": "assistant_response", "raw": {"tool_calls": [{"function": {"name": "a", "arguments": written}}]}}]
+    assert plain_conversation({"conversation_trace": trace})[0]["tool_calls"] == [{"name": "a", "arguments": written}]
+
+
+class _HidesTheTime:
+    profile_name = "mask_only"
+
+    def sanitize_payload(self, payload, *, scope_key=None):
+        def walk(value):
+            if isinstance(value, str):
+                return value.replace("07:00", "[TIME]")
+            if isinstance(value, list):
+                return [walk(item) for item in value]
+            return {key: walk(item) for key, item in value.items()} if isinstance(value, dict) else value
+
+        return walk(payload), [{"path": "somewhere", "detection": {"labels": ["time"], "span_count": 1}}]
+
+
+def test_a_detail_goes_through_the_privacy_step_of_the_output(folder):
+    def scrub_the_output(generator):
+        generator._privacy_settings = {"enabled": True, "profile": "mask_only", "apply_to": {"generated_output": True}}
+        generator._privacy_preprocessor_factory = lambda **_: _HidesTheTime()
+
+    fails = {**SAYS_BED, "assertion": {"type": "file_contains", "path": "nope.md", "text": "07:00"}}
+    for prepare, detail in ((scrub_the_output, "secret detail [TIME]"), (None, "secret detail 07:00")):
+        result, _ = _run([USER, *BAD_REPLIES, _verdict(1.0)], folder, _checker(folder), checks=(TOTAL, fails), tries=1, prepare=prepare)
+        command, assertion = _checks(result.example)
+        assert command["detail"] == detail and command["result"] == "fail"
+        assert ("07:00" in json.dumps([result.example["conversations"], assertion])) is (prepare is None)
 
 
 def test_the_command_only_runs_for_a_scenario_that_asks(folder):
@@ -233,32 +295,59 @@ def test_a_command_that_can_not_answer_stops_the_run_before_it_starts(folder):
         AnswerChecker.from_mapping({"argv": [str(folder / "no_program")], "checks": ["total"]}).try_out()
 
 
-@pytest.mark.parametrize("number_of_workers", [1, 2])
-def test_the_flag_reaches_the_run_and_its_workers(folder, monkeypatch, number_of_workers):
+def _cli(folder, monkeypatch, replies, *, body=CHECKER, workers=1, tries=1, examples=1):
+    """A whole ``generate`` run with the flag. Returns the rows it wrote."""
     from SynthChat import run
     from shared.llm.providers.lmstudio import LMStudioClient
 
     scenarios = folder / "scenarios"
     scenarios.mkdir()
-    judged = {"checks": [TOTAL], "judge": {"rubric": "garden_reply", "max_retries": 1}}
+    judged = {"checks": [TOTAL], "judge": {"rubric": "garden_reply", "max_retries": 1, "tries": tries}}
     (scenarios / "s.yaml").write_text(yaml.safe_dump({"scenarios": {"plain": {**PLAIN, "final_judge": judged}}}), encoding="utf-8")
-    checker = _checker(folder)
+    checker = _checker(folder, body)
     settings = {"argv": list(checker.command.argv), "checks": ["total"]}
     (folder / "checker.yaml").write_text(yaml.safe_dump({"answer_checker": settings}), encoding="utf-8")
     targets = folder / "targets.json"
-    targets.write_text(json.dumps({"plain": 1}), encoding="utf-8")
+    targets.write_text(json.dumps({"plain": examples}), encoding="utf-8")
     output = folder / "out.jsonl"
-    with fake_openai_server(["When?", "At 07:00.", _verdict(1.0)]) as (port, _, pending):
+    with fake_openai_server(replies) as (port, _, pending):
         monkeypatch.setattr(run, "create_llm_client", lambda *_, **__: LMStudioClient(host="127.0.0.1", port=port, model="m"))
         monkeypatch.setattr(sys, "argv", [
             "run", "generate", "--scenarios-dir", str(scenarios), "--rubrics-dir", str(folder), "--output", str(output),
-            "--targets-file", str(targets), "--workers", str(number_of_workers), "--answer-checker-config", str(folder / "checker.yaml"),
+            "--targets-file", str(targets), "--workers", str(workers), "--answer-checker-config", str(folder / "checker.yaml"),
         ])
         run.main()
     assert pending == []
-    [row] = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines() if '"conversations"' in line]
+    return [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines() if '"conversations"' in line]
+
+
+@pytest.mark.parametrize("number_of_workers", [1, 2])
+def test_the_flag_reaches_the_run_and_its_workers(folder, monkeypatch, number_of_workers):
+    [row] = _cli(folder, monkeypatch, ["When?", "At 07:00.", _verdict(1.0)], workers=number_of_workers)
     assert _checks(row) == [{"id": "total", "name": TOTAL["name"], "result": "pass", "detail": None}]
     assert len(_requests(folder)) == 2  # the request without checks, and the answer
+
+
+# The command answers the request without checks, so the run starts, and then this to every answer.
+_AFTER_THE_FIRST = 'import json, sys\nif not json.load(sys.stdin)["checks"]:\n    print(\'{"checks": {}}\')\n    sys.exit()\n'
+ANSWER = ["Hm.", "At 09:00.", _verdict(1.0)]
+
+
+def test_a_run_with_tries_saves_a_detail_with_half_a_character_and_goes_on(folder, monkeypatch):
+    two_tries = [*ANSWER, *ANSWER[:2], _verdict(1.0, **CLEAN)]
+    rows = _cli(folder, monkeypatch, two_tries * 2, body=_AFTER_THE_FIRST + HALF_EMOJI, tries=2, examples=2)
+    assert len(rows) == 2 and not (folder / "out.jsonl.tries.ndjson").exists()
+    for row in rows:
+        assert [attempt["verdict"] for attempt in row["metadata"]["tries"]["attempts"]] == ["failed", "failed"]
+        assert _checks(row)[0]["detail"] == "cut here \ufffd"
+
+
+@pytest.mark.parametrize("tries", [1, 2])
+def test_a_run_goes_on_after_a_reply_that_is_nested_too_deeply(folder, monkeypatch, tries):
+    rows = _cli(folder, monkeypatch, [*ANSWER, *ANSWER], body=_AFTER_THE_FIRST + "print('[' * 200000)", tries=tries, examples=2)
+    assert [(check["result"], check["detail"]) for row in rows for check in _checks(row)] == [
+        ("error", "answer checker returned malformed output: stdout is nested too deeply")
+    ] * 2
 
 
 # ---------------------------------------------------------------------------

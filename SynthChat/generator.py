@@ -1571,6 +1571,7 @@ class SynthChatGenerator:
             scenario_key=scenario_key,
             scenario=scenario,
             example=example,
+            checks=(stage_reviews.get("final") or {}).get("checks") or [],
         )
         if source_doc is not None:
             example["metadata"]["source_doc"] = source_doc
@@ -2137,6 +2138,7 @@ class SynthChatGenerator:
         scenario_key: str,
         scenario: Dict[str, Any],
         example: Dict[str, Any],
+        checks: Sequence[Dict[str, Any]] = (),
     ) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
         if not bool((self._privacy_settings.get("apply_to") or {}).get("generated_output", False)):
             return example, None
@@ -2149,6 +2151,10 @@ class SynthChatGenerator:
         for field_name in ("conversations", "conversation_trace"):
             if field_name in example:
                 payload[field_name] = deepcopy(example[field_name])
+        # A check's detail may quote the conversation, and is saved in the row with it.
+        with_detail = [check for check in checks if isinstance(check.get("detail"), str)]
+        if with_detail:
+            payload["check_details"] = [check["detail"] for check in with_detail]
         if not payload:
             return example, None
 
@@ -2156,6 +2162,8 @@ class SynthChatGenerator:
             payload,
             scope_key=f"{scenario_key}:generated_output",
         )
+        for check, detail in zip(with_detail, sanitized_payload.pop("check_details", [])):
+            check["detail"] = detail
         for field_name, value in sanitized_payload.items():
             example[field_name] = value
         return example, self._summarize_privacy_reports(profile_name=profile_name, reports=reports)
