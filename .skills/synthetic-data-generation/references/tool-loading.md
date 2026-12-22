@@ -491,7 +491,8 @@ external_tool_executor:
   id, the same for every call of one episode (its history included) and new for
   every other episode, proof run or attempt. A command that keeps state can then
   give each one its own clean world. It is saved as
-  `metadata.environment.episode_id`. Nothing tells the command when an episode
+  `metadata.environment.episode_id` and left out of every judge, improver and
+  model prompt. Nothing tells the command when an episode
   ends, so let it drop old state itself.
 
 Only calls that pass the gate (tool loaded, arguments valid against the

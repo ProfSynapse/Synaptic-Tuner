@@ -7,6 +7,7 @@ import json
 import re
 from typing import Any, Dict, Optional
 from .base import ScopeHandler
+from ...template_utils import environment_for_prompt
 
 
 class ResponseHandler(ScopeHandler):
@@ -213,7 +214,9 @@ class ResponseHandler(ScopeHandler):
             "user_request": user_request,
             "original_tool_calls": tool_calls_json,
             "thinking_content": thinking_content or "",
-            "environment_result_json": json.dumps((prompt_context or {}).get("environment_result") or {}, indent=2),
+            "environment_result_json": json.dumps(
+                environment_for_prompt((prompt_context or {}).get("environment_result")), indent=2
+            ),
             "environment_issue_summary": str((prompt_context or {}).get("environment_issue_summary") or ""),
             "environment_passed": (
                 str((prompt_context or {}).get("environment_passed"))

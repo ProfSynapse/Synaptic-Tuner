@@ -125,6 +125,17 @@ def _render_template_object(value: Any, template_vars: Dict[str, str], task_cont
     return deepcopy(value)
 
 
+def environment_for_prompt(result: Any) -> Any:
+    """An environment result as a judge or improver may read it.
+
+    ``episode_id`` is for the external tool command and the saved record. It is
+    random, so in a prompt it would only be noise that differs every time.
+    """
+    if not isinstance(result, dict):
+        return result or {}
+    return {key: value for key, value in result.items() if key != "episode_id"}
+
+
 def _make_json_safe(value: Any) -> Any:
     if isinstance(value, dict):
         return {str(key): _make_json_safe(item) for key, item in value.items()}
