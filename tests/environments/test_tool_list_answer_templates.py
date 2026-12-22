@@ -311,6 +311,25 @@ def test_every_default_message_uses_only_its_own_placeholders(recwarn):
     assert not recwarn.list
 
 
+def test_placeholders_in_the_apps_own_config_text_are_filled():
+    block = _library({"delivery": "tool_list"})["tool_loading"]
+    block["loader"]["description"] = "Load a group.\n{groups}\nor {groups_csv}"
+    block["presentation"]["loader_description_template"] = "{intro}"
+    # {groups} belongs to this template; {groups_csv} never did.
+    description = ToolLoadingConfig.from_mapping(block).tool_list_loader().description
+    assert description == "Load a group.\n- prestamos: Prestar libros.\nor {groups_csv}"
+
+    block["presentation"] = {"delivery": "tool_result", "loaded_template": "{description}\n{tools}"}
+    block["loader"]["description"] = "Load one of: {groups_csv}"
+    block["groups"]["prestamos"]["description"] = "Loans, with {tool_names_csv}. Not {group}."
+    config = ToolLoadingConfig.from_mapping(block)
+    assert "Load one of: prestamos" in config.render_catalogue()
+    loaded = config.render_loaded("prestamos", config.presentation.loaded_template)
+    # Each value is filled by the ones after it, as it always was.
+    assert loaded.startswith("Loans, with prestar_libro, leer_ficha. Not {group}.")
+    assert "- prestamos: Loans, with {tool_names_csv}. Not {group}." in config.render_catalogue()
+
+
 def test_a_made_up_tool_name_is_never_filled_in():
     presentation = {
         "delivery": "tool_list",

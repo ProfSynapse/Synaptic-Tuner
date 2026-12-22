@@ -546,8 +546,10 @@ class ToolLoadingConfig:
             "loader_name": self.loader.name,
             "groups_csv": ", ".join(self.groups),
         }
-        base.update(values)
-        return _fill(self.presentation.messages[key], base)
+        # The names in a call, and a schema problem that quotes its arguments.
+        run_time = {name: value for name, value in values.items() if name in {"tool", "group", "problems"}}
+        base.update({name: value for name, value in values.items() if name not in run_time})
+        return _fill(self.presentation.messages[key], base, run_time)
 
     def tool_list_answer(self, answer: str, **details: Any) -> str:
         """The tool-role text for one answer (tool_list delivery); see :meth:`answer_values`."""
@@ -1426,13 +1428,18 @@ def _is_json(text: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def _fill(template: str, values: Mapping[str, str]) -> str:
+def _fill(template: str, values: Mapping[str, str], run_time: Mapping[str, str] = {}) -> str:
     """Replace ``{key}`` for known keys only, leaving every other brace alone.
 
-    One pass: braces inside a value, such as a tool name the model made up,
-    are never filled.
+    Values from the config may hold placeholders of their own (a loader
+    description with ``{groups_csv}``), and those are filled too, each by the
+    values after it. ``run_time`` values, which the model may have written, go
+    in last and together: braces inside a made-up tool name are never filled.
     """
-    return re.sub(r"\{(\w+)\}", lambda match: str(values.get(match.group(1), match.group(0))), template)
+    result = template
+    for key, value in values.items():
+        result = result.replace("{" + key + "}", str(value))
+    return re.sub(r"\{(\w+)\}", lambda match: str(run_time.get(match.group(1), match.group(0))), result)
 
 
 # {name} is a placeholder; {{name}} is the literal text {name}.
