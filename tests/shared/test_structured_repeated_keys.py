@@ -1,7 +1,6 @@
 """A structured reply with a key written twice is refused by every provider, and asked for again."""
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
