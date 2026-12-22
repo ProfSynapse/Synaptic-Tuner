@@ -14,7 +14,7 @@ Architecture:
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional, Any, Tuple, Mapping, Sequence
+from typing import Callable, Dict, List, Optional, Any, Tuple, Mapping, Sequence
 from dataclasses import dataclass
 from copy import deepcopy
 from shared.validation.parsing.configured_formats import build_wrapper_specs
@@ -35,6 +35,7 @@ from .targets import (
     _normalize_target_spec,
     _apply_stage_review_result,
 )
+from .tries import run_tries, shown_before_answer, try_settings, with_guidance
 from .workspace.renderer import render_workspace_prompt
 from shared.environments.history import parse_history
 from shared.environments.proof import check_proof
@@ -1055,6 +1056,71 @@ class SynthChatGenerator:
             )
             _apply_stage_review_result(stage_failures, stage_reviews, "user_generation", review)
 
+        # Everything up to here is the job; everything after it is the answer.
+        # A failed answer is generated again from this same point.
+        def generate_answer(guidance: Optional[str]) -> GenerationResult:
+            return self._generate_answer(
+                scenario_key=scenario_key,
+                scenario=scenario,
+                example=deepcopy(example),
+                render_prompt=render_prompt,
+                user_content=user_content,
+                max_iterations=max_iterations,
+                randomize_params=randomize_params,
+                environment_mode=environment_mode,
+                generated_environment=generated_environment,
+                resolved_environment_config=deepcopy(resolved_environment_config),
+                resolved_system_context=deepcopy(resolved_system_context),
+                resolved_task_context=deepcopy(resolved_task_context),
+                derived_task_spec=derived_task_spec,
+                stage_failures=list(stage_failures),
+                stage_reviews=deepcopy(stage_reviews),
+                total_iterations=total_iterations,
+                rollout_metadata=rollout_metadata,
+                doc_context=doc_context,
+                doc_seed=doc_seed,
+                guidance=guidance,
+            )
+
+        return run_tries(
+            try_settings(scenario),
+            generate=generate_answer,
+            load_rubric=lambda: self._load_judge_rubric(scenario["final_judge"]["judge"]["rubric"]),
+            shown=shown_before_answer(example["conversations"], resolved_environment_config),
+        )
+
+    def _generate_answer(
+        self,
+        *,
+        scenario_key: str,
+        scenario: Dict[str, Any],
+        example: Dict[str, Any],
+        render_prompt: Callable[[str], str],
+        user_content: str,
+        max_iterations: int,
+        randomize_params: bool,
+        environment_mode: str,
+        generated_environment: Dict[str, Any],
+        resolved_environment_config: Optional[Dict[str, Any]],
+        resolved_system_context: Optional[Dict[str, Any]],
+        resolved_task_context: Optional[Dict[str, Any]],
+        derived_task_spec: Any,
+        stage_failures: List[str],
+        stage_reviews: Dict[str, Any],
+        total_iterations: int,
+        rollout_metadata: Optional[Dict[str, Any]],
+        doc_context: Optional[DocFile],
+        doc_seed: Optional[Dict[str, Any]],
+        guidance: Optional[str] = None,
+    ) -> GenerationResult:
+        """One try at the whole answer: thinking, response or episode, then the final review.
+
+        ``guidance`` is private to the generating model. It is part of its
+        instructions, never of the conversation, the trace or what a judge sees.
+        """
+        prompts = scenario.get("prompts", {})
+        scenario_rubrics = scenario.get("rubrics", {})
+
         # Stage 3: Thinking (if rubrics.thinking specified)
         thinking_rubrics = scenario_rubrics.get("thinking", [])
         thinking_content = None
@@ -1066,7 +1132,7 @@ class SynthChatGenerator:
                 thinking_context = self._build_assistant_context(example, scenario)
                 self._log_stage(scenario_key, "thinking", "start")
                 thinking_content = self._call_llm(
-                    f"{thinking_context}\n\n{thinking_prompt}",
+                    with_guidance(f"{thinking_context}\n\n{thinking_prompt}", guidance),
                     randomize_params,
                     trace_label=f"{scenario_key}:thinking",
                     llm_clients=self._get_stage_llm_clients(scenario.get("thinking_generation")),
@@ -1123,6 +1189,7 @@ class SynthChatGenerator:
                 quality_rubric=derived_task_spec.quality_rubric,
                 thinking_content=thinking_content,
                 stage_failures=stage_failures,
+                guidance=guidance,
             )
         else:
             assistant_context = self._build_assistant_context(example, scenario)
@@ -1136,7 +1203,7 @@ class SynthChatGenerator:
                 scenario=scenario,
                 system_context=resolved_system_context or {},
                 assistant_context=assistant_context,
-                assistant_prompt=assistant_prompt,
+                assistant_prompt=with_guidance(assistant_prompt, guidance),
                 randomize_params=randomize_params,
                 trace_label=f"{scenario_key}:assistant",
             )
@@ -1406,7 +1473,8 @@ class SynthChatGenerator:
         )
 
     def _check_judge_rubrics(self, scenario: Dict[str, Any]) -> None:
-        """Fail before any model call when a judge names a rubric it cannot use."""
+        """Fail before any model call when a judge names a rubric it cannot use, or bad tries."""
+        try_settings(scenario)
         turn_vars = build_turn_judge_template_vars(
             scenario_key="", scenario={}, assistant_prompt="", system_context={}, task_context={},
             hard_requirements=[], quality_rubric=[], turn_payload={},
@@ -1510,6 +1578,7 @@ class SynthChatGenerator:
         quality_rubric: List[str],
         thinking_content: Optional[str],
         stage_failures: List[str],
+        guidance: Optional[str] = None,
     ) -> Tuple[Dict[str, Any], Dict[str, Any], Optional[Dict[str, Any]]]:
         """Generate a multi-turn agentic rollout using the shared episode runner."""
         return generate_agentic_episode(
@@ -1537,6 +1606,7 @@ class SynthChatGenerator:
             call_llm_structured=self._call_llm_structured,
             logger=self.logger,
             load_rubric=self._load_judge_rubric,
+            guidance=guidance,
         )
 
     def _build_turn_judge(

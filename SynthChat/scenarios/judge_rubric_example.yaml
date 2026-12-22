@@ -7,7 +7,7 @@
 # .skills/synthetic-data-generation/references/rubric-authoring.md.
 
 scenarios:
-  library_helpdesk_rubric_judge:
+  library_helpdesk_rubric_judge: &library_helpdesk
     type: tool
     environment_mode: provided
     tool_call_format: openai_native
@@ -59,3 +59,16 @@ scenarios:
         # provider, model, temperature, max_tokens and max_retries are optional.
         temperature: 0
         max_retries: 2
+
+  # The same job with a second try. A failed answer is dropped and the job
+  # starts again from the same conversation in a clean environment, with
+  # private guidance for the generating model. Only the last try is the row;
+  # metadata.tries keeps every one. `feedback: false` gives a plain rerun.
+  library_helpdesk_two_tries:
+    <<: *library_helpdesk
+    final_judge:
+      judge:
+        rubric: helpdesk_answer
+        max_retries: 2
+        tries: 2
+        feedback: true

@@ -9,7 +9,7 @@ Summary: Typed dataclasses for rubric definitions, judge scores, aggregate
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 
 @dataclass
@@ -56,6 +56,9 @@ class RubricDef:
         version: Optional version label from the rubric file.
         sha256: Hash of the rubric file's text (line endings as LF), so a saved
             score can be traced to the exact rubric.
+        guidance: When set, a strict judge also writes ``guidance`` for each
+            dimension: advice for a fresh attempt at the same job. True uses
+            the caller's instructions for that field; a text replaces them.
     """
 
     key: str
@@ -71,6 +74,7 @@ class RubricDef:
     quality_gate: Optional[Dict[str, Any]] = None
     version: Optional[str] = None
     sha256: Optional[str] = None
+    guidance: Union[bool, str, None] = None
 
 
 @dataclass

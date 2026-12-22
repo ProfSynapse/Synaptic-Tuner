@@ -136,11 +136,39 @@ judge_prompt: |
   `{environment_issues_json}`, `{assistant_response_json}` and
   `{task_context_json}` work in both judges. A variable the judge does not fill
   is an error before any model call.
+- `{dimensions}` in `judge_prompt` lists each dimension's key, name and optional
+  `description`, so the criteria need writing only once.
 - A judge that thinks first needs room: raise `max_tokens` (default 2048) if
   replies are cut off.
 
 Worked example:
 [judge_rubric_example.yaml](../../../SynthChat/scenarios/judge_rubric_example.yaml).
+
+### Guidance for another try
+
+With `final_judge.judge.tries` above 1 (see
+[scenario-authoring.md](scenario-authoring.md)), a rubric can ask the judge for
+advice that the next try may see:
+
+```yaml
+guidance: true        # or your own instructions for the field, as text
+dimensions:
+  - key: complete
+    name: Answers everything asked
+    description: Each question in the message gets its own answer.
+    weight: 0.35
+```
+
+- The judge then writes `guidance` next to `reasoning` and `score`. `reasoning` stays
+  an honest review for a person. `guidance` is advice for a first answer, and its
+  built-in instructions forbid handing over the answer: neither a fact the model has
+  not been shown, nor a result it should work out itself, such as a total or the
+  right choice.
+- As a backstop, guidance that names a value (a number, date, quoted text, file
+  name, ...) the conversation has not shown is refused.
+- When guidance is refused, empty or not asked for, the next try gets the failed
+  dimension's `name` and `description` instead. Write them so they say what to take
+  care of. The judge's reasoning is never sent.
 
 ---
 

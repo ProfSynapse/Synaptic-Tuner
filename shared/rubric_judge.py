@@ -8,6 +8,7 @@ either way.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import time
 from dataclasses import dataclass, field
@@ -19,6 +20,22 @@ from shared.judge_attempts import failed_attempt
 DEFAULT_TEMPERATURE = 0.2
 DEFAULT_MAX_TOKENS = 2048
 DEFAULT_MAX_RETRIES = 3
+
+# Added to the prompt of a rubric with ``guidance: true``.
+GUIDANCE_INSTRUCTIONS = """\
+Each item also has a `guidance` field. `reasoning` is your honest review, for a person to read. \
+`guidance` is advice for an assistant that is about to do this job for the first time and knows \
+nothing about this answer or your review.
+
+- Leave `guidance` empty ("") for an item that is fine.
+- Otherwise say in one or two short sentences what to take care of. Never mention this answer, a \
+mistake, a review or a correction.
+- Do not hand over the answer. Do not state a fact the assistant has not been shown, such as \
+something only a tool result says: say where to look. Do not state a result it should work out \
+itself, such as the correct total or the right choice: say what to check.
+
+Good guidance: "Make sure the total covers every item on the list."
+Bad guidance: "You left an item out, the total should be 57.\""""
 
 _PLACEHOLDER = re.compile(r"\{([^\W\d]\w*)\}")
 
@@ -66,12 +83,20 @@ class RubricVerdict:
 def check_rubric(rubric: RubricDef, variables: Sequence[str]) -> None:
     """Raise ValueError when a rubric cannot judge, before any model is called."""
     JudgeService(None, JudgeConfig(strict=True)).check_strict(rubric)  # type: ignore[arg-type]
+    variables = [*variables, "dimensions"]
     unknown = sorted(set(_PLACEHOLDER.findall(rubric.judge_prompt)) - set(variables))
     if unknown:
         raise ValueError(
             f"Rubric '{rubric.key}' judge_prompt uses {{{unknown[0]}}}, which this judge does not fill "
             f"(it fills: {', '.join(sorted(variables))})"
         )
+
+
+def dimension_text(dimension: Mapping[str, Any]) -> str:
+    """A dimension in the rubric's own words: its name, and its description when it has one."""
+    name = str(dimension.get("name") or dimension["key"]).strip()
+    description = str(dimension.get("description") or "").strip()
+    return f"{name}: {description}" if description else name
 
 
 class RubricJudge:
@@ -95,8 +120,14 @@ class RubricJudge:
 
     def judge(self, template_vars: Mapping[str, str]) -> RubricVerdict:
         # One pass, so braces inside a transcript are never filled.
-        prompt = _PLACEHOLDER.sub(lambda match: template_vars.get(match.group(1), match.group(0)), self.rubric.judge_prompt)
+        listed = "\n".join(f"- {item['key']}: {dimension_text(item)}" for item in self.rubric.dimensions or [])
+        values = {**template_vars, "dimensions": listed}
+        prompt = _PLACEHOLDER.sub(lambda match: values.get(match.group(1), match.group(0)), self.rubric.judge_prompt)
         rubric = {key: getattr(self.rubric, key) for key in ("key", "name", "version", "sha256")}
+        if self.rubric.guidance:
+            instructions = GUIDANCE_INSTRUCTIONS if self.rubric.guidance is True else self.rubric.guidance.strip()
+            prompt = f"{prompt.rstrip()}\n\n{instructions}"
+            rubric["guidance_instructions_sha256"] = hashlib.sha256(instructions.encode("utf-8")).hexdigest()
         verdict = RubricVerdict(rubric=rubric, pass_threshold=self.rubric.pass_threshold)
         started_at = time.perf_counter()
         for client_index, client in enumerate(self.llm_clients):

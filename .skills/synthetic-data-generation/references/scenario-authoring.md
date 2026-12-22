@@ -58,6 +58,33 @@ by code, and floors that fail the answer on their own. See
 [rubric-authoring.md](rubric-authoring.md). A judge can instead carry its own
 `prompt` and `output_schema`.
 
+With a rubric, the final judge can also have a failed job done again:
+
+```yaml
+final_judge:
+  judge:
+    rubric: helpdesk_answer
+    tries: 2                 # total tries; default 1, no retry
+    feedback: true           # default true; false reruns without guidance
+    # guidance_template: "..."   optional; must contain {points}
+```
+
+- A try is the whole answer, however many steps it takes. When the judge fails it,
+  the job starts again from the same conversation and a clean environment. A pass
+  ends it, and so does a judge that gives no verdict (`unjudged`).
+- The next try is not told that there was an earlier one. With `feedback`, it gets
+  guidance for the failed dimensions, phrased as advice for a first answer: in
+  native mode after the system message's text, otherwise with the scenario's
+  `prompts.assistant` instructions. Guidance is never a message in the conversation,
+  the trace or the judge's input.
+- The result is one row, the last try. If the tries run out, it stays failed.
+  `metadata.tries` lists every try with its `id`, `previous_id`, `verdict`,
+  `guidance` (the exact text sent) and `guidance_points`; earlier tries are kept
+  whole under `example`.
+- An external tool command that keeps state needs its own way to tell tries apart.
+- [rubric-authoring.md](rubric-authoring.md) covers what the judge may put in
+  guidance.
+
 Stage and final judge prompts (`final_judge.judge.prompt`, or the rubric's
 `judge_prompt`) fill these
 variables: `{scenario_key}`, `{user_text}`, `{assistant_response_json}`,

@@ -194,6 +194,8 @@ class JudgeService:
             raise ValueError(f"{where} has no dimensions: list each one with a key, a name and a weight")
         self.schema_builder.build([rubric])
         self._validate_dimension_weights(rubric)
+        if rubric.guidance is not None and not isinstance(rubric.guidance, (bool, str)):
+            raise ValueError(f"{where} guidance must be true, or the instructions for writing it")
         fraction(rubric.pass_threshold, "pass_threshold")
         gate = rubric.quality_gate
         if not gate:
@@ -233,6 +235,11 @@ class JudgeService:
         result = self._score_dimensioned_rubric(raw_output, rubric, None)
         # Sums such as 0.35 * 0.7 + 0.65 * 0.7 can land a hair under 0.7.
         result.score = round(result.score, 9)
+        if rubric.guidance:
+            for item in result.per_dimension:
+                # Never worth losing a verdict over: without it the caller uses the rubric's own text.
+                text = raw_output[item["key"]].get("guidance")
+                item["guidance"] = text.strip() if isinstance(text, str) else ""
         gate = rubric.quality_gate or {}
         floors = gate.get("floor_dims") or []
         result.failed_floors = [
