@@ -23,6 +23,8 @@ import re
 from pathlib import Path
 from typing import Dict, Any, List
 
+from shared.validation.parsing.utilities import reply_after_prompt
+
 from ..base import BaseLLMClient
 from ..exceptions import LLMError, LLMConnectionError, LLMResponseError
 from ..usage import LLMCompletionV1, LLMStructuredV1, usage_from_counts
@@ -195,7 +197,9 @@ class UnslothClient(BaseLLMClient):
             # Decode only the new tokens
             input_length = inputs["input_ids"].shape[1]
             response_tokens = outputs[0][input_length:]
-            response_text = actual_tokenizer.decode(response_tokens, skip_special_tokens=True)
+            response_text = reply_after_prompt(
+                prompt, actual_tokenizer.decode(response_tokens, skip_special_tokens=True)
+            )
 
             return LLMCompletionV1(
                 response_text.strip(),

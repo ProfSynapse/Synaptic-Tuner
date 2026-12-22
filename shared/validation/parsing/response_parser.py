@@ -24,7 +24,7 @@ from .configured_formats import (
 )
 from .enums import ResponseType, ToolCallFormat
 from .tool_call_parser import _extract_object_field, _extract_string_field
-from .utilities import fix_json_newlines, repair_truncated_json
+from .utilities import fix_json_newlines, repair_truncated_json, split_thinking
 
 def _normalize_tool_arguments(args_raw: Any, function_name: Optional[str] = None, *, wrapper_specs=None) -> Dict[str, Any]:
     """Unwrap common nested wrapper shapes and return the effective args dict."""
@@ -208,29 +208,11 @@ def parse_response(response: Union[str, Dict[str, Any]], *, wrapper_specs=None) 
     return result
 
 
-def _extract_thinking(content: str) -> tuple[str, str]:
-    """Extract thinking block from content.
-
-    Returns:
-        Tuple of (thinking_content, remaining_content)
-    """
-    if not content:
-        return "", ""
-
-    thinking_match = re.search(r'<thinking>\s*([\s\S]*?)\s*</thinking>', content)
-    if thinking_match:
-        thinking = thinking_match.group(1).strip()
-        # Remove the thinking block from content
-        remaining = content.replace(thinking_match.group(0), "").strip()
-        return thinking, remaining
-
-    return "", content
-
-
 def _parse_openai_format(response: Dict[str, Any], result: ParsedResponse) -> None:
     """Parse OpenAI format response with tool_calls array."""
     content = response.get("content") or ""
-    result.thinking, result.text_content = _extract_thinking(content)
+    split = split_thinking(content)
+    result.thinking, result.text_content = split.thinking.strip(), split.answer
 
     tool_calls_data = response.get("tool_calls") or []
     if tool_calls_data and isinstance(tool_calls_data, list):
@@ -259,19 +241,22 @@ def _parse_openai_format(response: Dict[str, Any], result: ParsedResponse) -> No
 
 def _parse_string_format(response: str, result: ParsedResponse) -> None:
     """Parse string format response (Qwen, ChatML, or Mistral)."""
-    # Extract thinking block first
-    result.thinking, clean_response = _extract_thinking(response)
+    # A call inside thinking is only a draft: read calls from the answer alone.
+    split = split_thinking(response)
+    result.thinking = split.thinking.strip()
+    target_response = split.answer
+    if split.callable_text != split.answer:
+        # Some of the answer may be thinking. Its text counts, its calls don't.
+        _parse_answer(target_response, result)
+        text_content, result.tool_calls = result.text_content, []
+        _parse_answer(split.callable_text, result)
+        result.text_content = text_content
+    else:
+        _parse_answer(target_response, result)
 
-    # Use clean response for tool call parsing
-    # If clean_response is empty but we had thinking, we might still want to check for tool calls
-    # (though unlikely to be empty if tool calls exist)
-    target_response = clean_response if clean_response else response
 
-    # If we extracted thinking, we should use the clean response for parsing tool calls
-    # to avoid confusion, but we need to be careful not to lose text content if no tool calls.
-    if result.thinking:
-        target_response = clean_response
-
+def _parse_answer(target_response: str, result: ParsedResponse) -> None:
+    """Read tool calls and text from the part of a reply that is not thinking."""
     if "<tool_call>" in target_response:
         _parse_qwen_format(target_response, result)
     elif "[TOOL_CALLS]" in target_response:

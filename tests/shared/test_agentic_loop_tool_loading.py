@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from shared.agentic_loop import AgenticModelResponse, run_environment_episode
 from shared.environments import EnvironmentValidator
 from shared.environments.tool_executor import format_tool_results_message
@@ -69,10 +71,10 @@ def _validate(message):
     return {"passed": True, "tool_calls": message.get("tool_calls") or []}
 
 
-def _run(environment):
+def _run(environment, script=SCRIPT):
     validator = EnvironmentValidator(backend="local")
     session = validator.start_session(system_prompt="", environment_config=environment)
-    model = _ScriptedModel(SCRIPT)
+    model = _ScriptedModel(script)
     try:
         episode = run_environment_episode(
             initial_messages=[{"role": "system", "content": "SYSTEM"}, {"role": "user", "content": "Water bed-2 at 7."}],
@@ -127,6 +129,21 @@ def test_scripted_episode_loads_then_uses_the_group():
     # Every later prompt extends the previous one (messages are only appended).
     for earlier, later in zip(model.seen, model.seen[1:]):
         assert later[: len(earlier)] == earlier
+
+
+@pytest.mark.parametrize(
+    ("content", "stop_reason"),
+    [
+        ("<think>All done, I should say so.</think>", "final_text_missing"),
+        ("All done, I should say so.</think>", "final_text_missing"),
+        ("<think>All done, I should", "final_text_missing"),
+        ("<think>All done.</think>Bed-2 is watered at 07:00.", "environment_passed_final_text"),
+    ],
+)
+def test_thinking_alone_is_no_final_reply(content, stop_reason):
+    episode, _ = _run(_environment(), [*SCRIPT[:-1], {"role": "assistant", "content": content, "tool_calls": None}])
+    assert episode.stop_reason == stop_reason
+    assert episode.final_text_satisfied is (stop_reason == "environment_passed_final_text")
 
 
 def test_message_delivery_appends_schema_message_after_tool_results():

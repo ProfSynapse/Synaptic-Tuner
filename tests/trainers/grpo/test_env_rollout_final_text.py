@@ -31,9 +31,12 @@ LOOK = [
     _assistant_text(_tool_message("watering_get_schedule", {"bed": "bed-2"}, "c2")),
 ]
 
+# The same turns after a prompt that opened the thinking.
+LOOK_THINKING = [f"I look it up.\n</think>\n\n{turn}" for turn in LOOK]
 
-def _rollout(completions, max_turns=6):
-    tokenizer = ChatMLTokenizer()
+
+def _rollout(completions, max_turns=6, opens_thinking=False):
+    tokenizer = ChatMLTokenizer(opens_thinking)
     generator = ScriptedVLLM(tokenizer, [text + "<|im_end|>" for text in completions])
     trainer = types.SimpleNamespace(
         processing_class=tokenizer,
@@ -56,7 +59,7 @@ def _rollout(completions, max_turns=6):
 
 def test_cannot_world_reply_passes_without_a_task_complete_nudge():
     reply = "I checked bed-2 and maybe 07:15 was set before.\n</think>\n\nThere is no schedule set for bed-2 yet."
-    result, generator, tokenizer = _rollout([*LOOK, reply])
+    result, generator, tokenizer = _rollout([*LOOK_THINKING, reply], opens_thinking=True)
     assert result.env_passed is True
     assert result.stop_reason == "text_response"
     assert all("task is complete" not in tokenizer.decode(prompt).lower() for prompt in generator.prompts)
@@ -67,24 +70,56 @@ def test_no_final_reply_fails_and_earns_no_pass():
     assert result.env_passed is False
 
 
-THINKING_ONLY = ["I should tell them.\n</think>\n\n", "<think>\nI should tell them.\n</think>\n\n", "<thinking>I should tell them.</thinking>"]
+# (the prompt opens thinking, the reply's thinking)
+THINKING_ONLY = {
+    "prompt-opened": (True, "I should tell them.\n</think>\n\n"),
+    "think": (False, "<think>\nI should tell them.\n</think>\n\n"),
+    "thinking": (False, "<thinking>I should tell them.</thinking>"),
+    "two-blocks": (False, "<thinking>I should</thinking><thinking>tell them.</thinking>"),
+}
+CUT_OFF = {
+    "prompt-opened": (True, "I should tell them that"),
+    "think": (False, "<think>\nI should tell them that"),
+}
+ASKED = "There is no schedule set for bed-2 yet."
 
 
-@pytest.mark.parametrize("reply", THINKING_ONLY)
-def test_thinking_alone_is_no_final_reply(reply):
-    # After the environment passed and a final reply was asked for.
-    *work, answer = SCRIPT
-    asked, _, _ = _grpo_episode(_environment(), [*map(_assistant_text, work), reply])
+def _both_ways(opens_thinking, reply):
+    """The reply after the environment passed and asked for one, and as the model's own."""
+    before = "On it.\n</think>\n\n" if opens_thinking else ""
+    work = [before + _assistant_text(message) for message in SCRIPT[:-1]]
+    asked, _, _ = _grpo_episode(_environment(), [*work, reply], opens_thinking=opens_thinking)
+    own, _, _ = _rollout([*(before + turn for turn in LOOK), reply], opens_thinking=opens_thinking)
+    return asked, own
+
+
+@pytest.mark.parametrize(
+    ("opens_thinking", "reply"),
+    [*THINKING_ONLY.values(), *CUT_OFF.values()],
+    ids=[*THINKING_ONLY, *(f"cut-off-{name}" for name in CUT_OFF)],
+)
+def test_thinking_alone_is_no_final_reply(opens_thinking, reply):
+    asked, own = _both_ways(opens_thinking, reply)
     assert (asked.stop_reason, asked.final_text_satisfied) == ("final_text_missing", False)
-    # The model's own reply, in a world whose checks read it.
-    own, _, _ = _rollout([*LOOK, reply])
     assert (own.stop_reason, own.final_text_satisfied, own.env_passed) == ("text_response", False, False)
 
 
-@pytest.mark.parametrize("thinking", THINKING_ONLY)
-def test_a_reply_after_thinking_is_a_final_reply(thinking):
-    *work, answer = SCRIPT
-    asked, _, _ = _grpo_episode(_environment(), [*map(_assistant_text, work), thinking + _assistant_text(answer)])
+@pytest.mark.parametrize(("opens_thinking", "thinking"), THINKING_ONLY.values(), ids=THINKING_ONLY)
+def test_a_reply_after_thinking_is_a_final_reply(opens_thinking, thinking):
+    asked, own = _both_ways(opens_thinking, thinking + ASKED)
     assert (asked.stop_reason, asked.final_text_satisfied) == ("environment_passed_final_text", True)
-    own, _, _ = _rollout([*LOOK, thinking + "There is no schedule set for bed-2 yet."])
     assert (own.stop_reason, own.final_text_satisfied, own.env_passed) == ("text_response", True, True)
+
+
+@pytest.mark.parametrize("cut_off", [False, True])
+@pytest.mark.parametrize("opens_thinking", [False, True])
+def test_a_call_drafted_in_thinking_is_never_run(opens_thinking, cut_off):
+    reply = ("" if opens_thinking else "<think>") + f"Maybe {LOOK[0]} first?"
+    result, _, _ = _rollout([reply if cut_off else f"{reply}</think>{ASKED}"], opens_thinking=opens_thinking)
+    assert (result.executed_tool_names, result.env_passed) == ([], False)
+
+
+def test_the_rollout_hands_the_reward_each_turn_with_its_thinking_marked():
+    result, _, _ = _rollout([*LOOK_THINKING, "Done.\n</think>\n\n" + ASKED], opens_thinking=True)
+    assert len(result.completion_turns) == 3
+    assert all(turn.startswith("<think>\n") for turn in result.completion_turns)

@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Iterable, List, Optional, Sequence, Set, Tuple
 
+from shared.validation.parsing.utilities import split_thinking
+
 VALUE_KINDS: Tuple[str, ...] = ("url", "filename", "quote", "date", "time", "percent", "number")
 # Session assertions that read the episode's final reply.
 FINAL_TEXT_ASSERTION_TYPES = frozenset(
@@ -285,21 +287,9 @@ def _one_step_results(grounded: Set[Tuple[str, str]]) -> Set[Decimal]:
     return {result for result in results if result != 0}
 
 
-_THINK_BLOCK = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
-
-
 def strip_reasoning(text: str) -> str:
-    """The reply without the model's reasoning.
-
-    Removes ``<think>...</think>`` blocks, and everything up to a closing
-    ``</think>`` that has no opening tag (a Qwen-style generation prompt
-    opens the block, so the completion starts inside it).
-    """
-    text = _THINK_BLOCK.sub("", text or "")
-    closing = text.lower().rfind("</think>")
-    if closing != -1:
-        text = text[closing + len("</think>"):]
-    return text
+    """The reply without the model's reasoning, also when it was cut off while thinking."""
+    return split_thinking(text).answer
 
 
 def contains_any(reply: str, texts: Sequence[str]) -> bool:

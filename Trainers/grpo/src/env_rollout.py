@@ -15,10 +15,10 @@ logger = logging.getLogger(__name__)
 from shared.environments import EnvironmentValidator
 from shared.environments.external_executor import ExternalToolExecutor, ExternalToolExecutorConfig
 from shared.environments.tool_executor import format_tool_results_message
-from shared.environments.final_text import strip_reasoning
 from shared.environments.history import replay_prompt_history
 from shared.environments.tool_loading import ToolLoadingConfig, event_counts
 from shared.validation.parsing.response_parser import parse_response
+from shared.validation.parsing.utilities import reply_after_prompt
 
 
 @dataclass
@@ -28,6 +28,10 @@ class EpisodeSpec:
     environment_config: Dict[str, Any]
     task_context: Dict[str, Any]
     scenario: str
+
+
+# Enough tokens to hold a thinking tag and the line breaks around it.
+_PROMPT_TAIL_TOKENS = 16
 
 
 @dataclass
@@ -47,6 +51,8 @@ class EpisodeRolloutResult:
     # result / user feedback) that the model conditioned on but did not emit.
     # Empty when the legacy flattened representation is used.
     env_mask: List[int] = field(default_factory=list)
+    # The model's own text, one entry per turn.
+    completion_turns: List[str] = field(default_factory=list)
     # Number of turn transitions whose recorded prompt did not extend the
     # previous turn's prompt + sampled completion (see _assemble_faithful_sequence).
     # Non-zero means the faithful sequence was truncated at the last consistent
@@ -358,6 +364,7 @@ def build_rollout_func(
             "environment_issue_levels": [item.environment_issue_levels for item in results],
             "expected_tool_names": [item.expected_tool_names for item in results],
             "completion_text": [item.completion_text for item in results],
+            "completion_turns": [item.completion_turns for item in results],
             "prefix_mismatch_count": [item.prefix_mismatch_count for item in results],
         }
         mismatched = sum(1 for item in results if item.prefix_mismatch_count)
@@ -487,7 +494,11 @@ def _run_single_episode(
             prompt_ids = list(outputs.get("prompt_ids") or prompt_ids)
             completion_ids = list(outputs.get("completion_ids") or [])
             logprobs = [float(value) for value in (outputs.get("logprobs") or [])]
-            completion_text = tokenizer.decode(completion_ids, skip_special_tokens=True)
+            # Whether the prompt opened thinking decides what is thinking here.
+            completion_text = reply_after_prompt(
+                tokenizer.decode(prompt_ids[-_PROMPT_TAIL_TOKENS:], skip_special_tokens=False),
+                tokenizer.decode(completion_ids, skip_special_tokens=True),
+            )
 
             # Keep logprobs aligned 1:1 with completion_ids. TRL pads/uses the
             # sampling logprobs positionally, so a per-turn mismatch would
@@ -500,7 +511,7 @@ def _run_single_episode(
             parsed = parse_response(completion_text)
             has_tool_calls = parsed.has_tool_calls
             # The reply itself: thinking alone is not an answer.
-            text_content = strip_reasoning(parsed.text_content).strip()
+            text_content = parsed.text_content.strip()
 
             # The decoded text drives parsing and the environment. The ids the
             # model sees next come from turn_segments, not from re-rendering
@@ -572,9 +583,7 @@ def _run_single_episode(
 
         # The final reply (when the episode ended on text) and every message
         # shown to the model, for final_text_* assertions; same as SynthChat.
-        last_text = (
-            strip_reasoning(parsed.text_content).strip() if completion_text_parts and not parsed.has_tool_calls else ""
-        )
+        last_text = parsed.text_content.strip() if completion_text_parts and not parsed.has_tool_calls else ""
         environment_result = session.finalize(
             expected_tools=expected_tools if require_expected_tools else None,
             total_turns=len(session.steps),
@@ -665,6 +674,7 @@ def _run_single_episode(
         completion_ids=completion_ids,
         logprobs=logprobs,
         completion_text=completion_text,
+        completion_turns=completion_text_parts,
         env_passed=env_passed,
         env_reward=env_reward,
         stop_reason=stop_reason,
