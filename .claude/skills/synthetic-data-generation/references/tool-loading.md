@@ -531,11 +531,19 @@ external_tool_executor:
   cwd: path/to/app                     # optional
   tools: [watering_set_schedule]       # optional subset; default: every scenario tool
   env_passthrough: [MY_APP_CONFIG]     # variable names the command may see
+  send_episode_id: true                # optional (default false): see below
 ```
 
 - SynthChat: `python -m SynthChat.run generate ... --env-backend local --tool-executor-config executor.yaml`.
 - env-GRPO: copy the mapping under `env_training.external_tool_executor` in the
   training config.
+- With `send_episode_id: true` each request also carries `"episode_id"`: a random
+  id, the same for every call of one episode (its history included) and new for
+  every other episode, proof run or attempt. A command that keeps state can then
+  give each one its own clean world. It is saved as
+  `metadata.environment.episode_id` and left out of every judge, improver and
+  model prompt. Nothing tells the command when an episode
+  ends, so let it drop old state itself.
 
 Only calls that pass the gate (tool loaded, arguments valid against the
 scenario schema) reach the command; the loader never does. Each call starts the

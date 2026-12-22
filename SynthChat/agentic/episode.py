@@ -14,7 +14,7 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Mapping, Tuple
 
 from ..schemas.tool_response_schema import build_tool_generation_prompt
-from ..template_utils import _make_json_safe
+from ..template_utils import _make_json_safe, environment_for_prompt
 from .harness_review import HarnessReviewConfig, build_harnessed_respond, build_review_schema
 
 try:
@@ -72,7 +72,9 @@ def build_turn_judge_template_vars(
         "assistant_response_json": json.dumps(safe_turn_payload.get("response_message"), ensure_ascii=False, indent=2),
         "validation_json": json.dumps(safe_turn_payload.get("validation") or {}, ensure_ascii=False, indent=2),
         "environment_step_json": json.dumps(safe_turn_payload.get("environment_step") or {}, ensure_ascii=False, indent=2),
-        "environment_preview_json": json.dumps(safe_turn_payload.get("environment_preview") or {}, ensure_ascii=False, indent=2),
+        "environment_preview_json": json.dumps(
+            environment_for_prompt(safe_turn_payload.get("environment_preview")), ensure_ascii=False, indent=2
+        ),
         "tool_feedback": str(safe_turn_payload.get("tool_feedback") or ""),
         "turn_index": str(turn_payload.get("turn_index") or ""),
         # Tool-loading summary so far (loaded groups, counts per kind, events);

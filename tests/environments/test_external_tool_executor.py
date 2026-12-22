@@ -23,6 +23,7 @@ from shared.environments.external_executor import (
     ExternalToolExecutorConfig,
     ExternalToolExecutorError,
 )
+from shared.environments.history import parse_history
 from shared.environments.tool_loading import ToolLoadingConfigError
 
 SCHEDULE_SCHEMA = {
@@ -83,6 +84,7 @@ def _run(executor, tool="watering_set", arguments=None):
         ({"argv": ["python"], "timeout_seconds": 0}, "timeout_seconds must be a positive number"),
         ({"argv": ["python"], "max_output_bytes": -1}, "max_output_bytes must be a positive integer"),
         ({"argv": ["python"], "tools": "watering_set"}, "tools must be a list of names"),
+        ({"argv": ["python"], "send_episode_id": "yes"}, "send_episode_id must be true or false"),
     ],
 )
 def test_config_is_validated(raw, message):
@@ -118,6 +120,49 @@ def test_request_travels_on_stdin_without_a_shell(tmp_path):
         "loaded_groups": ["watering"],
         "turn_index": 2,
     }
+
+
+def test_episode_id_is_shared_by_one_episode_and_never_by_two(tmp_path):
+    executor = _executor(tmp_path, send_episode_id=True)
+    assert ExternalToolExecutorConfig.from_mapping(executor.config.to_dict()) == executor.config
+    validator = EnvironmentValidator(backend="local", external_executor=executor)
+    calls = [("load_tool_group", {"group": "watering"}), ("watering_set", {"bed": "bed-2", "time": "07:00"})]
+    history = [
+        {"user": "Water bed-2."},
+        *({"tool_calls": [{"name": name, "arguments": arguments}]} for name, arguments in calls),
+        {"assistant": "Done."},
+    ]
+    results = []
+    for _ in range(2):
+        environment = {**_environment(), "history": history}
+        session = validator.start_session(system_prompt="", environment_config=environment)
+        try:
+            for step in parse_history(environment)[1:3]:
+                session.execute_history_response(step["message"])
+            session.execute_response(_response(*calls[1]))
+            replies = [session.history_steps[1].executed_tools[0], session.executed_tools[0]]
+            sent = {json.loads(reply.output)["seen"]["episode_id"] for reply in replies}
+            results.append(session.finalize().to_dict())
+        finally:
+            session.close()
+        assert sent == {results[-1]["episode_id"]}
+    assert results[0]["episode_id"] != results[1]["episode_id"]
+    assert all(re.fullmatch(r"[0-9a-f]{32}", result["episode_id"]) for result in results)
+    # The shared executor itself never holds an episode's id.
+    assert executor.episode_id is None
+
+
+def test_episode_id_is_off_by_default(tmp_path):
+    session = EnvironmentValidator(backend="local", external_executor=_executor(tmp_path)).start_session(
+        system_prompt="", environment_config=_environment()
+    )
+    try:
+        session.execute_response(_response("load_tool_group", {"group": "watering"}))
+        step = session.execute_response(_response("watering_set", {"bed": "bed-2", "time": "07:00"}))
+        assert "episode_id" not in json.loads(step.executed_tools[0].output)["seen"]
+        assert "episode_id" not in session.finalize().to_dict()
+    finally:
+        session.close()
 
 
 def test_child_sees_only_baseline_and_passthrough_variables(tmp_path, monkeypatch):
