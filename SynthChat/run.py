@@ -211,6 +211,14 @@ def main():
             "Scenario and generated content can never enable this."
         ),
     )
+    generate_parser.add_argument(
+        "--answer-checker-config",
+        default=None,
+        help=(
+            "Operator YAML with an 'answer_checker' mapping (argv list, limits, check ids). Sets the external "
+            "command that scenarios ask for final_judge.checks with command: true. A scenario can never set it."
+        ),
+    )
 
     # Improve command
     improve_parser = subparsers.add_parser("improve", help="Improve existing dataset")

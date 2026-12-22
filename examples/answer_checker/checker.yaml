@@ -1,0 +1,11 @@
+# Operator config for a command that checks finished answers. Pass it on the
+# command line: SynthChat --answer-checker-config. A scenario can ask this
+# command for a check, but can never set or change it.
+answer_checker:
+  argv: [python, examples/answer_checker/invoice_checker.py]   # a list; no shell is used
+  checks: [readable, total]     # the ids it answers; scenarios can ask only for these
+  timeout_seconds: 10
+  max_output_bytes: 100000
+  max_stderr_bytes: 16000
+  # cwd: path/to/app                 # optional working directory
+  # env_passthrough: [MY_APP_CONFIG] # variable names the command may see (values never stored here)
