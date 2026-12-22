@@ -150,7 +150,7 @@ class _ScriptedSession:
 def _fake_parse_response(text):
     """Tool call iff the visible content (after any think block) starts with CALL."""
     visible = text.split("</think>")[-1].strip()
-    return types.SimpleNamespace(has_tool_calls=visible.startswith("CALL"), text_content=visible)
+    return types.SimpleNamespace(has_tool_calls=visible.startswith("CALL"), text_content=visible, tool_calls=[])
 
 
 class _RecordingVLLM:
@@ -412,7 +412,7 @@ def test_build_rollout_func_forwards_chat_template_kwargs(monkeypatch):
             prompt_ids=[1], completion_ids=[2], logprobs=[0.0], completion_text="", env_passed=True,
             env_reward=1.0, stop_reason="x", total_turns=1, total_tool_calls=0, final_text_satisfied=True,
             env_mask=[1], prefix_mismatch_count=0, executed_tool_names=[], executed_tool_statuses=[],
-            environment_issue_levels=[], expected_tool_names=[], completion_turns=[],
+            environment_issue_levels=[], expected_tool_names=[], parsed_turns=[],
         )
 
     monkeypatch.setattr(env_rollout, "_run_single_episode", fake_episode)

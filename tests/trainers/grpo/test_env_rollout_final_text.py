@@ -119,7 +119,13 @@ def test_a_call_drafted_in_thinking_is_never_run(opens_thinking, cut_off):
     assert (result.executed_tool_names, result.env_passed) == ([], False)
 
 
-def test_the_rollout_hands_the_reward_each_turn_with_its_thinking_marked():
+def test_the_rollout_hands_the_reward_each_turn_as_it_read_it():
     result, _, _ = _rollout([*LOOK_THINKING, "Done.\n</think>\n\n" + ASKED], opens_thinking=True)
-    assert len(result.completion_turns) == 3
-    assert all(turn.startswith("<think>\n") for turn in result.completion_turns)
+    assert [turn["text"] for turn in result.parsed_turns] == ["", "", ASKED]
+    assert [[call["name"] for call in turn["tool_calls"]] for turn in result.parsed_turns] == [
+        ["load_tool_group"], ["watering_get_schedule"], [],
+    ]
+    # Chatter that ends in a stray tag is still chatter when the prompt opened no thinking.
+    result, _, _ = _rollout([f"Sure, let me look.</think>{LOOK[0]}", LOOK[1], ASKED])
+    assert result.parsed_turns[0]["text"] == "Sure, let me look.</think>"
+    assert result.executed_tool_names == ["load_tool_group", "watering_get_schedule"]

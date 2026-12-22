@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any, Callable, Dict, List
 
-from shared.validation.parsing.response_parser import ParsedResponse, parse_response
+from shared.validation.parsing.response_parser import ParsedResponse, ParsedToolCall, parse_response
 
 
 def build_env_reward_function(reward_cfg: Dict[str, Any]) -> Callable[..., List[float]]:
@@ -61,7 +61,7 @@ def build_env_reward_function(reward_cfg: Dict[str, Any]) -> Callable[..., List[
         environment_issue_levels = kwargs.get("environment_issue_levels") or []
         expected_tool_names = kwargs.get("expected_tool_names") or []
         tool_loading_counts = kwargs.get("tool_loading_counts") or []
-        completion_turns = kwargs.get("completion_turns") or []
+        parsed_turns = kwargs.get("parsed_turns") or []
 
         rewards: List[float] = []
         for index, completion in enumerate(completions):
@@ -81,7 +81,8 @@ def build_env_reward_function(reward_cfg: Dict[str, Any]) -> Callable[..., List[
             progress_reward = 0.0
 
             completion_text = _completion_to_text(completion)
-            parsed = _parse_turns((completion_turns[index] if index < len(completion_turns) else None) or [completion_text])
+            turns = parsed_turns[index] if index < len(parsed_turns) else None
+            parsed = _join_turns(turns) if turns else parse_response(completion_text)
             if parsed.has_tool_calls:
                 progress_reward += tool_call_parse_reward
                 # Thinking before a call is not text mixed into it; the parser leaves it out.
@@ -162,19 +163,18 @@ def _float_map(value: Any) -> Dict[str, float]:
     return result
 
 
-def _parse_turns(turns: List[str]) -> ParsedResponse:
+def _join_turns(turns: List[Dict[str, Any]]) -> ParsedResponse:
     """All calls of the episode, and the text up to its first calling turn.
 
-    Each turn is read on its own: one turn's thinking tags say nothing about
-    where another turn's thinking ends.
+    The rollout read each turn on its own, with the prompt at hand. The joined
+    text can't show where one turn's thinking ends and the next turn starts.
     """
     episode = ParsedResponse()
     texts: List[str] = []
     for turn in turns:
-        parsed = parse_response(turn)
         if not episode.tool_calls:
-            texts.append(parsed.text_content)
-        episode.tool_calls.extend(parsed.tool_calls)
+            texts.append(turn["text"])
+        episode.tool_calls.extend(ParsedToolCall(**call) for call in turn["tool_calls"])
     episode.text_content = "\n".join(text for text in texts if text.strip())
     return episode
 

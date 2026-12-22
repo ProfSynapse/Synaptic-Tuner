@@ -51,8 +51,8 @@ class EpisodeRolloutResult:
     # result / user feedback) that the model conditioned on but did not emit.
     # Empty when the legacy flattened representation is used.
     env_mask: List[int] = field(default_factory=list)
-    # The model's own text, one entry per turn.
-    completion_turns: List[str] = field(default_factory=list)
+    # The model's turns as the rollout read them: ``{"text", "tool_calls"}`` each.
+    parsed_turns: List[Dict[str, Any]] = field(default_factory=list)
     # Number of turn transitions whose recorded prompt did not extend the
     # previous turn's prompt + sampled completion (see _assemble_faithful_sequence).
     # Non-zero means the faithful sequence was truncated at the last consistent
@@ -364,7 +364,7 @@ def build_rollout_func(
             "environment_issue_levels": [item.environment_issue_levels for item in results],
             "expected_tool_names": [item.expected_tool_names for item in results],
             "completion_text": [item.completion_text for item in results],
-            "completion_turns": [item.completion_turns for item in results],
+            "parsed_turns": [item.parsed_turns for item in results],
             "prefix_mismatch_count": [item.prefix_mismatch_count for item in results],
         }
         mismatched = sum(1 for item in results if item.prefix_mismatch_count)
@@ -443,6 +443,7 @@ def _run_single_episode(
 
     turn_segments: List[TurnSegment] = []
     completion_text_parts: List[str] = []
+    parsed_turns: List[Dict[str, Any]] = []
     stop_reason = "max_turns_reached"
     awaiting_final_text = False
     final_text_satisfied = False
@@ -512,6 +513,12 @@ def _run_single_episode(
             has_tool_calls = parsed.has_tool_calls
             # The reply itself: thinking alone is not an answer.
             text_content = parsed.text_content.strip()
+            parsed_turns.append(
+                {
+                    "text": text_content,
+                    "tool_calls": [{"name": call.name, "arguments": call.arguments} for call in parsed.tool_calls],
+                }
+            )
 
             # The decoded text drives parsing and the environment. The ids the
             # model sees next come from turn_segments, not from re-rendering
@@ -674,7 +681,7 @@ def _run_single_episode(
         completion_ids=completion_ids,
         logprobs=logprobs,
         completion_text=completion_text,
-        completion_turns=completion_text_parts,
+        parsed_turns=parsed_turns,
         env_passed=env_passed,
         env_reward=env_reward,
         stop_reason=stop_reason,
