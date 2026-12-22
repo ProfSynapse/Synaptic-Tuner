@@ -192,7 +192,7 @@ class LMStudioClient(BaseLLMClient):
                 content = content[:-3]  # Remove trailing ```
             content = content.strip()
 
-            value = self._parse_structured(content, enforce_schema=enforce_schema)
+            value = self._parse_structured(content)
             if not isinstance(value, dict):
                 raise LLMResponseError("Structured output from LM Studio is not a JSON object")
             return LLMStructuredV1(value, usage)

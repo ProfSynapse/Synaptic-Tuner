@@ -183,7 +183,7 @@ class OpenRouterClient(BaseLLMClient):
             if not content or not content.strip():
                 raise LLMResponseError("Empty response from OpenRouter")
 
-            value = self._parse_structured(content, enforce_schema=bool(kwargs.get("enforce_schema")))
+            value = self._parse_structured(content)
             if not isinstance(value, dict):
                 raise LLMResponseError("Structured output from OpenRouter is not a JSON object")
             return LLMStructuredV1(value, usage)
