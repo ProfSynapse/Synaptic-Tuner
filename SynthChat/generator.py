@@ -1139,7 +1139,7 @@ class SynthChatGenerator:
             try_settings(scenario),
             episode=episode,
             tries_file=self.tries_file,
-            generate=lambda feedback: self._generate_answer(**deepcopy(job), private_text=feedback),
+            generate=lambda feedback: self._generate_try(deepcopy(job), feedback),
         )
         return GenerationResult(
             example=example,
@@ -1148,6 +1148,14 @@ class SynthChatGenerator:
             success=len(stage_failures) == 0,
             stage_failures=stage_failures,
         )
+
+    def _generate_try(self, job: Dict[str, Any], private_text: Optional[str]) -> GenerationResult:
+        """One try. One that had feedback stays out of the engine's interactions log."""
+        interaction_logger = getattr(self.engine, "interaction_logger", None)
+        if private_text is None or interaction_logger is None:
+            return self._generate_answer(**job, private_text=private_text)
+        with interaction_logger.paused():
+            return self._generate_answer(**job, private_text=private_text)
 
     def _generate_answer(
         self,

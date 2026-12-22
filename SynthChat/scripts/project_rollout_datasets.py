@@ -18,7 +18,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from SynthChat.try_rows import failed_tries, is_unjudged, left_out_reasons, try_info, try_link
+from SynthChat.try_rows import failed_tries, had_feedback, is_unjudged, left_out_reasons, try_info, try_link
 from shared.environments.history import (
     HISTORY_TRACE_KINDS,
     TRACE_HISTORY_ASSISTANT,
@@ -552,6 +552,10 @@ def _build_dpo_rows(
     skipped. Only quality-positive rollouts are projected.
     """
     metadata = row.get("metadata") or {}
+    if had_feedback(metadata):
+        # A proposal that was replaced is in no transcript, so no judge has
+        # looked whether it mentions the feedback. Neither side is used.
+        return []
     review = ((metadata.get("environment") or {}).get("harness_review")) or {}
     turns = review.get("turns") if isinstance(review, dict) else None
     if not turns or not _is_quality_positive(metadata):

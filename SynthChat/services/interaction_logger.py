@@ -4,6 +4,7 @@ Logs interactions in ChatML format suitable for fine-tuning.
 """
 
 import json
+from contextlib import contextmanager
 from pathlib import Path
 from datetime import datetime
 from threading import Lock
@@ -236,6 +237,20 @@ class InteractionLogger:
         }
 
         self._write_interaction(interaction)
+
+    @contextmanager
+    def paused(self):
+        """Log nothing inside this block.
+
+        For a second try that had feedback: its answer, a judge's prompt with
+        that answer in it and an improver's rewrite may all mention the
+        feedback, and this log is training data with a label on every line.
+        """
+        enabled, self.enabled = self.enabled, False
+        try:
+            yield
+        finally:
+            self.enabled = enabled
 
     def _write_interaction(self, interaction: Dict) -> None:
         """Write interaction to JSONL file (thread-safe)."""

@@ -126,6 +126,48 @@ def test_a_right_answer_that_mentions_its_feedback_is_left_out_with_the_reason(t
     ]
 
 
+def test_no_preference_pair_comes_from_a_try_that_had_feedback(tmp_path, monkeypatch, capsys, examples):
+    proposal = {"role": "assistant", "content": "The example only said Done, so: 07:00 for 10 minutes."}
+    review = {"turns": [{"turn_index": 3, "decision": "REPLACE", "proposal": proposal, "reason": "short"}]}
+    first, second = copy.deepcopy(examples["first"]), copy.deepcopy(examples["second"])
+    for example in (first, second):
+        example["metadata"]["environment"]["harness_review"] = review
+    rows, _ = _project(tmp_path, monkeypatch, capsys, [first])
+    assert [row["rejected"] for row in rows["dpo"]] == [[{"role": "assistant", "content": proposal["content"]}]]
+    # The same review of a guided try gives nothing, on either side, though the answer itself is fine.
+    rows, _ = _project(tmp_path, monkeypatch, capsys, [second])
+    assert rows["dpo"] == [] and rows["sft"]
+    second["metadata"]["tries"]["attempts"][-1]["feedback_sent"] = None  # a plain rerun was told nothing
+    rows, _ = _project(tmp_path, monkeypatch, capsys, [second])
+    assert len(rows["dpo"]) == 1
+
+
+def test_the_interactions_log_leaves_out_a_try_that_had_feedback(tmp_path):
+    from SynthChat.generator import GenerationResult, SynthChatGenerator
+    from SynthChat.services.interaction_logger import InteractionLogger
+
+    log = InteractionLogger(output_dir=tmp_path)
+    generator = SynthChatGenerator.__new__(SynthChatGenerator)
+    generator.engine = type("Engine", (), {"interaction_logger": log})()
+
+    def answer(private_text, name):
+        text = "Done." if private_text is None else "The example said Done."
+        log.log_judge_interaction(text, "{}", "style", 1.0, True)
+        log.log_improver_interaction(text, text, "style", "response", 0.1, 1.0, True)
+        if name == "breaks":
+            raise RuntimeError("lost")
+        return GenerationResult({}, name, 1, True, [])
+
+    generator._generate_answer = answer
+    generator._generate_try({"name": "first"}, None)
+    generator._generate_try({"name": "second"}, "Below is an example answer")
+    with pytest.raises(RuntimeError):
+        generator._generate_try({"name": "breaks"}, "Below is an example answer")
+    generator._generate_try({"name": "another first"}, None)
+    lines = log.log_file.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 4 and not [line for line in lines if "The example said" in line]
+
+
 def _as_failed_environment(example):
     """As a run that never did the task leaves it: a KTO negative, had it been judged."""
     example = copy.deepcopy(example)

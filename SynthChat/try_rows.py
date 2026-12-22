@@ -49,6 +49,12 @@ def left_out_reasons(metadata: Dict[str, Any]) -> List[str]:
     return list(training.get("reasons") or ["nothing says that it may be used"])
 
 
+def had_feedback(metadata: Dict[str, Any]) -> bool:
+    """Whether the last try had private feedback on an earlier one."""
+    attempts = (try_info(metadata) or {}).get("attempts") or [{}]
+    return attempts[-1].get("feedback_sent") is not None
+
+
 def is_unjudged(metadata: Dict[str, Any]) -> bool:
     """Whether a judge was asked about this rollout and gave no verdict that could be read."""
     for review in (metadata.get("stage_reviews") or {}).values():

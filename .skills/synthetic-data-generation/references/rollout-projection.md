@@ -110,6 +110,11 @@ retry. Its row's `metadata.try` keeps `id`, `number` and `previous_id`.
   try, or the judge did not say. The judge settles this when it judges the answer (see
   [scenario-authoring.md](scenario-authoring.md)); `left_out_of_training` in the
   summary names each row and why.
+- **Preference pairs** (`--dpo-output`) are never made from a try that had feedback. A
+  proposal the reviewer replaced is in no transcript, so nobody checked whether it
+  mentions the feedback.
+- **The interactions log** (`logging.save_interactions`, training data for judges and
+  improvers) leaves out every try that had feedback.
 - **Unjudged rollouts** give no KTO row, positive or negative, with or without tries: a
   judge was asked and its reply could not be read.
 - **Interrupted examples** have no row in the output until `generate --resume-tries`
