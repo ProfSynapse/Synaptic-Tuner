@@ -627,6 +627,16 @@ The model then gets an `unreadable_tool_call` error that says why, and
 means, for example, broken tags, a value that doesn't fit its type, text after a
 call, or a reply that was stopped before its end.
 
+Broken JSON calls are refused the same way: they are never repaired or run with
+empty arguments, and a sentence that only mentions `tool_call:` is plain text.
+A reply that mentions `<tool_call>` or `[TOOL_CALLS]` without a complete call
+counts as a broken one, also when it was meant as the final reply.
+
+**Limit:** a complete `<tool_call>` or `[TOOL_CALLS]` call runs wherever it
+stands, also when the model only quotes it in a sentence, a code block, a list or
+a blockquote. A complete `tool_call:` call runs when it starts its line, so also
+in a code block.
+
 Two kinds of text imitate the native format perfectly, and nothing can tell them
 from real calls. Both need text that contains the format's own tags, for example
 a note about this very format:
@@ -641,6 +651,31 @@ Other native formats aren't read yet, for example those of Llama, Gemma 4,
 LFM2.5, gpt-oss and newer Mistral models; issue #325 lists them. The evaluator
 can't read native Qwen3.5 calls from plain text either. It needs a server that
 returns structured `tool_calls`.
+
+The model's thinking never counts as part of its reply:
+
+- **Tags:** `<think>`, `<thinking>`, `<thought>`, `<reasoning>`, `<seed:think>`,
+  `[THINK]` and Gemma 4's thought channel. The rollout checks whether the prompt
+  already opened the thinking. A tag in quotes or backticks is only a mention,
+  and the text around it stays. Before the quote there must be a space, the start
+  of a line, a real tag, or one of ``( [ { / * _ | : =``.
+  With a word right before the quote, the tag counts as a real one, but no call in
+  the reply runs.
+- **Calls in thinking are drafts and don't run.** If the thinking was never
+  closed, the model is told so. If the reply was cut off after its thinking, no
+  call in it runs. If thinking quotes the same tag that opened it, such as
+  `` `<think>` `` inside `<think>`, nobody can say for sure where it ends. Then no
+  call in that reply runs, not even a real one. Quoting another tag, such as
+  `` `<thinking>` ``, doesn't have this effect.
+- **Thinking alone, or cut-off thinking, is no final reply.** Such an episode
+  gets no final-reply reward.
+- **Limits:** a tag mentioned without quotes is taken for a real one.
+  - After a bare `<think>` in a reply, the rest counts as thinking.
+  - After a bare `</think>` in thinking, the rest counts as the reply. A call
+    drafted there runs, unless the reply was cut off or the thinking also quotes
+    the tag that opened it.
+  - Outside env-GRPO, Tuner may not know whether the prompt opened the thinking.
+    Only a closing tag shows it then, so without one a draft can look like a call.
 
 Mid-conversation episodes (scenario `environment.history`) need no extra
 config: the prompt carries the earlier turns, and the rollout replays their

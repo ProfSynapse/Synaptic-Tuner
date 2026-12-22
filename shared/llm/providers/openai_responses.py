@@ -154,7 +154,7 @@ class OpenAIResponsesClient(BaseLLMClient):
             content = _extract_output_text(data)
             if not content.strip():
                 raise LLMResponseError("Empty response from OpenAI Responses API")
-            value = self._parse_structured(content, enforce_schema=enforce_schema)
+            value = self._parse_structured(content)
             if not isinstance(value, dict):
                 raise LLMResponseError(
                     "Structured output from OpenAI Responses API is not a JSON object", raw_response=content

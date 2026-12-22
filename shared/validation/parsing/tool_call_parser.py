@@ -173,6 +173,9 @@ def parse_qwen_tool_calls(content: str) -> Optional[List[Dict[str, Any]]]:
     """
     Parse Qwen's <tool_call> format and convert to OpenAI tool_calls format.
 
+    For scoring and display only. Broken calls are read as well as possible,
+    so the result must never be run. ``parse_response`` is strict.
+
     Qwen format (in content string):
         <tool_call>
         {"name": "tool_name", "arguments": {...}}
@@ -198,6 +201,16 @@ def parse_qwen_tool_calls(content: str) -> Optional[List[Dict[str, Any]]]:
     )
 
     openai_tool_calls = []
+
+    # Complete calls read the same way everywhere, also when an argument holds
+    # ``</tool_call>``. Only broken ones need the best effort below.
+    try:
+        return [
+            {"id": f"call_{i}", "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}
+            for i, (name, arguments, _) in enumerate(parse_json_tool_calls(content))
+        ]
+    except UnreadableToolCall:
+        pass
 
     for i, match in enumerate(tool_call_pattern.finditer(content)):
         json_content = match.group(1).strip()
@@ -329,6 +342,127 @@ def is_qwen_tool_call(content: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# Strict reading, for calls that will be run
+# ---------------------------------------------------------------------------
+
+# Where a JSON call starts. ``tool_call:`` in the middle of a sentence is only
+# a mention, unless arguments follow it.
+_JSON_CALL_MARKER = re.compile(
+    r"(?P<qwen><tool_call>)|(?P<stray></tool_call>)|(?P<mistral>\[TOOL_CALLS\])"
+    r"|(?P<chatml>^[ \t]*tool_call:)|(?P<inline>tool_call:(?=[ \t]*\S+[ \t]*\n\s*arguments:))",
+    re.MULTILINE,
+)
+_CHATML_HEAD = re.compile(r"[ \t]*(?P<name>[\w.-]+)[ \t]*\r?\n[ \t]*arguments:")
+_QWEN_END = re.compile(r"\s*</tool_call>")
+_LINE_END = re.compile(r"[ \t]*(?:\r?\n|\Z)")
+_CALL_KEYS = frozenset({"name", "arguments", "id", "type"})
+
+
+class UnreadableToolCall(ValueError):
+    """A tool call that can't be read without guessing. The message says why."""
+
+
+def json_call_start(content: str) -> Optional[int]:
+    """Where the first JSON call in the text starts, readable or not."""
+    marker = _JSON_CALL_MARKER.search(content)
+    return None if marker is None else marker.start()
+
+
+def parse_json_tool_calls(content: str) -> List[Tuple[str, Dict[str, Any], str]]:
+    """Read every JSON call in the text as ``(name, arguments, raw)``.
+
+    Knows ``<tool_call>{...}</tool_call>``, ``[TOOL_CALLS] [{...}]`` and
+    ``tool_call: NAME`` followed by ``arguments: {...}``. Broken JSON is never
+    repaired, and it is all or nothing: after one broken call, nobody can say
+    where the next one starts.
+
+    Raises:
+        UnreadableToolCall: If any call is incomplete or malformed.
+    """
+    calls: List[Tuple[str, Dict[str, Any], str]] = []
+    position = 0
+    while marker := _JSON_CALL_MARKER.search(content, position):
+        kind, start = marker.lastgroup, marker.end()
+        if kind == "stray":
+            raise UnreadableToolCall("the tag </tool_call> stands outside a tool call")
+        if kind == "inline":
+            raise UnreadableToolCall("a tool call must start on its own line")
+        if kind == "chatml":
+            head = _CHATML_HEAD.match(content, start)
+            if head is None:
+                raise UnreadableToolCall("a tool call needs a name and a line with its arguments")
+            arguments, position = _json_after(content, head.end(), f"the call to '{head['name']}'")
+            if not _LINE_END.match(content, position):
+                raise UnreadableToolCall(f"text follows the arguments of '{head['name']}'")
+            calls.append((*_checked_call({"name": head["name"], "arguments": arguments}), content[marker.start():position]))
+            continue
+        value, position = _json_after(content, start, "a tool call")
+        if kind == "qwen":
+            end = _QWEN_END.match(content, position)
+            if end is None:
+                raise UnreadableToolCall("a tool call is malformed: expected </tool_call>")
+            position = end.end()
+            calls.append((*_checked_call(value), content[start:end.start()].strip()))
+            continue
+        if not isinstance(value, list) or not value:
+            raise UnreadableToolCall("[TOOL_CALLS] must be followed by a JSON list of calls")
+        calls.extend((*_checked_call(item), json.dumps(item, ensure_ascii=False)) for item in value)
+    return calls
+
+
+def read_json_arguments(arguments: Any) -> Dict[str, Any]:
+    """The arguments of a call as an object. A string must be the JSON of one."""
+    if isinstance(arguments, str):
+        try:
+            arguments = _STRICT_JSON.decode(arguments)
+        except (ValueError, RecursionError):
+            raise UnreadableToolCall("its arguments are not valid JSON") from None
+    if not isinstance(arguments, dict):
+        raise UnreadableToolCall("its arguments are not a JSON object")
+    return arguments
+
+
+def _json_after(content: str, position: int, where: str) -> Tuple[Any, int]:
+    while position < len(content) and content[position].isspace():
+        position += 1
+    try:
+        return _STRICT_JSON.raw_decode(content, position)
+    except (ValueError, RecursionError):
+        raise UnreadableToolCall(f"{where} is not valid JSON") from None
+
+
+def _checked_call(value: Any) -> Tuple[str, Dict[str, Any]]:
+    if not isinstance(value, dict) or not isinstance(value.get("name"), str) or not value["name"].strip():
+        raise UnreadableToolCall("a tool call has no name")
+    name = value["name"].strip()
+    if "arguments" not in value or not _CALL_KEYS.issuperset(value):
+        raise UnreadableToolCall(f"the call to '{name}' must have exactly a name and arguments")
+    try:
+        return name, read_json_arguments(value["arguments"])
+    except UnreadableToolCall as problem:
+        raise UnreadableToolCall(f"the call to '{name}' is unclear: {problem}") from None
+
+
+def _no_duplicates(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+    if len({key for key, _ in pairs}) != len(pairs):
+        raise ValueError("duplicate key")
+    return dict(pairs)
+
+
+def _finite(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("not a finite number")
+    return value
+
+
+# A raw line break in a string is clear, so it is allowed.
+_STRICT_JSON = json.JSONDecoder(
+    object_pairs_hook=_no_duplicates, parse_float=_finite, parse_constant=_finite, strict=False
+)
+
+
+# ---------------------------------------------------------------------------
 # Qwen3.5 / Qwen3-Coder Native Format Parsing
 # ---------------------------------------------------------------------------
 # The chat template writes a call as tags around raw text:
@@ -353,10 +487,6 @@ _NATIVE_WITHOUT_WRAPPER = re.compile(r"^[ \t]*<function=[^<>\n]+>", re.MULTILINE
 _JSON_NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?P<fraction>\.[0-9]+)?(?P<exponent>[eE][+-]?[0-9]+)?")
 _JSON_TYPES = frozenset({"string", "integer", "number", "boolean", "null", "object", "array"})
 _PLAIN_WORDS = {"true": "boolean", "false": "boolean", "null": "null", "none": "null"}
-
-
-class UnreadableToolCall(ValueError):
-    """A tool call that can't be read without guessing. The message says why."""
 
 
 def has_native_tool_call(content: str) -> bool:
@@ -502,22 +632,9 @@ def _read_as(kind: str, plain: str, problem: str) -> Tuple[Any, bool]:
     elif plain[:1] != {"object": "{", "array": "["}[kind]:
         return None, False
     try:
-        return json.loads(plain, object_pairs_hook=_no_duplicates, parse_float=_finite, parse_constant=_finite), True
+        return _STRICT_JSON.decode(plain), True
     except (ValueError, RecursionError):
         return None, False
-
-
-def _no_duplicates(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
-    if len({key for key, _ in pairs}) != len(pairs):
-        raise ValueError("duplicate key")
-    return dict(pairs)
-
-
-def _finite(text: str) -> float:
-    value = float(text)
-    if not math.isfinite(value):
-        raise ValueError("not a finite number")
-    return value
 
 
 def _looks_like(plain: str, kinds: Set[str]) -> bool:

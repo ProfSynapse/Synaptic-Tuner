@@ -20,69 +20,19 @@ from typing import Any, Dict, List, Mapping, Optional, Union, Sequence
 from copy import deepcopy
 
 from .configured_formats import (
-    extract_lenient_wrapper_arguments,
     match_configured_wrapper,
     sanitize_wrapper_string_fields,
 )
 from .enums import ResponseType, ToolCallFormat
 from .tool_call_parser import (
     UnreadableToolCall,
-    _extract_object_field,
-    _extract_string_field,
     has_native_tool_call,
+    json_call_start,
+    parse_json_tool_calls,
     parse_native_tool_calls,
+    read_json_arguments,
 )
-from .utilities import fix_json_newlines, repair_truncated_json, split_thinking
-
-def _normalize_tool_arguments(args_raw: Any, function_name: Optional[str] = None, *, wrapper_specs=None) -> Dict[str, Any]:
-    """Unwrap common nested wrapper shapes and return the effective args dict."""
-    args = args_raw
-
-    if isinstance(args, str):
-        try:
-            args = json.loads(args)
-        except json.JSONDecodeError:
-            lenient = extract_lenient_wrapper_arguments(args, specs=wrapper_specs)
-            if lenient:
-                return lenient
-            try:
-                args = json.loads(repair_truncated_json(args))
-            except json.JSONDecodeError:
-                return {}
-
-    for _ in range(3):
-        if isinstance(args, dict) and isinstance(args.get("function"), dict):
-            args = args["function"].get("arguments", args)
-            continue
-        if isinstance(args, dict) and isinstance(args.get("tool_calls"), list) and args["tool_calls"]:
-            first = args["tool_calls"][0]
-            if isinstance(first, dict):
-                fn = first.get("function")
-                if isinstance(fn, dict):
-                    args = fn.get("arguments", args)
-                    continue
-        if isinstance(args, dict) and "arguments" in args:
-            inner = args.get("arguments")
-            if isinstance(inner, str):
-                try:
-                    args = json.loads(inner)
-                    continue
-                except json.JSONDecodeError:
-                    try:
-                        args = json.loads(repair_truncated_json(inner))
-                        continue
-                    except json.JSONDecodeError:
-                        return args if isinstance(args, dict) else {}
-            if isinstance(inner, dict):
-                args = inner
-                continue
-        break
-
-    if isinstance(args, dict):
-        args = sanitize_wrapper_string_fields(args, function_name=function_name, specs=wrapper_specs)
-        return args
-
-    return {}
+from .utilities import split_thinking
 
 
 @dataclass
@@ -93,11 +43,14 @@ class ParsedToolCall:
         name: The tool/function name
         arguments: The arguments dict (parsed from JSON)
         raw: The raw arguments string (before JSON parsing)
+        problem: Why the arguments of a structured call can't be read. They are
+            empty then, and the call must not run.
     """
 
     name: str
     arguments: Dict[str, Any] = field(default_factory=dict)
     raw: Optional[str] = None
+    problem: Optional[str] = None
 
 
 @dataclass
@@ -208,7 +161,8 @@ def parse_response(
             Qwen3.5's native format can't be read without it.
         cut_off: The model was stopped before it ended its reply. In the native
             format, which escapes nothing, even a complete-looking call may
-            then be only the start of a longer one.
+            then be only the start of a longer one. After thinking, any call
+            may still be a draft.
 
     Returns:
         ParsedResponse with all extracted components
@@ -253,17 +207,14 @@ def _parse_openai_format(response: Dict[str, Any], result: ParsedResponse) -> No
             name = function_data.get("name", "")
             args_raw = function_data.get("arguments", "{}")
 
-            # Parse arguments JSON
-            args = _normalize_tool_arguments(args_raw, function_name=name, wrapper_specs=result._wrapper_specs)
-            wrapper_spec = match_configured_wrapper(args, function_name=name, specs=result._wrapper_specs)
-            if wrapper_spec is not None:
-                name = wrapper_spec["wrapper_name"]
-
-            result.tool_calls.append(ParsedToolCall(
-                name=name,
-                arguments=args if isinstance(args, dict) else {},
-                raw=args_raw if isinstance(args_raw, str) else None,
-            ))
+            raw = args_raw if isinstance(args_raw, str) else None
+            try:
+                # Servers send no arguments, or empty ones, for a tool that takes none.
+                arguments = {} if args_raw in (None, "") else read_json_arguments(args_raw)
+            except UnreadableToolCall as problem:
+                result.tool_calls.append(ParsedToolCall(name=name, raw=raw, problem=str(problem)))
+                continue
+            result.tool_calls.append(_wrapped_call(name, arguments, raw, result._wrapper_specs))
 
 
 def _parse_string_format(
@@ -282,244 +233,58 @@ def _parse_string_format(
         result.text_content = text_content
         if tried and not split.callable_text:
             result.unreadable_calls = ["it is unclear whether the call belongs to the thinking"]
+    if result.tool_calls and cut_off and split.has_tags:
+        # The closing tag may only have been mentioned. A finished reply would
+        # show that by closing its thinking again.
+        result.tool_calls = []
+        result.unreadable_calls = ["the reply was cut off, so its call may still belong to the thinking"]
+    elif split.calls_in_unclosed and not cut_off and not result.tries_tool_calls:
+        result.unreadable_calls = ["the call stands inside thinking that was never closed"]
 
 
 def _parse_answer(
     target_response: str, result: ParsedResponse, tool_schemas: Mapping[str, Mapping[str, Any]], cut_off: bool
 ) -> None:
     """Read tool calls and text from the part of a reply that is not thinking."""
-    if has_native_tool_call(target_response):
-        _parse_native_format(target_response, result, tool_schemas, cut_off)
-    elif "<tool_call>" in target_response:
-        _parse_qwen_format(target_response, result)
-    elif "[TOOL_CALLS]" in target_response:
-        _parse_mistral_format(target_response, result)
-    elif "tool_call:" in target_response:
-        _parse_chatml_format(target_response, result)
+    native = has_native_tool_call(target_response)
+    if native:
+        start = re.search("<tool_call>|<function=", target_response).start()
     else:
+        start = json_call_start(target_response)
+    if start is None:
         # No tool calls, just text
         result.text_content = target_response.strip()
         result.format_detected = ToolCallFormat.NONE
+        return
 
-
-def _parse_native_format(
-    response: str, result: ParsedResponse, tool_schemas: Mapping[str, Mapping[str, Any]], cut_off: bool
-) -> None:
-    """Parse Qwen3.5 format: <tool_call><function=NAME><parameter=ARGUMENT>VALUE</parameter>…"""
-    result.format_detected = ToolCallFormat.QWEN_NATIVE
-    result.text_content = re.split("<tool_call>|<function=", response, maxsplit=1)[0].strip()
+    result.text_content = target_response[:start].strip()
+    result.format_detected = ToolCallFormat.QWEN_NATIVE if native else _json_format(target_response[start:])
     try:
-        calls = parse_native_tool_calls(response, tool_schemas, cut_off=cut_off)
+        if native:
+            calls = parse_native_tool_calls(target_response, tool_schemas, cut_off=cut_off)
+        else:
+            calls = parse_json_tool_calls(target_response)
     except UnreadableToolCall as problem:
         result.unreadable_calls = [str(problem)]
         return
-    result.tool_calls = [ParsedToolCall(name=name, arguments=arguments, raw=raw) for name, arguments, raw in calls]
+    result.tool_calls = [
+        _wrapped_call(name, arguments, raw, result._wrapper_specs) for name, arguments, raw in calls
+    ]
 
 
-def _parse_qwen_format(response: str, result: ParsedResponse) -> None:
-    """Parse Qwen format: <tool_call>{"name": "...", "arguments": {...}}</tool_call>
+def _json_format(call: str) -> ToolCallFormat:
+    if call.startswith(("<tool_call>", "</tool_call>")):
+        return ToolCallFormat.QWEN
+    return ToolCallFormat.MISTRAL if call.startswith("[TOOL_CALLS]") else ToolCallFormat.CHATML
 
-    This format is used by Qwen models trained with ChatML templates.
-    The tool call is wrapped in <tool_call>...</tool_call> tags and contains
-    a JSON object with "name" and "arguments" fields.
-    """
-    result.format_detected = ToolCallFormat.QWEN
 
-    # Extract text before first <tool_call>
-    parts = response.split("<tool_call>", 1)
-    result.text_content = parts[0].strip()
-
-    # Find all <tool_call>...</tool_call> blocks
-    tool_call_pattern = re.compile(
-        r'<tool_call>\s*([\s\S]*?)\s*</tool_call>',
-        re.IGNORECASE
+def _wrapped_call(name: str, arguments: Dict[str, Any], raw: Optional[str], specs) -> ParsedToolCall:
+    """The call, under its wrapper's configured name if it is one."""
+    arguments = sanitize_wrapper_string_fields(arguments, function_name=name, specs=specs)
+    wrapper_spec = match_configured_wrapper(arguments, function_name=name, specs=specs)
+    return ParsedToolCall(
+        name=name if wrapper_spec is None else wrapper_spec["wrapper_name"], arguments=arguments, raw=raw
     )
-
-    for match in tool_call_pattern.finditer(response):
-        json_content = match.group(1).strip()
-        tool_obj = None
-
-        # Try to parse JSON, with fallback for malformed output
-        try:
-            tool_obj = json.loads(json_content)
-        except json.JSONDecodeError as e:
-            # If it's a control character error, try fixing newlines
-            if "control character" in str(e).lower():
-                try:
-                    fixed_json = fix_json_newlines(json_content)
-                    tool_obj = json.loads(fixed_json)
-                except json.JSONDecodeError:
-                    pass
-
-        if tool_obj and isinstance(tool_obj, dict):
-            name = tool_obj.get("name", "")
-            args = tool_obj.get("arguments", {})
-
-            # Arguments might be a string that needs parsing
-            if isinstance(args, str):
-                try:
-                    args = json.loads(args)
-                except json.JSONDecodeError:
-                    args = {}
-            if isinstance(args, dict):
-                args = sanitize_wrapper_string_fields(args, function_name=name, specs=result._wrapper_specs)
-                wrapper_spec = match_configured_wrapper(args, function_name=name, specs=result._wrapper_specs)
-                if wrapper_spec is not None:
-                    name = wrapper_spec["wrapper_name"]
-
-            result.tool_calls.append(ParsedToolCall(
-                name=name,
-                arguments=args if isinstance(args, dict) else {},
-                raw=json_content,
-            ))
-        else:
-            # Fallback: Try to extract name and arguments separately
-            name = _extract_string_field(json_content, "name")
-            if name:
-                args = {}
-                raw = json_content
-
-                args_str = _extract_object_field(json_content, "arguments")
-                if args_str:
-                    try:
-                        args = json.loads(args_str)
-                    except json.JSONDecodeError:
-                        # Try fixing newlines in arguments
-                        try:
-                            fixed_args = fix_json_newlines(args_str)
-                            args = json.loads(fixed_args)
-                        except json.JSONDecodeError:
-                            pass
-                if isinstance(args, dict):
-                    args = sanitize_wrapper_string_fields(args, function_name=name, specs=result._wrapper_specs)
-                    wrapper_spec = match_configured_wrapper(args, function_name=name, specs=result._wrapper_specs)
-                    if wrapper_spec is not None:
-                        name = wrapper_spec["wrapper_name"]
-
-                result.tool_calls.append(ParsedToolCall(
-                    name=name,
-                    arguments=args if isinstance(args, dict) else {},
-                    raw=raw,
-                ))
-
-
-def _parse_mistral_format(response: str, result: ParsedResponse) -> None:
-    """Parse Mistral format: [TOOL_CALLS] [{...}]"""
-    result.format_detected = ToolCallFormat.MISTRAL
-
-    parts = response.split("[TOOL_CALLS]", 1)
-    result.text_content = parts[0].strip()
-
-    if len(parts) < 2:
-        return
-
-    json_part = parts[1].strip()
-    if not json_part.startswith("["):
-        return
-
-    # Find the matching closing bracket
-    try:
-        tool_calls_array = _extract_json_array(json_part)
-        for tc in tool_calls_array:
-            if not isinstance(tc, dict):
-                continue
-
-            name = tc.get("name", "")
-            args = tc.get("arguments", {})
-
-            # Arguments might be a string that needs parsing
-            if isinstance(args, str):
-                try:
-                    args = json.loads(args)
-                except json.JSONDecodeError:
-                    args = {}
-
-            result.tool_calls.append(ParsedToolCall(
-                name=name,
-                arguments=args if isinstance(args, dict) else {},
-            ))
-    except (json.JSONDecodeError, ValueError):
-        pass
-
-
-def _parse_chatml_format(response: str, result: ParsedResponse) -> None:
-    """Parse ChatML format: tool_call: toolName\\narguments: {...}"""
-    result.format_detected = ToolCallFormat.CHATML
-
-    # Extract text before first tool_call
-    parts = response.split("tool_call:", 1)
-    result.text_content = parts[0].strip()
-
-    if len(parts) < 2:
-        return
-
-    # Find all tool calls
-    tool_call_pattern = re.compile(
-        r'tool_call:\s*(\w+)\s*\narguments:\s*(\{.*?\})\s*(?:\n\n|Result:|$)',
-        re.DOTALL
-    )
-
-    for match in tool_call_pattern.finditer(response):
-        name = match.group(1)
-        args_raw = match.group(2)
-
-        try:
-            args = json.loads(args_raw)
-        except json.JSONDecodeError:
-            args = {}
-
-        result.tool_calls.append(ParsedToolCall(
-            name=name,
-            arguments=args if isinstance(args, dict) else {},
-            raw=args_raw,
-        ))
-
-    # If regex didn't find any, try simpler extraction
-    if not result.tool_calls:
-        name_match = re.search(r'tool_call:\s*(\w+)', response)
-        args_match = re.search(r'arguments:\s*(\{.*?\})', response, re.DOTALL)
-
-        if name_match:
-            name = name_match.group(1)
-            args = {}
-            args_raw = None
-
-            if args_match:
-                args_raw = args_match.group(1)
-                try:
-                    args = json.loads(args_raw)
-                except json.JSONDecodeError:
-                    pass
-
-            result.tool_calls.append(ParsedToolCall(
-                name=name,
-                arguments=args if isinstance(args, dict) else {},
-                raw=args_raw,
-            ))
-
-
-def _extract_json_array(json_str: str) -> List[Any]:
-    """Extract a JSON array from a string, handling nested brackets.
-
-    Args:
-        json_str: String starting with '['
-
-    Returns:
-        Parsed JSON array
-
-    Raises:
-        ValueError: If no valid JSON array found
-    """
-    bracket_count = 0
-    for i, char in enumerate(json_str):
-        if char == "[":
-            bracket_count += 1
-        elif char == "]":
-            bracket_count -= 1
-            if bracket_count == 0:
-                return json.loads(json_str[:i + 1])
-
-    raise ValueError("No matching closing bracket found")
 
 
 def _classify_response_type(parsed: ParsedResponse) -> ResponseType:
@@ -532,7 +297,7 @@ def _classify_response_type(parsed: ParsedResponse) -> ResponseType:
         ResponseType classification
     """
     has_text = parsed.has_text
-    has_tool = parsed.has_tool_calls
+    has_tool = parsed.tries_tool_calls
 
     if has_text and has_tool:
         return ResponseType.TOOL_TEXT
