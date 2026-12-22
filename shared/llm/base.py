@@ -10,6 +10,7 @@ provider reported none. Callers read ``.text`` / ``.value`` and never treat
 the return value as a bare ``str`` or ``dict``.
 """
 
+import json
 from abc import ABC, abstractmethod
 from typing import Dict, Any, List, Optional
 
@@ -23,6 +24,34 @@ class BaseLLMClient(ABC):
     All providers (OpenRouter, LM Studio, Ollama) implement this interface.
     Makes it trivial to add new providers - just implement these methods.
     """
+
+    @staticmethod
+    def _parse_structured(text: str, *, enforce_schema: bool = False) -> Any:
+        """Parse a structured reply. With ``enforce_schema`` a repeated key is an error.
+
+        JSON parsing keeps the last of two equal keys, so a reply that says two
+        things about one field would silently lose the first.
+        """
+        from .exceptions import LLMResponseError
+
+        def unique(pairs):
+            found = {}
+            for key, value in pairs:
+                if key in found:
+                    raise LLMResponseError(f"Structured output has '{key}' twice", raw_response=text)
+                found[key] = value
+            return found
+
+        return json.loads(text, object_pairs_hook=unique if enforce_schema else None)
+
+    @staticmethod
+    def _unread_reply(content: Any, thinking: Any = None) -> Optional[str]:
+        """What to keep of a reply that could not be read: its text, else its marked thinking."""
+        if isinstance(content, str) and content.strip():
+            return content
+        if isinstance(thinking, str) and thinking.strip():
+            return f"<think>{thinking}</think>"
+        return None
 
     @staticmethod
     def _http_controls(timeout_seconds, max_request_bytes=None, max_response_bytes=None, deadline=None):
@@ -183,7 +212,8 @@ class BaseLLMClient(ABC):
             max_tokens: Optional maximum tokens to generate
             **kwargs: Provider-specific parameters. ``enforce_schema=True``
                 asks the server itself to hold the reply to ``schema`` where
-                the provider supports it and does not already do so
+                the provider supports it and does not already do so, and
+                refuses a reply that repeats a key
 
         Returns:
             ``LLMStructuredV1`` with the parsed JSON object and, when the

@@ -155,11 +155,14 @@ class LMStudioClient(BaseLLMClient):
                 "json_schema": {"name": "response", "strict": True, "schema": schema},
             }
 
-        content = raw = ""
+        content = ""
+        raw = None
         try:
             data = self._make_request(payload)
             usage = usage_from_openai_block(data.get("usage"))
-            content = raw = data["choices"][0]["message"]["content"]
+            message = data["choices"][0]["message"]
+            content = message["content"]
+            raw = self._unread_reply(content, message.get("reasoning_content"))
 
             # Parse JSON response
             if not content or not content.strip():
@@ -189,7 +192,7 @@ class LMStudioClient(BaseLLMClient):
                 content = content[:-3]  # Remove trailing ```
             content = content.strip()
 
-            value = json.loads(content)
+            value = self._parse_structured(content, enforce_schema=enforce_schema)
             if not isinstance(value, dict):
                 raise LLMResponseError("Structured output from LM Studio is not a JSON object")
             return LLMStructuredV1(value, usage)
@@ -199,7 +202,7 @@ class LMStudioClient(BaseLLMClient):
                 f"Failed to parse JSON from LM Studio: {e}\nResponse: {content[:200]}", raw_response=raw
             )
         except Exception as e:
-            raise LLMResponseError(f"LM Studio structured output failed: {e}", raw_response=raw or None)
+            raise LLMResponseError(f"LM Studio structured output failed: {e}", raw_response=raw)
 
     def native_tool_chat(
         self,
