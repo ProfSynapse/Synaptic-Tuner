@@ -96,6 +96,7 @@ from .review import (
     run_configured_stage_judge,
     build_stage_judge_template_vars,
 )
+from .agentic.thinking import check_thinking
 from .agentic.episode import (
     generate_agentic_episode,
     build_rubric_turn_vars,
@@ -1716,6 +1717,7 @@ class SynthChatGenerator:
                     f"rubric '{rubric.key}' has an item '{sorted(taken)[0]}', a name that is used for answers that had "
                     "feedback. Rename it; to reword that check, use final_judge.judge.feedback_checks"
                 )
+        check_thinking(scenario, self._get_stage_llm_clients)
 
     def _build_environment_generation_review_payload(
         self,

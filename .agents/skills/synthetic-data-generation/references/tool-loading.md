@@ -236,7 +236,7 @@ teacher answers natively and sees exactly what the trained model will see:
 
 ```yaml
 assistant_generation:
-  mode: native          # needs a provider with native tool calling (lmstudio)
+  mode: native          # needs a provider with native tool calling (lmstudio, llama_server)
   temperature: 0.7
   max_tokens: 4096
   resend_reasoning: false   # default: earlier steps' reasoning is not sent back
@@ -265,6 +265,65 @@ assistant_generation:
   counted in `metadata.environment.native_teacher.invalid_calls`, and fail the
   example (`native_call_invalid`). Nothing is repaired.
 - `harness_review` is not supported with native mode yet.
+
+### Thinking with a limit
+
+`llama_server` (llama.cpp's `llama-server`) can end a thought that gets too long:
+
+```yaml
+assistant_generation:
+  mode: native
+  provider: llama_server      # LLAMA_SERVER_HOST and LLAMA_SERVER_PORT, default localhost:8080
+  model: my-model
+  max_tokens: 4096            # for the thinking and the answer together
+  thinking:
+    enabled: true             # false switches thinking off
+    limit_tokens: 128         # optional, together with closing
+    closing: "That's enough thinking. I'll answer now."
+```
+
+- Sent with every request for an answer: `chat_template_kwargs.enable_thinking`,
+  `reasoning_budget_tokens` and `reasoning_budget_message`. A judge never gets them, not
+  even on the same server. Without the block nothing is sent.
+- After `limit_tokens` tokens the server writes `closing` and ends the thought. The model
+  answers from there. The reply is saved as the server sent it, closing line included.
+- The server doesn't report that it did this. A step counts as ended by the limit when
+  `closing` is anywhere in its thinking, so use a line that the model wouldn't write by
+  itself. `closing` can't hold a tag or chat marker, such as `</think>` or `</thought>`:
+  the server adds the end tag itself and stops writing your line where one begins.
+- Thinking longer than the limit fails the example (`native_thinking_over_limit`). The
+  answer is still finished and saved, and the run prints a line for it: "thinking over
+  the limit, or several thoughts in one reply". Either the server ignores the limit, or
+  the reply had several thoughts that each stayed below it: some servers join them into
+  one field, and nobody can tell the two apart afterwards. So a model that thinks several
+  times in one reply loses those examples. On a server that ignores the limit every
+  example fails, and the pass rate shows it from the first one.
+- What counts: no stretch of the thinking may be longer than `limit_tokens`, not by one
+  token. The closing line doesn't excuse a longer one, since a model can write that line
+  itself and go on. Only a stretch that ends at a closing line gets a tenth more, at
+  least 8 tokens: the server cut it at the limit, and a text counted again can take a few
+  more tokens than the model used.
+- An example whose thinking the limit ended is a pass like any other. The limit worked.
+- Each step has `thinking_ended_by_limit`, and `thinking_over_limit` when that is so, in
+  its trace entry's `raw`. `metadata.environment.native_teacher.thinking` has the
+  settings, `steps_ended_by_limit`, `steps_over_limit` and any `problems`.
+- A step that the limit ended is never a training target: the last words of a cut-off
+  thought are not the model's own. Per-turn SFT rows leave out that step and keep the
+  others (`sft_thinking_limit_turns_skipped`). Later rows keep it as context without its
+  thinking, also with `--sft-include-earlier-reasoning`. With `resend_reasoning: true`
+  the later steps are left out too: the model read that thought again, and their rows
+  can't hold it. Every other export has the whole episode in one row, which would teach
+  that thinking with it, so it leaves out the episode (`thinking_limit_episodes`).
+- Any other provider is refused before the first model call. The server itself ignores
+  these settings without saying so when the model's chat template has no thinking, or
+  when it is too old to know them. Two signs of that fail the example
+  (`native_thinking_settings_ignored`): a reply with thinking under `enabled: false`,
+  and a closing line in the reply itself, which means that the server doesn't separate
+  the thinking (`--reasoning-format`). A failed example is in no training export. A
+  model that never thinks isn't noticed here.
+- The client follows a redirect from the server and uses `HTTP_PROXY` when it is set, as
+  the LM Studio client does. On a server that holds several models, `model` names the
+  one that counts the tokens.
 
 Projection (`--sft-projection per_turn`) for these episodes:
 

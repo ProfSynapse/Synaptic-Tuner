@@ -247,7 +247,7 @@ def feedback_text(settings: TrySettings, failed: Mapping[str, Any]) -> str:
 
 # What chat templates and tokenizers read as the start or end of a turn, a tool
 # call or thinking. Other tags, such as <h1> or <plan>, are ordinary text.
-_MARKER = re.compile(
+CHAT_MARKER = re.compile(
     r"<(?=[|\uff5c]"  # <|im_start|> and its like, with DeepSeek's wide bar too
     r"|\w+\|>"
     r"|/?(?:think|thinking|tool_call|tool_response|tools|start_of_turn|end_of_turn|bos|eos|s|unk|pad)>"
@@ -264,7 +264,7 @@ def as_quoted(text: str) -> str:
     the example. A space goes into every chat-template marker:
     ``<|im_start|>`` becomes ``< |im_start|>``, so no server sees a turn in it.
     """
-    text = _MARKER.sub(lambda match: match.group(0) + " ", text)
+    text = CHAT_MARKER.sub(lambda match: match.group(0) + " ", text)
     return "\n".join(f"| {line}".rstrip() for line in text.splitlines())
 
 
