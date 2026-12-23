@@ -213,7 +213,7 @@ def test_a_row_with_half_a_character_is_left_out_of_the_training_files_with_the_
     assert not any("\\ud83d" in files[name] for name in EXPORTS)
     # The record of everything keeps the example as it was made, and the summary says what that means.
     assert files["canonical"].count("\\ud83d") > 0 and summary["canonical_count"] == 3
-    assert summary["canonical_half_characters"] == {"examples": ["run.jsonl:1"], "datasets_can_load_the_canonical_output": False}
+    assert summary["canonical_half_characters"] == {"examples": ["run.jsonl:1"], "stops_datasets_from_loading_the_file": True}
 
 
 def test_the_training_files_load_although_an_example_had_half_a_character(tmp_path, monkeypatch, capsys):
@@ -235,11 +235,12 @@ def test_the_summary_tells_a_half_character_that_stops_loading_from_one_that_doe
         # Only inside JSON kept as text: in the file it is a backslash and letters.
         metadata["scenario_note"] = json.dumps({"note": "x " + HALF})
 
-    rollouts = _rollouts(tmp_path / "run.jsonl", good, None, as_text)
-    summary, _ = _export_all([rollouts], monkeypatch, capsys, "--sft-projection", "per_turn")
-    assert summary["canonical_half_characters"] == {"examples": ["run.jsonl:1"], "datasets_can_load_the_canonical_output": True}
+    # Named by its own file and its place there, also with several input files.
+    inputs = [_rollouts(tmp_path / "one.jsonl", good, None, None, None), _rollouts(tmp_path / "two.jsonl", good, None, as_text)]
+    summary, _ = _export_all(inputs, monkeypatch, capsys, "--sft-projection", "per_turn")
+    assert summary["canonical_half_characters"] == {"examples": ["two.jsonl:1"], "stops_datasets_from_loading_the_file": False}
     loaded = datasets.load_dataset("json", data_files=str(tmp_path / "canonical.jsonl"), cache_dir=str(tmp_path / "cache"), split="train")
-    assert len(loaded) == 2
+    assert len(loaded) == 5
 
 
 def test_the_rows_with_half_a_character_in_an_earlier_export_can_be_found(tmp_path, monkeypatch, capsys):
@@ -382,6 +383,10 @@ PLACES = {
     "arguments kept as JSON text": lambda half: {"conversations": [ASK, _call(json.dumps({"note": half}))]},
     "a key in arguments kept as JSON text": lambda half: {"conversations": [ASK, _call(json.dumps({half: 1}))]},
     "a list kept as JSON text": lambda half: {"conversations": [ASK, _call(json.dumps(["x", half]))]},
+    # Arguments that are one JSON string, as a model can write them. The code that renders a call reads them as JSON.
+    "arguments that are one JSON string": lambda half: {"conversations": [ASK, _call(json.dumps("x " + half))]},
+    "one JSON string after spaces": lambda half: {"conversations": [ASK, _call(" \n" + json.dumps("x " + half))]},
+    "a JSON string inside a JSON string": lambda half: {"conversations": [ASK, _call(json.dumps(json.dumps(half)))]},
     "JSON text inside JSON text": lambda half: {"conversations": [ASK, _call(json.dumps({"payload": json.dumps({"note": half})}))]},
     "JSON text after spaces": lambda half: {"conversations": [ASK, _call("\n  " + json.dumps({"note": half}))]},
     "the tools column": lambda half: {"conversations": [ASK], "tools": [{"type": "function", "function": {"name": "note", "description": half}}]},
@@ -389,6 +394,8 @@ PLACES = {
     "a DPO prompt": lambda half: {"prompt": [{"role": "user", "content": half}], "chosen": [_call("{}")], "rejected": [_call("{}")]},
     "a DPO chosen answer": lambda half: {"prompt": [ASK], "chosen": [_call(json.dumps({"note": half}))], "rejected": [_call("{}")]},
     "a DPO rejected answer": lambda half: {"prompt": [ASK], "chosen": [_call("{}")], "rejected": [_call(json.dumps({"note": half}))]},
+    "a DPO rejected answer whose arguments are one JSON string": lambda half: {"prompt": [ASK], "chosen": [_call("{}")], "rejected": [_call(json.dumps(half))]},
+    "a DPO chosen answer whose arguments are one JSON string": lambda half: {"prompt": [ASK], "chosen": [_call(json.dumps(half))], "rejected": [_call("{}")]},
     "the arguments GRPO expects": lambda half: {"prompt": "Note it.", "ground_truth_tool": "note", "ground_truth_args_json": json.dumps({"note": half})},
     "a KTO completion": lambda half: {"prompt": "Note it.", "completion": "x " + half, "label": True},
     "metadata": lambda half: {"conversations": [ASK], "metadata": {"seed_id": half}},
@@ -417,9 +424,10 @@ def test_a_half_character_is_found_wherever_a_row_holds_it(tmp_path, monkeypatch
         json.dumps({"note": "a whole emoji \U0001f331"}),  # two escapes that make one character
         "text that says \\ud83d",  # a backslash and letters, in no JSON
         "{no JSON, and it says \\ud83d}",
+        '"quoted" and then text that says \\ud83d',
         "[" * 100_000 + "]" * 100_000,  # JSON too deep to read
     ],
-    ids=["a whole emoji", "a whole emoji as two escapes", "the escape as plain text", "a brace and no JSON", "very deep JSON"],
+    ids=["a whole emoji", "a whole emoji as two escapes", "the escape as plain text", "a brace and no JSON", "a quote and no JSON", "very deep JSON"],
 )
 def test_text_without_a_half_character_is_kept(text):
     rows = [{"conversations": [ASK, _call(text), {"role": "assistant", "content": text}], "source_example_id": "run.jsonl:0"}]

@@ -1114,7 +1114,8 @@ def holds_half_character(value: Any) -> bool:
     """Whether a row holds half of a character anywhere, a key or JSON kept as text included.
 
     Tool arguments are often kept as JSON text. There the half character is a backslash and
-    letters (``\\ud83d``) until a trainer reads the arguments, so such text is read here too.
+    letters (``\\ud83d``) until a trainer reads the arguments, so such text is read here too:
+    an object, a list, or a single JSON string in quotes.
     """
     waiting = [value]
     while waiting:
@@ -1122,7 +1123,7 @@ def holds_half_character(value: Any) -> bool:
         if isinstance(item, str):
             if _HALF_CHARACTER.search(item):
                 return True
-            if item.lstrip()[:1] in ("{", "["):
+            if item.lstrip()[:1] in ("{", "[", '"'):
                 try:
                     waiting.append(json.loads(item))
                 except (ValueError, RecursionError):
@@ -1411,7 +1412,7 @@ def main() -> int:
     if canonical_halves:
         # Kept as they were made. Written as text, a half character can't be told from text that says "\\ud83d".
         plain = any(_HALF_CHARACTER.search(json.dumps(row, ensure_ascii=False)) for row in canonical_rows)
-        summary["canonical_half_characters"] = {"examples": canonical_halves, "datasets_can_load_the_canonical_output": not plain}
+        summary["canonical_half_characters"] = {"examples": canonical_halves, "stops_datasets_from_loading_the_file": plain}
     print(json.dumps(summary, indent=2))
     return 0
 

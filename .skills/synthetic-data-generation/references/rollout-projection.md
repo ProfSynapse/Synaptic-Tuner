@@ -8,9 +8,9 @@ An earlier projector only looked at the environment and the reviews, so files it
 
 A row that holds half of a character is left out of the SFT, GRPO, DPO and KTO files. A text cut in the middle of an emoji ends in half of a character (`\ud83d` in JSON), and one such row makes the whole file unreadable for `datasets`. The row is refused and not repaired: a `�` in its place would become something the model learns to write, or a prompt the model never saw. The summary names each row under `left_out_with_half_a_character`, by output. The finder script lists such rows in a file an earlier projector wrote, as `rows_with_half_a_character`.
 
-The search also reads JSON that a row keeps as text, such as tool arguments. There the half character is a backslash and letters, and `datasets` loads the file, but the tokenizer stops once a trainer reads the arguments.
+The search also reads JSON that a row keeps as text, such as tool arguments: an object, a list, or one JSON string in quotes. There the half character is a backslash and letters, and `datasets` loads the file, but the tokenizer stops once a trainer reads the arguments. The search is cautious. It also leaves out a row where a message or tool result is itself JSON with the escape in it, and one where the escape is two or more JSON levels down, though those would tokenize.
 
-The canonical output keeps every example as it was made, also one with half of a character: written as an escape, it could not be told from text that really says `\ud83d`. The summary names those examples under `canonical_half_characters`, and says with `datasets_can_load_the_canonical_output` whether `datasets` can still load that file. It can't when the half character is in plain text or in arguments kept as an object.
+The canonical output keeps every example as it was made, also one with half of a character: written as an escape, it could not be told from text that really says `\ud83d`. The summary names those examples under `canonical_half_characters`, and says with `stops_datasets_from_loading_the_file` whether a half character stops `datasets` from loading that file. It does when it is in plain text or in arguments kept as an object. `false` says nothing about other reasons why `datasets` may refuse a file.
 
 This reference covers three things:
 
