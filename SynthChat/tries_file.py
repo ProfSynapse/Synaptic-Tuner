@@ -20,6 +20,7 @@ a dataset: its records have no top-level metadata and its name does not end in
 
 import json
 import os
+import re
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -30,6 +31,9 @@ from .result_writer import set_aside_torn_line
 TRIES_SUFFIX = ".tries.ndjson"
 # Worker threads each have their own generator but share one file.
 _LOCK = threading.Lock()
+# Half of a character that takes two units in UTF-16: what a model or a tool leaves when it cuts a text in the
+# middle of an emoji. UTF-8 has no bytes for it.
+_HALF_CHARACTER = re.compile("[\ud800-\udfff]")
 
 
 @dataclass
@@ -70,7 +74,9 @@ class TriesFile:
         self._append({"record": "stopped", "episode_id": episode_id, "stopped": stopped})
 
     def _append(self, record: Dict[str, Any]) -> None:
-        line = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
+        # A half character is written as its escape, like in the output's rows, and read back as it was.
+        text = _HALF_CHARACTER.sub(lambda half: f"\\u{ord(half.group()):04x}", json.dumps(record, ensure_ascii=False))
+        line = (text + "\n").encode("utf-8")
         with _LOCK:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             set_aside_torn_line(self.path)

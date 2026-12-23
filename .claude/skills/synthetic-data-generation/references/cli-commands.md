@@ -83,6 +83,7 @@ python -m SynthChat.run generate [options]
 | `--env-tool-schema` | Path to custom tool schema YAML | From settings / default |
 | `--env-exec-config` | Path to custom execution-rules YAML | From settings / default |
 | `--tool-executor-config` | Operator YAML enabling an external command for scenario tool calls in tool-loading episodes (see `tool-loading.md`) | Disabled |
+| `--answer-checker-config` | Operator YAML enabling an external command that answers `final_judge.checks` with `command: true` (see `scenario-authoring.md`) | Disabled |
 
 **Examples:**
 
