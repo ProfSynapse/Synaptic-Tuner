@@ -223,9 +223,9 @@ def test_the_training_files_load_although_an_example_had_half_a_character(tmp_pa
     for name, rows in (("sft", 8), ("kto", 2)):
         loaded = datasets.load_dataset("json", data_files=str(tmp_path / f"{name}.jsonl"), cache_dir=str(tmp_path / "cache"), split="train")
         assert len(loaded) == rows
-    # As the summary says, the canonical output is the one file that doesn't load.
-    with pytest.raises(datasets.exceptions.DatasetGenerationError):
-        datasets.load_dataset("json", data_files=str(tmp_path / "canonical.jsonl"), cache_dir=str(tmp_path / "cache"), split="train")
+    # The half character was there: the canonical output still holds it. Whether `datasets` loads
+    # that file depends on its version (3.6.0 doesn't, 5.0.1 does), so it isn't loaded here.
+    assert "\\ud83d" in (tmp_path / "canonical.jsonl").read_text(encoding="utf-8")
 
 
 def test_the_summary_tells_a_half_character_that_stops_loading_from_one_that_does_not(tmp_path, monkeypatch, capsys, good):
