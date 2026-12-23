@@ -261,7 +261,7 @@ assistant_generation:
 - The server's separated reasoning is kept on each assistant step as
   `reasoning_content` (with `reasoning_tokens` when reported). Each step also
   records `follows`: `user` or `tool`.
-- Malformed native calls (arguments that are not a JSON object, or that are nested
+- Malformed native calls (arguments that are not a JSON object, or that nest objects and lists
   deeper than 500 levels, which is the limit for calls written as text too) are rejected,
   counted in `metadata.environment.native_teacher.invalid_calls`, and fail the
   example (`native_call_invalid`). Nothing is repaired.

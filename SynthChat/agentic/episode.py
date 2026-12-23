@@ -10,7 +10,6 @@ Usage: Called by SynthChatGenerator._generate_agentic_episode in generator.py
 
 import hashlib
 import json
-import re
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Mapping, Tuple
 
@@ -39,29 +38,58 @@ except ImportError:
 # the judge's prompt, a check or the output file would then stop the whole run. No real tool
 # call comes near this.
 MAX_REPLY_DEPTH = 500
-_BRACKET = re.compile(r"[\[\]{}]")
+# What a call puts around its arguments: the list of calls, the call and its function.
+_LEVELS_AROUND_ARGUMENTS = 3
 
 
 def nested_too_deeply(value: Any, limit: int = MAX_REPLY_DEPTH) -> bool:
-    """Whether a reply nests objects, lists or brackets in its text deeper than ``limit``.
+    """Whether objects and lists are nested deeper than ``limit`` in a value that was read.
 
-    Counted in a loop, so the count itself can't run out of levels. Text counts by its
-    brackets, because a model's JSON arrives as text and is read later.
+    Counted in a loop, so the count itself can't run out of levels. Text is one value,
+    whatever brackets it holds.
     """
     waiting = [(value, 0)]
     while waiting:
         item, depth = waiting.pop()
-        if isinstance(item, str):
-            level = depth
-            for bracket in _BRACKET.finditer(item):
-                level = level + 1 if bracket.group() in "[{" else max(depth, level - 1)
-                if level > limit:
-                    return True
-        elif isinstance(item, (Mapping, list, tuple)):
+        if isinstance(item, (Mapping, list, tuple)):
             if depth >= limit:
                 return True
             waiting.extend((child, depth + 1) for child in (item.values() if isinstance(item, Mapping) else item))
     return False
+
+
+def arguments_too_deep(arguments: Any) -> bool:
+    """Whether a call's arguments, as JSON text or already read, are nested too deeply."""
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments)
+        except json.JSONDecodeError:
+            return False  # No JSON. Another check says so.
+        except RecursionError:
+            return True  # Deeper than Python can read.
+    return nested_too_deeply(arguments)
+
+
+def _keep_as_text(holder: Dict[str, Any], key: str) -> None:
+    """Leave a value that is too deep in the example as JSON text: Python can't copy or write it as an object."""
+    if not isinstance(holder[key], str):
+        holder[key] = json.dumps(holder[key], ensure_ascii=False)
+
+
+def _refuse_deep_values(message: Dict[str, Any]) -> bool:
+    """Whether a reply holds a value nested too deeply. Each one is left there as JSON text."""
+    found = False
+    calls = message.get("tool_calls")
+    for call in calls if isinstance(calls, list) else []:
+        for holder in (call, call.get("function") if isinstance(call, dict) else None):
+            if isinstance(holder, dict) and arguments_too_deep(holder.get("arguments")):
+                _keep_as_text(holder, "arguments")
+                found = True
+    for key in list(message):
+        if nested_too_deeply(message[key], MAX_REPLY_DEPTH + _LEVELS_AROUND_ARGUMENTS):
+            _keep_as_text(message, key)
+            found = True
+    return found
 
 
 def _too_deep(what: str) -> Dict[str, Any]:
@@ -71,9 +99,13 @@ def _too_deep(what: str) -> Dict[str, Any]:
 
 def validate_agentic_synthchat_response(message: Any):
     """Validate a synthetic loop response structurally, without eval-context ID checks."""
-    if nested_too_deeply(message):
+    if isinstance(message, dict) and _refuse_deep_values(message):
         return _too_deep("the reply is")
-    return validate_assistant_response(message, None)
+    try:
+        return validate_assistant_response(message, None)
+    except RecursionError:
+        # JSON kept as text somewhere else in the reply, deeper than Python can read.
+        return _too_deep("the reply is")
 
 
 def build_turn_judge_template_vars(
@@ -321,8 +353,9 @@ class NativeTeacher:
             function = call.get("function") if isinstance(call, Mapping) else None
             name = (function or {}).get("name")
             arguments = (function or {}).get("arguments")
-            if nested_too_deeply(arguments):
+            if arguments_too_deep(arguments):
                 # The model's mistake for this try, like arguments that are no JSON.
+                _keep_as_text(function, "arguments")
                 problems.append(f"malformed native tool call: {name!r} has arguments nested deeper than {MAX_REPLY_DEPTH} levels")
                 continue
             try:
