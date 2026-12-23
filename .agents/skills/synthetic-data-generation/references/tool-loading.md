@@ -262,7 +262,7 @@ assistant_generation:
   `reasoning_content` (with `reasoning_tokens` when reported). Each step also
   records `follows`: `user` or `tool`.
 - Malformed native calls (arguments that are not a JSON object, or that are nested
-  deeper than Python can read) are rejected,
+  deeper than 500 levels, which is the limit for calls written as text too) are rejected,
   counted in `metadata.environment.native_teacher.invalid_calls`, and fail the
   example (`native_call_invalid`). Nothing is repaired.
 - `harness_review` is not supported with native mode yet.
