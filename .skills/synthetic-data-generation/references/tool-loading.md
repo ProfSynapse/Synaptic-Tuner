@@ -261,7 +261,8 @@ assistant_generation:
 - The server's separated reasoning is kept on each assistant step as
   `reasoning_content` (with `reasoning_tokens` when reported). Each step also
   records `follows`: `user` or `tool`.
-- Malformed native calls (arguments that are not a JSON object) are rejected,
+- Malformed native calls (arguments that are not a JSON object, or that nest objects and lists
+  deeper than 500 levels, which is the limit for calls written as text too) are rejected,
   counted in `metadata.environment.native_teacher.invalid_calls`, and fail the
   example (`native_call_invalid`). Nothing is repaired.
 - `harness_review` is not supported with native mode yet.
@@ -676,7 +677,10 @@ command once and sends one JSON request on stdin:
 ```
 
 The request is UTF-8. Half of a character in the model's arguments, as a text cut in
-the middle of an emoji leaves it, is sent as its JSON escape (`\ud83d`).
+the middle of an emoji leaves it, is sent as its JSON escape (`\ud83d`). Not every
+JSON reader takes that escape: Rust's `serde_json` refuses the whole request, .NET
+Framework reads the half character as `�`, and Node reads it as it is but writes `�`
+when it saves the text as UTF-8.
 
 The command prints one JSON object: `{"status": "ok", "output": "..."}` or
 `{"status": "error", "error": "...", "classification": "wrong_arguments"}`
