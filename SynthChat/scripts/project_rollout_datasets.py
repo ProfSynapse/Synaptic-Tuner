@@ -45,6 +45,8 @@ def _iter_records(paths: Iterable[Path]) -> Iterable[Tuple[Path, int, Dict[str, 
     for path in paths:
         with path.open("r", encoding="utf-8") as handle:
             for line_index, line in enumerate(handle):
+                if not line.strip():
+                    continue
                 row = json.loads(line)
                 metadata = row.get("metadata")
                 if not isinstance(metadata, dict):
@@ -1122,6 +1124,51 @@ def _write_jsonl(path: Path, rows: Iterable[Dict[str, Any]]) -> int:
     return count
 
 
+_HALF_CHARACTER = re.compile("[\ud800-\udfff]")
+
+
+def holds_half_character(value: Any) -> bool:
+    """Whether a row holds half of a character anywhere, a key or JSON kept as text included.
+
+    Tool arguments are often kept as JSON text. There the half character is a backslash and
+    letters (``\\ud83d``) until a trainer reads the arguments, so such text is read here too:
+    an object, a list, or a single JSON string in quotes.
+    """
+    waiting = [value]
+    while waiting:
+        item = waiting.pop()
+        if isinstance(item, str):
+            if _HALF_CHARACTER.search(item):
+                return True
+            if item.lstrip()[:1] in ("{", "[", '"'):
+                try:
+                    waiting.append(json.loads(item))
+                except (ValueError, RecursionError):
+                    pass
+        elif isinstance(item, dict):
+            waiting.extend(item)
+            waiting.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            waiting.extend(item)
+    return False
+
+
+def _without_half_characters(output: str, rows: List[Dict[str, Any]], left_out: Dict[str, List[str]]) -> List[Dict[str, Any]]:
+    """Take out the rows that hold half of a character and name them in ``left_out``.
+
+    A text cut in the middle of an emoji ends in half of a character. One such row makes
+    the whole file unreadable for ``datasets``, or stops the tokenizer when it is inside
+    tool arguments, so the row stays out of the training file.
+    """
+    kept = []
+    for row in rows:
+        if holds_half_character(row):
+            left_out.setdefault(output, []).append(str(row.get("source_example_id")))
+        else:
+            kept.append(row)
+    return kept
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Project SynthChat rollout artifacts into canonical/KTO/GRPO datasets.")
     parser.add_argument("--input", action="append", required=True, help="Input rollout JSONL artifact. Repeat for multiple files.")
@@ -1257,9 +1304,13 @@ def main() -> int:
     reasoning_stats: Dict[str, Any] = {}
     failed_tries_left_out = 0
     left_out: List[Dict[str, Any]] = []
+    failed_examples = 0
+    canonical_ids: List[str] = []
 
     for path, line_index, row in _iter_records(input_paths):
         canonical_rows.append(_build_canonical_row(path, row))
+        canonical_ids.append(f"{path.name}:{line_index}")
+        failed_examples += not _is_quality_positive(row["metadata"])
         for earlier in failed_tries(row):
             if not args.include_failed_tries:
                 failed_tries_left_out += 1
@@ -1327,9 +1378,10 @@ def main() -> int:
                 for new_row in rows[start:]:
                     new_row["metadata"]["try"] = try_link(row["metadata"])
 
+    half_characters: Dict[str, List[str]] = {}
     canonical_count = _write_jsonl(Path(args.canonical_output), canonical_rows)
-    kto_count = _write_jsonl(Path(args.kto_output), kto_rows)
-    grpo_count = _write_jsonl(Path(args.grpo_output), grpo_rows)
+    kto_count = _write_jsonl(Path(args.kto_output), _without_half_characters("kto", kto_rows, half_characters))
+    grpo_count = _write_jsonl(Path(args.grpo_output), _without_half_characters("grpo", grpo_rows, half_characters))
 
     summary: Dict[str, Any] = {
         "canonical_output": str(Path(args.canonical_output)),
@@ -1344,6 +1396,9 @@ def main() -> int:
         "kto_history_episodes_dropped": history_stats["kto_dropped_episodes"],
         "grpo_history_episodes_dropped": history_stats["grpo_dropped_episodes"],
     }
+    if failed_examples:
+        # In no SFT, GRPO or DPO output, and no KTO positive.
+        summary["failed_examples"] = failed_examples
     if failed_tries_left_out:
         summary["failed_tries_left_out"] = failed_tries_left_out
     if tool_loading_stats.get("thinking_limit_episodes"):
@@ -1352,7 +1407,13 @@ def main() -> int:
         # Right answers that mention their feedback, and answers without a verdict.
         summary["left_out_of_training"] = left_out
     if args.sft_output:
-        sft_count = _write_jsonl(Path(args.sft_output), sft_rows)
+        sft_kept = _without_half_characters("sft", sft_rows, half_characters)
+        # Counted as accepted when their row was built.
+        refused = sum("reasoning_empty" in row["metadata"] for row in sft_rows) - sum("reasoning_empty" in row["metadata"] for row in sft_kept)
+        if refused:
+            reasoning_stats["accepted"] -= refused
+            reasoning_stats["half_a_character"] = refused
+        sft_count = _write_jsonl(Path(args.sft_output), sft_kept)
         summary["sft_output"] = str(Path(args.sft_output))
         summary["sft_count"] = sft_count
         summary["sft_projection"] = args.sft_projection
@@ -1370,10 +1431,18 @@ def main() -> int:
             summary["sft_reasoning"] = reasoning_summary(reasoning_stats)
     if args.dpo_output:
         summary["dpo_output"] = str(Path(args.dpo_output))
-        summary["dpo_count"] = _write_jsonl(Path(args.dpo_output), dpo_rows)
+        summary["dpo_count"] = _write_jsonl(Path(args.dpo_output), _without_half_characters("dpo", dpo_rows, half_characters))
     if filter_set is not None and not filter_set.is_empty:
         summary["filter_config"] = str(Path(args.filter_config))
         summary["filter_stats"] = filter_stats.as_dict()
+    if half_characters:
+        # Rows that would make their training file unreadable. The canonical file keeps them.
+        summary["left_out_with_half_a_character"] = half_characters
+    canonical_halves = [name for name, row in zip(canonical_ids, canonical_rows) if holds_half_character(row)]
+    if canonical_halves:
+        # Kept as they were made. Written as text, a half character can't be told from text that says "\\ud83d".
+        plain = any(_HALF_CHARACTER.search(json.dumps(row, ensure_ascii=False)) for row in canonical_rows)
+        summary["canonical_half_characters"] = {"examples": canonical_halves, "stops_datasets_from_loading_the_file": plain}
     print(json.dumps(summary, indent=2))
     return 0
 
