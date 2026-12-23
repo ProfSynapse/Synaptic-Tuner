@@ -16,7 +16,7 @@ class LLMConfig:
     """Configuration for LLM clients."""
 
     # Provider selection
-    provider: str  # 'openrouter', 'openai_responses', 'lmstudio', 'ollama', or 'unsloth'
+    provider: str  # 'openrouter', 'openai_responses', 'lmstudio', 'llama_server', 'ollama', or 'unsloth'
     model: str  # Model name or path to LoRA adapter (for unsloth)
     temperature: float = 0.7
     max_tokens: int = 2048
@@ -38,6 +38,10 @@ class LLMConfig:
     lmstudio_host: str = "localhost"
     lmstudio_port: int = 1234
 
+    # llama.cpp server config
+    llama_server_host: str = "localhost"
+    llama_server_port: int = 8080
+
     # Ollama config
     ollama_host: str = "localhost"
     ollama_port: int = 11434
@@ -57,7 +61,7 @@ class LLMConfig:
             config_defaults: Optional dict with defaults (provider/model/temperature/max_tokens)
 
         Environment variables:
-            {PREFIX}_BACKEND: Provider name (openrouter, openai_responses, lmstudio, ollama)
+            {PREFIX}_BACKEND: Provider name (openrouter, openai_responses, lmstudio, llama_server, ollama)
             {PREFIX}_MODEL: Model name
             OPENROUTER_API_KEY: API key for OpenRouter
             OPENAI_API_KEY: API key for OpenAI Responses
@@ -69,6 +73,8 @@ class LLMConfig:
             OPENAI_RESPONSES_THINKING_EFFORT: Optional OpenAI Responses reasoning effort
             LMSTUDIO_HOST: LM Studio host (default: localhost)
             LMSTUDIO_PORT: LM Studio port (default: 1234)
+            LLAMA_SERVER_HOST: llama.cpp server host (default: localhost)
+            LLAMA_SERVER_PORT: llama.cpp server port (default: 8080)
             OLLAMA_HOST: Ollama host (default: localhost)
             OLLAMA_PORT: Ollama port (default: 11434)
 
@@ -151,6 +157,8 @@ class LLMConfig:
             ),
             lmstudio_host=os.getenv("LMSTUDIO_HOST", "localhost"),
             lmstudio_port=int(os.getenv("LMSTUDIO_PORT", "1234")),
+            llama_server_host=os.getenv("LLAMA_SERVER_HOST", "localhost"),
+            llama_server_port=_llama_server_port(provider.lower()),
             ollama_host=os.getenv("OLLAMA_HOST", "localhost"),
             ollama_port=int(os.getenv("OLLAMA_PORT", "11434")),
             # Unsloth config
@@ -166,7 +174,7 @@ class LLMConfig:
         Raises:
             ValueError: If configuration is invalid
         """
-        valid_providers = ["openrouter", "openai_responses", "lmstudio", "ollama", "unsloth"]
+        valid_providers = ["openrouter", "openai_responses", "lmstudio", "llama_server", "ollama", "unsloth"]
         if self.provider not in valid_providers:
             raise ValueError(
                 f"Invalid provider '{self.provider}'. "
@@ -231,6 +239,20 @@ def _env_secret(var_name: str) -> Optional[str]:
         return None
     value = value.strip()
     return value or None
+
+
+def _llama_server_port(provider: str) -> int:
+    """``LLAMA_SERVER_PORT``, which only its own provider needs to be a number.
+
+    Kubernetes sets a variable of this name to an address (``tcp://10.0.0.1:8080``)
+    for a service called ``llama-server``. That must not stop the other providers.
+    """
+    value = os.getenv("LLAMA_SERVER_PORT", "8080")
+    if value.strip().isdigit():
+        return int(value)
+    if provider == "llama_server":
+        raise ValueError(f"LLAMA_SERVER_PORT must be a port number such as 8080, not {value!r}")
+    return 8080
 
 
 def _env_bool(var_name: str, default: bool) -> bool:

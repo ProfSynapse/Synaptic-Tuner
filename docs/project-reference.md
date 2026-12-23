@@ -66,6 +66,10 @@ OPENROUTER_API_KEY=sk-or-...
 # LM Studio (if using local models)
 LMSTUDIO_HOST=localhost  # or 192.168.x.x for WSL
 
+# llama.cpp server (if using local models with a thinking limit)
+LLAMA_SERVER_HOST=localhost
+LLAMA_SERVER_PORT=8080
+
 # Ollama (if using local models)
 OLLAMA_HOST=http://localhost:11434
 

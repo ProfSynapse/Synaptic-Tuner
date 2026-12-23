@@ -9,6 +9,7 @@ Unified interface to multiple LLM providers used throughout the codebase.
 | **OpenRouter** | Cloud | Access to Claude, GPT, etc. via API |
 | **OpenAI Responses** | Cloud | Direct OpenAI Responses API for text and structured output |
 | **LM Studio** | Local | Run models locally on your machine |
+| **llama-server** | Local | llama.cpp's own server; the only one that can limit thinking per request |
 | **Ollama** | Local | Run models locally via Ollama |
 
 ### **Quick Start**
@@ -65,7 +66,7 @@ Set environment variables in `.env`:
 
 ```bash
 # Default provider for improvement engine
-IMPROVEMENT_BACKEND=openrouter  # or openai_responses, lmstudio, ollama
+IMPROVEMENT_BACKEND=openrouter  # or openai_responses, lmstudio, llama_server, ollama
 IMPROVEMENT_MODEL=~anthropic/claude-haiku-latest
 
 # OpenRouter (cloud)
@@ -83,6 +84,10 @@ OPENAI_RESPONSES_THINKING_EFFORT=medium  # Optional: model-dependent reasoning e
 # LM Studio (local)
 LMSTUDIO_HOST=localhost
 LMSTUDIO_PORT=1234
+
+# llama-server (local)
+LLAMA_SERVER_HOST=localhost
+LLAMA_SERVER_PORT=8080
 
 # Ollama (local)
 OLLAMA_HOST=localhost
@@ -239,6 +244,7 @@ shared/llm/
 └── providers/
     ├── openrouter.py
     ├── lmstudio.py
+    ├── llama_server.py
     └── ollama.py
 ```
 
