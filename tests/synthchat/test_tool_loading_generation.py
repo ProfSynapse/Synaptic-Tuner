@@ -264,6 +264,44 @@ def test_malformed_history_fails_before_any_model_call():
     assert requests_seen == []
 
 
+@pytest.mark.parametrize("supplied", [False, True])
+def test_proof_sees_the_same_rendered_system_as_the_assistant(supplied, monkeypatch):
+    from shared.environments.proof import ProofError, check_proof
+
+    scenario = ScenarioLoader(SCENARIOS).get_scenario("tool_loading_garden_watering")
+    if supplied:
+        scenario["prompts"]["assistant_system"] += "\nThe gate opens at 05:37."
+    env = scenario["environment"]
+    env["assertions"].append({"type": "final_text_grounded", "id": "grounded"})
+    env["proof"] = {
+        "world": "can",
+        "solution": [
+            {"tool_calls": [{"name": "load_tool_group", "arguments": {"group": "watering"}}]},
+            {"tool_calls": [{"name": "watering_set_schedule", "arguments": {"bed": "bed-2", "time": "07:00", "minutes": 10}}]},
+            {"assistant": "The gate opens at 05:37."},
+        ],
+    }
+    seen = []
+
+    def record(*args, **kwargs):
+        seen.append(kwargs.get("system_prompt"))
+        return check_proof(*args, **kwargs)
+
+    monkeypatch.setattr("SynthChat.generator.check_proof", record)
+    replies = ["Water bed-2.", json.dumps({"content": "Done.", "tool_calls": None})] if supplied else []
+    with fake_openai_server(replies) as (port, requests_seen, _pending):
+        generator = _generator(LMStudioClient(host="127.0.0.1", port=port, model="local-test-model"))
+        kwargs = dict(scenario_key="tool_loading_garden_watering", scenario=scenario, max_iterations=1, randomize_params=False)
+        if supplied:
+            result = generator.generate_single(**kwargs)
+            assert seen == [result.example["conversations"][0]["content"]]
+            assert "{tool_catalogue}" not in seen[0]
+        else:
+            with pytest.raises(ProofError, match="grounded"):
+                generator.generate_single(**kwargs)
+            assert requests_seen == []
+
+
 def test_a_proof_that_does_not_hold_fails_before_any_model_call():
     from shared.environments.proof import ProofError
 
