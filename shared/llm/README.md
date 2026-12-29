@@ -165,11 +165,21 @@ disable it on one client. The factory accepts `lmstudio_loop_guard_seconds`
 in its configuration defaults. Native tool calls keep their original transport.
 
 The guard reads OpenAI-compatible text streams, including structured answers.
-It warns once at 32,768 characters and keeps reading. It checks each text or
+It warns once at 32,768 characters, reporting only counts for the total and
+for separate reasoning fields, and keeps reading. It checks each text or
 reasoning field separately every 256 characters and at completion. An exact
 cycle spanning at least 2,048 characters and eight consecutive copies of a
-unit up to 2,048 characters long closes that request. A guard failure raises
-`LLMResponseError` without a partial answer. The caller still owns any retries.
+unit up to 2,048 characters long closes that request.
+
+For separate reasoning fields only, the guard also checks for repeated
+passages with small edits. It splits each new 4,096-character block into
+32-character fragments and looks for each fragment in the previous 16,384
+characters of that field. It stops for suspected repetition when at least 90%
+of fragments match in each of three consecutive blocks. Visible text and
+inline thinking only get the exact cycle check.
+
+A guard failure raises `LLMResponseError` without a partial answer.
+The caller still owns any retries.
 No output or reasoning token limit is added. Long legitimate repetitions can
 trigger the guard. Paraphrases and hidden reasoning that the server never
 streams can evade it.

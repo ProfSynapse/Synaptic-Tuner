@@ -117,6 +117,7 @@ def test_guard_streams_text_and_usage_and_preserves_the_contract(caplog):
     assert seen[0]["stream_options"] == {"include_usage": True}
     assert seen[0]["max_tokens"] == -1
     assert seen[0]["response_format"]["json_schema"]["schema"] == SCHEMA
+    assert f"{len(text)} in separate reasoning fields" in caplog.text
     assert caplog.text.count("Long LM Studio response") == 1 and "number 1" not in caplog.text
 
 
@@ -278,3 +279,52 @@ def test_split_utf8_and_multiline_crlf_event():
     stream = 'data: {"choices":\r\ndata: [{"delta": {"content": "\u2600"}}]}\r\n\r\n'.encode()
     with fake_server([stream + _END], loop_guard_seconds=10) as (client, _):
         assert client.chat([]).text == "\u2600"
+
+
+def _changing_blocks(count):
+    # A different label each lap, with a passage longer than the exact limit.
+    passage = "".join(f"item {i:04d} with a fixed description. " for i in range(120))
+    return [f"{i:04d}" + passage[:4092] for i in range(count)]
+
+
+@pytest.mark.parametrize("field", ["reasoning", "reasoning_content", "thinking"])
+def test_repeated_reasoning_with_minor_edits_fails_without_a_verdict(field):
+    blocks = _changing_blocks(7)
+    data = _event({"content": '{"answer":"partial"}'})
+    for block in blocks:
+        data += _event({field: block[:77]}) + _event({field: block[77:]})
+    with fake_server([data + _END], loop_guard_seconds=10) as (client, seen):
+        with pytest.raises(LLMResponseError, match="suspected repetition") as err:
+            client.structured_output([], SCHEMA)
+        assert err.value.raw_response is None and len(seen) == 1
+        assert "partial" not in str(err.value) and "description" not in str(err.value)
+
+
+def test_a_new_reasoning_block_resets_reuse_and_similar_visible_rows_are_allowed():
+    blocks = _changing_blocks(9)
+    fresh = "".join(f"new details {i} " for i in range(300))[:4096]
+    assert len(fresh) == 4096
+    thought = "".join(blocks[:6] + [fresh] + blocks[6:8])
+    visible = "".join(blocks)
+    data = _event({"reasoning": thought}) + _event({"content": visible}) + _END
+    with fake_server([data], loop_guard_seconds=10) as (client, _):
+        assert client.chat([]).text == visible
+
+
+def test_reuse_threshold_compares_each_block_to_prior_text_only():
+    from shared.llm.providers.lmstudio_stream import _Tail
+
+    # 128 fragments per block. 115 hits fall short of 90%, 116 exceed it.
+    for hits in (115, 116):
+        tail = _Tail(reasoning=True)
+        history = "".join(chr(0x400 + i) for i in range(16384))
+        tail.feed(history)
+        for index in range(3):
+            start = index * 4096
+            end = start + hits * 32
+            block = history[start:end] + chr(0x5000 + index) * (4096 - hits * 32)
+            if hits == 116 and index == 2:
+                with pytest.raises(LLMResponseError, match="suspected repetition"):
+                    tail.feed(block)
+            else:
+                tail.feed(block)

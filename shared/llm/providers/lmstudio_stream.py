@@ -13,12 +13,18 @@ _MIN_SPAN = 2048
 _MAX_PERIOD = 2048
 _COPIES = 8
 _STRIDE = 256
+_HISTORY = _MAX_PERIOD * _COPIES
+_BLOCK = 4096
+_FRAGMENT = 32
 
 
 class _Tail:
     """Check a bounded suffix at fixed character offsets, independent of chunking."""
 
-    def __init__(self):
+    def __init__(self, *, reasoning: bool = False):
+        self.reasoning = reasoning
+        self.copied_blocks = 0
+        self.block_chars = 0
         self.text = ""
         self.remaining = _STRIDE
 
@@ -26,12 +32,37 @@ class _Tail:
         start = 0
         while start < len(chunk):
             end = min(start + self.remaining, len(chunk))
-            self.text = (self.text + chunk[start:end])[-_MAX_PERIOD * _COPIES:]
+            self.text = (self.text + chunk[start:end])[-(_HISTORY + _BLOCK):]
             self.remaining -= end - start
             start = end
             if not self.remaining:
                 self.check()
                 self.remaining = _STRIDE
+                if self.reasoning:
+                    self.block_chars += _STRIDE
+                    if self.block_chars == _BLOCK:
+                        self.block_chars = 0
+                        self._check_reuse()
+
+    def _check_reuse(self) -> None:
+        # Changing a word on each lap defeats an exact suffix check. Compare
+        # disjoint fragments with earlier text, never with their own block.
+        if len(self.text) < _HISTORY + _BLOCK:
+            return
+        history, block = self.text[:-_BLOCK], self.text[-_BLOCK:]
+        hits = sum(
+            block[i:i + _FRAGMENT] in history
+            for i in range(0, _BLOCK, _FRAGMENT)
+        )
+        if hits * _FRAGMENT < 0.9 * _BLOCK:
+            self.copied_blocks = 0
+            return
+        self.copied_blocks += 1
+        if self.copied_blocks >= 3:
+            raise LLMResponseError(
+                "LM Studio stopped for suspected repetition in reasoning "
+                "(at least 90% reuse in three consecutive 4096-character blocks)"
+            )
 
     def check(self) -> None:
         text = self.text
@@ -101,11 +132,12 @@ def _events(response, deadline):
 
 def read_completion(response, deadline: float) -> dict[str, Any]:
     """Return only a complete text response. Never log fragments or use them as a fallback."""
-    tails = {field: _Tail() for field in _TEXT}
+    tails = {field: _Tail(reasoning=field != "content") for field in _TEXT}
     pieces: dict[str, list[str]] = {}
     result: dict[str, Any] = {}
     finish = None
     total = 0
+    reasoning_chars = 0
     for event in _events(response, deadline):
         for field in ("id", "model"):
             if field in event:
@@ -131,8 +163,13 @@ def read_completion(response, deadline: float) -> dict[str, Any]:
                 raise LLMResponseError("Unexpected non-text LM Studio delta")
             tails[field].feed(value)
             pieces.setdefault(field, []).append(value)
+            if field != "content":
+                reasoning_chars += len(value)
             if total < 32768 <= total + len(value):
-                _LOG.warning("Long LM Studio response (32768 characters), continuing")
+                _LOG.warning(
+                    "Long LM Studio response (%d characters, %d in separate reasoning fields), continuing",
+                    total + len(value), reasoning_chars,
+                )
             total += len(value)
         finish = choice.get("finish_reason")
     if finish != "stop":
