@@ -98,6 +98,7 @@ def create_client(
         return LMStudioClient(
             host=config.lmstudio_host,
             port=config.lmstudio_port,
+            loop_guard_seconds=config.lmstudio_loop_guard_seconds,
             model=config.model
         )
 

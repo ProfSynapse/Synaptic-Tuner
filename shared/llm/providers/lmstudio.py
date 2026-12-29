@@ -1,11 +1,13 @@
 """LM Studio provider implementation."""
 
 import json
+import time
 import re
 import requests
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Literal, Optional, Union
 
 from ..base import BaseLLMClient
+from ..config import _guard_seconds
 from ..exceptions import LLMConnectionError, LLMResponseError
 from ..usage import LLMCompletionV1, LLMStructuredV1, usage_from_openai_block
 
@@ -38,7 +40,10 @@ class LMStudioClient(BaseLLMClient):
     label = "LM Studio"
     connection_help = WSL_HELP
 
-    def __init__(self, host: str = "localhost", port: int = 1234, model: str = "local-model"):
+    def __init__(
+        self, host: str = "localhost", port: int = 1234, model: str = "local-model",
+        *, loop_guard_seconds: Union[int, None, Literal["env"]] = "env",
+    ):
         """
         Initialize LM Studio client.
 
@@ -46,7 +51,15 @@ class LMStudioClient(BaseLLMClient):
             host: LM Studio host (default: localhost)
             port: LM Studio port (default: 1234)
             model: Model name (or 'local-model' for whatever is loaded)
+            loop_guard_seconds: Opt in to repetition detection on non-tool responses,
+                with a deadline in seconds for the stream. By default read
+                LMSTUDIO_LOOP_GUARD_SECONDS. Pass None to disable explicitly.
         """
+        if loop_guard_seconds == "env":
+            loop_guard_seconds = _guard_seconds(self.provider_name, {})
+        if loop_guard_seconds is not None and (type(loop_guard_seconds) is not int or loop_guard_seconds <= 0):
+            raise ValueError("loop_guard_seconds must be a positive integer")
+        self.loop_guard_seconds = loop_guard_seconds
         self.host = host
         self.port = port
         self.model = model
@@ -258,6 +271,21 @@ class LMStudioClient(BaseLLMClient):
     def _make_request(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """Make HTTP request to LM Studio API."""
         try:
+            if self.provider_name == "lmstudio" and self.loop_guard_seconds is not None and "tools" not in payload:
+                from .lmstudio_stream import read_completion
+
+                deadline = time.monotonic() + self.loop_guard_seconds
+                body = {**payload, "stream": True, "stream_options": {"include_usage": True}}
+                with requests.post(
+                    self.api_url, headers={"Content-Type": "application/json"},
+                    json=body, stream=True, timeout=self.loop_guard_seconds,
+                ) as response:
+                    try:
+                        response.raise_for_status()
+                    except requests.exceptions.HTTPError as exc:
+                        # Read the refusal while the streaming response is still open.
+                        raise self._http_error(f"{self.label} HTTP error: {exc}", response) from exc
+                    return read_completion(response, deadline)
             response = requests.post(
                 self.api_url,
                 headers={"Content-Type": "application/json"},
@@ -267,6 +295,8 @@ class LMStudioClient(BaseLLMClient):
             response.raise_for_status()
             return response.json()
 
+        except (LLMResponseError, LLMConnectionError):
+            raise
         except requests.exceptions.ConnectionError:
             error_msg = f"Cannot connect to {self.label} at {self.base_url}\n{self.connection_help}"
             raise LLMConnectionError(error_msg)
