@@ -127,10 +127,10 @@ def test_loop_interrupts_before_terminal_event_without_saving_partial_text(field
     class Stream(requests.Response):
         closed_by_guard = False
 
-        def iter_lines(self, **kwargs):
-            yield _event({"content": '{"answer":"partial"}'}).strip()
+        def iter_content(self, **kwargs):
+            yield _event({"content": '{"answer":"partial"}'})
             for _ in range(160):
-                yield _event({field: "private fragment "}).strip()
+                yield _event({field: "private fragment "})
             pytest.fail("guard missed the repeated passage")
 
         def close(self):
@@ -207,8 +207,8 @@ def test_deadline_applies_while_stream_is_still_sending_data(monkeypatch):
     from shared.llm.exceptions import LLMConnectionError
 
     class Events:
-        def iter_lines(self, **kwargs):
-            yield _event({"content": "part"}).strip()
+        def iter_content(self, **kwargs):
+            yield _event({"content": "part"})
             yield b": keepalive"
             pytest.fail("deadline missed")
 
@@ -240,3 +240,41 @@ def test_one_repeating_call_does_not_poison_the_next_call():
             client.chat([])
         assert client.chat([]).text == "ready"
         assert len(seen) == 2
+
+
+@pytest.mark.parametrize("malformed", [
+    _event(finish="stop") + b"data: [DONE]\n",
+    _event(finish="stop").rstrip() + b"\ndata: [DONE]\n\n",
+    b'data: {"choices":[{"delta":{},"finish_reason":"length","finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+    b'data: {"choices":[{"delta":{"content":"private","content":"ok"}}]}\n\n' + _END,
+])
+def test_only_complete_unambiguous_events_can_supply_a_verdict(malformed):
+    with fake_server([_event({"content": '{"answer":"yes"}'}) + malformed], loop_guard_seconds=10) as (client, _):
+        with pytest.raises(LLMResponseError) as err:
+            client.structured_output([], SCHEMA)
+        assert err.value.raw_response is None and "private" not in str(err.value)
+
+
+def test_guard_checks_time_and_size_before_a_newline(monkeypatch):
+    from shared.llm.providers import lmstudio_stream
+    from shared.llm.exceptions import LLMConnectionError
+
+    class Trickle:
+        def iter_content(self, **kwargs):
+            yield b"data: "
+            yield b"0123456789"
+            pytest.fail("unfinished event was not stopped")
+
+    monkeypatch.setattr(lmstudio_stream, "_MAX_EVENT_BYTES", 12)
+    with pytest.raises(LLMResponseError, match="Oversized"):
+        lmstudio_stream.read_completion(Trickle(), deadline=float("inf"))
+    ticks = iter([0, 11])
+    monkeypatch.setattr(lmstudio_stream.time, "monotonic", lambda: next(ticks))
+    with pytest.raises(LLMConnectionError, match="deadline"):
+        lmstudio_stream.read_completion(Trickle(), deadline=10)
+
+
+def test_split_utf8_and_multiline_crlf_event():
+    stream = 'data: {"choices":\r\ndata: [{"delta": {"content": "\u2600"}}]}\r\n\r\n'.encode()
+    with fake_server([stream + _END], loop_guard_seconds=10) as (client, _):
+        assert client.chat([]).text == "\u2600"

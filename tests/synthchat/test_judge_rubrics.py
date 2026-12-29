@@ -512,9 +512,9 @@ def test_repeating_judge_stream_never_supplies_a_partial_grade(monkeypatch):
     calls = []
 
     class Repeating(requests.Response):
-        def iter_lines(self, **kwargs):
+        def iter_content(self, **kwargs):
             for field, fragment in [("content", json.dumps(_reply())), ("reasoning", "private " * 300)]:
-                yield b"data: " + json.dumps({"choices": [{"delta": {field: fragment}}]}).encode()
+                yield b"data: " + json.dumps({"choices": [{"delta": {field: fragment}}]}).encode() + b"\n\n"
 
         def close(self):
             calls.append("closed")

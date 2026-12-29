@@ -176,8 +176,9 @@ streams can evade it.
 
 Use a server that sends one choice, a normal stop and `[DONE]`. If it sends
 usage, the client reads it even after the stop. Malformed or interrupted
-streams fail without replay. The client checks elapsed time between lines
-and uses the configured socket timeout while waiting for data.
+streams fail without replay. The client checks elapsed time as bytes arrive
+and uses the configured socket timeout while waiting for data. Each SSE event
+must fit within 1 MiB and end with a blank line.
 
 #### **4. Ollama (Local)**
 

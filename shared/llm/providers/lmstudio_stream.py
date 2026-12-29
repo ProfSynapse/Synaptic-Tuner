@@ -1,10 +1,10 @@
 """Opt-in monitoring for LM Studio's single-choice, text-only SSE replies."""
 
-import json
 import logging
 import time
 from typing import Any
 
+from ..base import BaseLLMClient
 from ..exceptions import LLMConnectionError, LLMResponseError
 
 _LOG = logging.getLogger(__name__)
@@ -55,26 +55,47 @@ class _Tail:
             end = pos + len(anchor) - 1
 
 
+# Limit a single unfinished SSE event, never the number of events in a reply.
+_MAX_EVENT_BYTES = 1024 * 1024
+
+
 def _events(response, deadline):
-    # requests.iter_lines splits bytes before UTF-8 decoding. A long stream
-    # can keep resetting the socket's inactivity timeout, so check elapsed time too.
-    for line in response.iter_lines(chunk_size=512):
+    # Check incoming bytes, not just completed lines. A peer can otherwise
+    # keep resetting its read timeout without ever sending a newline.
+    line = bytearray()
+    data = bytearray()
+    for chunk in response.iter_content(chunk_size=1):
         if time.monotonic() >= deadline:
             raise LLMConnectionError("LM Studio stream deadline exceeded")
-        if not line or line.startswith(b":"):
-            continue
-        if not line.startswith(b"data:"):
-            raise LLMResponseError("Unexpected LM Studio stream field")
-        data = line[5:].strip()
-        if data == b"[DONE]":
-            return
-        try:
-            event = json.loads(data)
-        except ValueError:
-            raise LLMResponseError("Invalid LM Studio stream JSON") from None
-        if not isinstance(event, dict) or "error" in event:
-            raise LLMResponseError("LM Studio stream error")
-        yield event
+        for byte in chunk:
+            if byte != 10:
+                line.append(byte)
+                if len(data) + len(line) > _MAX_EVENT_BYTES:
+                    raise LLMResponseError("Oversized LM Studio stream event")
+                continue
+            if line.endswith(b"\r"):
+                line.pop()
+            if line:
+                if line.startswith(b"data:"):
+                    data.extend(line[5:])
+                    data.append(10)
+                elif not line.startswith(b":"):
+                    raise LLMResponseError("Unexpected LM Studio stream field")
+                line.clear()
+                continue
+            if not data:
+                continue
+            # Only a blank line commits an event, including the final marker.
+            if data.strip() == b"[DONE]":
+                return
+            try:
+                event = BaseLLMClient._parse_structured(data.decode("utf-8"))
+            except (ValueError, LLMResponseError):
+                raise LLMResponseError("Invalid LM Studio stream JSON") from None
+            data.clear()
+            if not isinstance(event, dict) or "error" in event:
+                raise LLMResponseError("LM Studio stream error")
+            yield event
     raise LLMResponseError("LM Studio stream ended without [DONE]")
 
 
