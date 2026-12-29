@@ -19,6 +19,10 @@ from pathlib import Path
 from typing import Dict, List, Optional, Any, Tuple, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from copy import deepcopy
+
+from jsonschema import Draft202012Validator, SchemaError, ValidationError
+from referencing import Registry
+
 from shared.validation.parsing.configured_formats import build_wrapper_specs
 
 from .utils.yaml_loader import load_yaml
@@ -1931,14 +1935,31 @@ class SynthChatGenerator:
         environment_system = generation_cfg.get("system") or prompts.get("environment_system")
         user_prompt = render_prompt(str(environment_prompt))
         system_prompt = render_prompt(str(environment_system)) if environment_system else None
-        schema_name = str(generation_cfg.get("schema") or "").strip()
+        schema = generation_cfg.get("schema")
         max_tokens = generation_cfg.get("max_tokens")
-
-        if schema_name == "canonical_environment":
+        validator = None
+        strict = generation_cfg.get("response_format") == "json_schema"
+        if isinstance(schema, Mapping):
+            schema = dict(schema)
+            try:
+                Draft202012Validator.check_schema(schema)
+            except SchemaError as exc:
+                raise ValueError(f"Invalid environment_generation.schema: {exc.message}") from exc
+            # Resolve local definitions without fetching remote references.
+            validator = Draft202012Validator(schema, registry=Registry())
+        elif str(schema or "").strip() == "canonical_environment":
             user_prompt = _build_canonical_environment_generation_prompt(user_prompt)
+            schema = _build_canonical_environment_schema()
+        elif strict:
+            raise ValueError("response_format json_schema requires an environment_generation.schema")
+        else:
+            schema = None
+
+        if schema is not None:
             parsed = self._call_llm_structured(
                 prompt=user_prompt,
-                schema=_build_canonical_environment_schema(),
+                schema=schema,
+                enforce_schema=strict,
                 randomize=randomize_params,
                 system_prompt=system_prompt,
                 trace_label=trace_label,
@@ -1961,6 +1982,11 @@ class SynthChatGenerator:
             )
             parsed = self._parse_json_object(raw)
 
+        if validator is not None:
+            try:
+                validator.validate(parsed)
+            except ValidationError as exc:
+                raise ValueError("Generated environment does not match environment_generation.schema") from exc
         if not isinstance(parsed, dict):
             return {}
         return self._normalize_generated_environment(parsed)
@@ -2334,6 +2360,7 @@ class SynthChatGenerator:
         max_tokens: Optional[int] = None,
         llm_clients: Optional[Sequence[Any]] = None,
         max_retries: int = 3,
+        enforce_schema: bool = False,
     ) -> Dict[str, Any]:
         """Call structured output if available, retrying transient empty failures."""
         return call_llm_structured(
@@ -2347,6 +2374,7 @@ class SynthChatGenerator:
             max_tokens=max_tokens,
             llm_clients=llm_clients,
             max_retries=max_retries,
+            enforce_schema=enforce_schema,
         )
 
     def _build_user_context(self, example: Dict) -> str:

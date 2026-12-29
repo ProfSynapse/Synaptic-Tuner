@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 import yaml
 
 from SynthChat.generator import SynthChatGenerator
@@ -796,6 +797,88 @@ def test_canonical_environment_generation_prompt_includes_contract():
     assert "Use only these assertion types:" in prompt
     assert "- frontmatter_field_equals" in prompt
     assert "Task:\nGenerate a simple environment." in prompt
+
+
+def _inline_seed(client, schema, **options):
+    root = Path(__file__).resolve().parents[1] / "SynthChat"
+    generator = SynthChatGenerator(
+        root / "config", root / "scenarios", root / "rubrics", client, enable_stage_validation=False,
+    )
+    return generator.prepare_seed_bundle(
+        scenario_key="inline", randomize_params=False,
+        scenario={"environment_mode": "generated", "environment_generation": {
+            "schema": schema, "prompt": "Make a workspace.", "system": "Create JSON.",
+            "max_tokens": 513, "max_retries": 1, **options,
+        }},
+    )
+
+
+def test_inline_environment_schema_is_sent_without_canonical_instructions():
+    schema = {"type": "object", "required": ["task_context"]}
+    payload = {"task_context": {"count": 2}}
+    client = _FakeLLMClient(structured_responses=[payload])
+    bundle = _inline_seed(client, schema)
+    assert bundle["resolved_task_context"] == payload["task_context"]
+    assert not client.messages
+    request, = client.structured_messages
+    assert request["schema"] == schema
+    assert request["max_tokens"] == 513
+    assert request["messages"] == [
+        {"role": "system", "content": "Create JSON."},
+        {"role": "user", "content": "Make a workspace."},
+    ]
+
+
+def test_inline_environment_strict_mode_requests_provider_enforcement(monkeypatch):
+    from shared.llm.providers.lmstudio import LMStudioClient
+
+    client = LMStudioClient()
+    schema = {"type": "object", "required": ["task_context"]}
+    requests = []
+
+    def respond(payload):
+        requests.append(payload)
+        return {"choices": [{"message": {"content": '{"task_context":{"count":2}}'}}]}
+
+    monkeypatch.setattr(client, "_make_request", respond)
+    _inline_seed(client, schema, response_format="json_schema")
+    request, = requests
+    assert request["response_format"] == {
+        "type": "json_schema",
+        "json_schema": {"name": "response", "strict": True, "schema": schema},
+    }
+    assert request["max_tokens"] == 513
+
+
+def test_inline_environment_invalid_schema_stops_before_request():
+    client = _FakeLLMClient()
+    with pytest.raises(ValueError, match="environment_generation.schema"):
+        _inline_seed(client, {"type": "broken"})
+    assert not client.messages and not client.structured_messages
+
+
+def test_inline_environment_rejects_invalid_response_before_normalization():
+    client = _FakeLLMClient(structured_responses=[{"task_context": {"count": 2}}])
+    with pytest.raises(ValueError, match="does not match"):
+        _inline_seed(client, {"type": "object", "required": ["environment"]})
+
+
+def test_environment_strict_mode_requires_schema_before_request():
+    client = _FakeLLMClient()
+    with pytest.raises(ValueError, match="requires an environment_generation.schema"):
+        _inline_seed(client, None, response_format="json_schema")
+    assert not client.messages and not client.structured_messages
+
+
+def test_inline_environment_local_reference_is_validated():
+    schema = {
+        "type": "object",
+        "$defs": {"context": {"type": "object", "required": ["title"]}},
+        "properties": {"task_context": {"$ref": "#/$defs/context"}},
+    }
+    client = _FakeLLMClient(structured_responses=[{"task_context": {"count": 2}}])
+    with pytest.raises(ValueError, match="does not match"):
+        _inline_seed(client, schema)
 
 
 def test_generated_task_context_flows_into_prompt_templates_and_metadata():
