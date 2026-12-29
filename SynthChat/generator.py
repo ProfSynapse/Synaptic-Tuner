@@ -830,18 +830,26 @@ class SynthChatGenerator:
         # Mid-conversation starts: check the scripted earlier turns before any
         # model call; the episode runner replays them (EnvironmentHistoryError).
         parse_history(resolved_environment_config)
+        # Render a supplied prompt once, after the tool catalogue is available.
+        # The proof and the assistant must see the same grounding facts. A
+        # generated prompt is not available before the first model call.
+        system_template = scenario.get("system_template")
+        assistant_system_prompt = prompts.get("assistant_system")
+        supplied_system = (
+            render_prompt(assistant_system_prompt)
+            if assistant_system_prompt and system_template != "mocked_workspace_vault"
+            else ""
+        )
         # A proof block must hold before any model call: the scripted
         # solution passes a "can" world and fails a "cannot" world exactly
         # where declared (ProofError otherwise).
         if self.environment_validator is not None:
-            check_proof(self.environment_validator, resolved_environment_config)
+            check_proof(self.environment_validator, resolved_environment_config, system_prompt=supplied_system)
             self._filled_checks(scenario, template_vars, resolved_task_context, resolved_environment_config)
 
         # Stage 1: Assistant's system prompt
         # Priority: assistant_system > system (legacy) > system: true (generate)
-        assistant_system_prompt = prompts.get("assistant_system")
         system_enabled = scenario.get("system", True)
-        system_template = scenario.get("system_template")
 
         if system_template == "mocked_workspace_vault":
             ws_format = resolve_workspace_format(scenario, self._workspace_formats)
@@ -885,7 +893,7 @@ class SynthChatGenerator:
 
         elif assistant_system_prompt:
             # New style: assistant_system in prompts (static template with vars)
-            system_content = render_prompt(assistant_system_prompt)
+            system_content = supplied_system
             example["conversations"].append({
                 "role": "system",
                 "content": system_content
