@@ -51,6 +51,9 @@ class LLMConfig:
     unsloth_load_in_4bit: bool = True
     unsloth_top_p: float = 0.9
 
+    # Appended to preserve positional arguments of existing clients.
+    lmstudio_loop_guard_seconds: Optional[int] = None
+
     @classmethod
     def from_env(cls, env_prefix: str = "IMPROVEMENT", config_defaults: Optional[Dict[str, Any]] = None) -> "LLMConfig":
         """
@@ -73,6 +76,7 @@ class LLMConfig:
             OPENAI_RESPONSES_THINKING_EFFORT: Optional OpenAI Responses reasoning effort
             LMSTUDIO_HOST: LM Studio host (default: localhost)
             LMSTUDIO_PORT: LM Studio port (default: 1234)
+            LMSTUDIO_LOOP_GUARD_SECONDS: opt in to monitored text streams with this deadline
             LLAMA_SERVER_HOST: llama.cpp server host (default: localhost)
             LLAMA_SERVER_PORT: llama.cpp server port (default: 8080)
             OLLAMA_HOST: Ollama host (default: localhost)
@@ -157,6 +161,7 @@ class LLMConfig:
             ),
             lmstudio_host=os.getenv("LMSTUDIO_HOST", "localhost"),
             lmstudio_port=int(os.getenv("LMSTUDIO_PORT", "1234")),
+            lmstudio_loop_guard_seconds=_guard_seconds(provider.lower(), cfg),
             llama_server_host=os.getenv("LLAMA_SERVER_HOST", "localhost"),
             llama_server_port=_llama_server_port(provider.lower()),
             ollama_host=os.getenv("OLLAMA_HOST", "localhost"),
@@ -239,6 +244,17 @@ def _env_secret(var_name: str) -> Optional[str]:
         return None
     value = value.strip()
     return value or None
+
+
+def _guard_seconds(provider: str, cfg: Dict[str, Any]) -> Optional[int]:
+    if provider != "lmstudio":
+        return None
+    value = cfg.get("lmstudio_loop_guard_seconds", os.getenv("LMSTUDIO_LOOP_GUARD_SECONDS"))
+    if value is None:
+        return None
+    if not str(value).isascii() or not str(value).isdecimal() or int(value) < 1:
+        raise ValueError("LMSTUDIO_LOOP_GUARD_SECONDS must be a positive integer")
+    return int(value)
 
 
 def _llama_server_port(provider: str) -> int:

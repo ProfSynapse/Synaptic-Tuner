@@ -4,6 +4,17 @@
 
 ---
 
+## LM Studio streaming safeguards
+
+For a local text or structured-output run, set the process environment variable
+`LMSTUDIO_LOOP_GUARD_SECONDS` to a positive request timeout such as `1800`.
+This opts into streaming and checks for sustained exact repetition. A long
+response alone produces a warning. A loop closes just that response and
+returns an error without a partial grade. Existing retry and fallback settings
+still apply, so check them before running. Native tool calls are unchanged.
+Leave the variable unset for the original behavior. See the
+[provider notes](../../../shared/llm/README.md) for thresholds and limits.
+
 ## LLM Configuration
 
 Two separate LLM configs — generation (raw examples) and improvement (judge/improve loop).

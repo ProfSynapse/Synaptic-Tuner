@@ -157,6 +157,28 @@ client = create_client()
 response = client.chat([{"role": "user", "content": "Hello!"}])
 ```
 
+**Catching a repeating response.** Set `LMSTUDIO_LOOP_GUARD_SECONDS=1800` for a
+process that uses LM Studio, or pass `loop_guard_seconds=1800` to
+`LMStudioClient`. The value sets the per-call timeout in seconds. Omit the
+setting for the original non-streaming behavior. Pass `None` explicitly to
+disable it on one client. The factory accepts `lmstudio_loop_guard_seconds`
+in its configuration defaults. Native tool calls keep their original transport.
+
+The guard reads OpenAI-compatible text streams, including structured answers.
+It warns once at 32,768 characters and keeps reading. It checks each text or
+reasoning field separately every 256 characters and at completion. An exact
+cycle spanning at least 2,048 characters and eight consecutive copies of a
+unit up to 2,048 characters long closes that request. A guard failure raises
+`LLMResponseError` without a partial answer. The caller still owns any retries.
+No output or reasoning token limit is added. Long legitimate repetitions can
+trigger the guard. Paraphrases and hidden reasoning that the server never
+streams can evade it.
+
+Use a server that sends one choice, a normal stop and `[DONE]`. If it sends
+usage, the client reads it even after the stop. Malformed or interrupted
+streams fail without replay. The client checks elapsed time between lines
+and uses the configured socket timeout while waiting for data.
+
 #### **4. Ollama (Local)**
 
 ```bash

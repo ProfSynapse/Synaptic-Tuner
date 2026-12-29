@@ -504,3 +504,34 @@ def test_hand_written_judges_keep_a_lost_reply_and_change_nothing_else(judge_cla
     assert retried.metadata["failed_attempts"][0]["raw_reply"] == '{"passed": false'
     clean = judge_class(llm_client=_Client(good), prompt_template="p").judge({})
     assert "failed_attempts" not in clean.metadata
+
+
+def test_repeating_judge_stream_never_supplies_a_partial_grade(monkeypatch):
+    import requests
+
+    calls = []
+
+    class Repeating(requests.Response):
+        def iter_lines(self, **kwargs):
+            for field, fragment in [("content", json.dumps(_reply())), ("reasoning", "private " * 300)]:
+                yield b"data: " + json.dumps({"choices": [{"delta": {field: fragment}}]}).encode()
+
+        def close(self):
+            calls.append("closed")
+
+    def post(*args, **kwargs):
+        assert kwargs["stream"] and kwargs["json"]["stream"]
+        response = Repeating()
+        response.status_code = 200
+        return response
+
+    monkeypatch.setattr(requests, "post", post)
+    client = LMStudioClient(loop_guard_seconds=15)
+    verdict = RubricJudge(rubric=_rubric(), llm_clients=[client], max_retries=2).judge({})
+    assert verdict.passed is None and verdict.score is None
+    assert len(verdict.failed_attempts) == 2 and "repetition" in verdict.error
+    stage = ConfigurableStageJudge(llm_client=client, prompt_template="grade", max_retries=1).judge({})
+    assert stage.passed is False and "repetition" in stage.error
+    for attempt in verdict.failed_attempts + stage.metadata["failed_attempts"]:
+        assert attempt["raw_reply"] is None and "private" not in attempt["error"]
+    assert calls == ["closed"] * 3
