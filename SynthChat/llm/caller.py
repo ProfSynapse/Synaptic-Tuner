@@ -112,9 +112,10 @@ def call_llm_structured(
     max_tokens: Optional[int] = None,
     llm_clients: Optional[Sequence[Any]] = None,
     max_retries: int = 3,
+    enforce_schema: bool = False,
 ) -> Dict[str, Any]:
     """Call structured output if available, retrying transient empty failures."""
-    if not hasattr(default_client, "structured_output"):
+    if not enforce_schema and not hasattr(default_client, "structured_output"):
         raw = call_llm(
             prompt=f"{system_prompt}\n\n{prompt}" if system_prompt else prompt,
             default_client=default_client,
@@ -154,6 +155,8 @@ def call_llm_structured(
                     "schema": schema,
                     "temperature": temperature,
                 }
+                if enforce_schema:
+                    structured_kwargs["enforce_schema"] = True
                 if resolved_max_tokens is not None:
                     structured_kwargs["max_tokens"] = resolved_max_tokens
                 structured = client.structured_output(**structured_kwargs)

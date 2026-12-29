@@ -433,35 +433,34 @@ judge:
     model: turn_review_model
 ```
 
-Validate each stage separately. Run `env-generate` to prove fixture shape and
-hidden answer keys before running an agentic rollout. Then inspect the rollout
-trace to decide whether failures came from environment authoring, the
-assistant model, the in-loop judge, or final judging. Do not patch runtime code
-to make one stage compensate for another stage's bad config.
+Validate each stage separately. Use `SynthChatGenerator.prepare_seed_bundle`
+to inspect fixtures and hidden answer keys before an agentic rollout. Inspect
+the rollout trace separately for player and judge failures.
 
-When a generated environment contains loose dynamic keys such as arbitrary file
-paths or task-specific answer-key fields, provider JSON mode is the simplest
-starting point for that stage:
+For a generated workspace, `environment_generation.schema` accepts
+`canonical_environment` or an inline JSON Schema object. An inline schema
+goes to the structured client without the canonical workspace prompt.
+The generator checks the response against that schema before normalizing
+the environment. Local references work without network access.
 
 ```yaml
 environment_generation:
-  schema: canonical_environment
-  response_format: json_object
-  gates:
-    - type: json_schema
-      field: generated_environment
-      schema: canonical_environment
+  prompt: Generate a workspace with a task context.
+  response_format: json_schema
+  schema:
+    type: object
+    required: [environment, task_context]
+    properties:
+      environment: {type: object}
+      task_context: {type: object}
+    additionalProperties: false
 ```
 
-Strict `json_schema` mode is best for fixed response shapes such as tool-call
-wrappers, and it can also work for generated environments when the scenario
-provides a complete inline schema for the allowed structure. Use it when you
-can constrain dynamic file maps with typed `additionalProperties`, require the
-needed `task_context` keys, enforce fixed command counts, and add ASCII/path
-patterns. Prefer this path when JSON mode produces malformed JSON, corrupted
-hidden anchors, or sparse environments that repeatedly need review feedback.
-If the environment shape is too open-ended to express cleanly as JSON Schema,
-keep `json_object` and let deterministic stage gates reject bad samples.
+Set `response_format: json_schema` to request provider-side enforcement
+where supported. This requires a schema and a structured client. Leave it
+unset for clients that only support prompt guidance. Without a schema,
+the generator uses ordinary text generation and parses the JSON object.
+Keep deterministic gates for constraints on the resulting environment.
 
 Shared environment gates are only a baseline. If a generated scenario depends
 on exact `task_context` keys, a fixed command count, or assertion semantics,
