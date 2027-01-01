@@ -22,9 +22,13 @@ file unreadable for ``datasets`` or stops the tokenizer.
 
 Rows are named after their input file, so two ``--rollouts`` files with the
 same name are refused. A canonical output made from two such files can't be
-checked.
+checked reliably. Repeated full source row IDs in one export are reported as
+``duplicate_source_example_ids``; the source-dependent findings are then
+inconclusive. Distinct turn and try suffixes are separate rows.
 
-Prints one JSON report and returns 1 when a row was found.
+Prints one JSON report and returns 1 when a row was found, or 2 if duplicate
+source IDs make the audit inconclusive. A clean report does not establish that
+a canonical output had unique input basenames.
 """
 
 from __future__ import annotations
@@ -34,7 +38,7 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
@@ -88,6 +92,8 @@ def check_export(path: Path, failed: Dict[str, Dict[str, Any]], with_rollouts: b
     from_failed: List[str] = []
     mid_sentence: List[str] = []
     half_character: List[str] = []
+    seen_ids: Set[str] = set()
+    duplicate_ids: Set[str] = set()
     with path.open("r", encoding="utf-8") as handle:
         for number, line in enumerate(handle):
             if not line.strip():
@@ -96,6 +102,10 @@ def check_export(path: Path, failed: Dict[str, Dict[str, Any]], with_rollouts: b
             rows += 1
             row_id = str(row.get("source_example_id") or f"line {number}")
             example = _EXAMPLE_ID.match(row_id)
+            if example:
+                if row_id in seen_ids:
+                    duplicate_ids.add(row_id)
+                seen_ids.add(row_id)
             if example and example.group(1) in failed:
                 from_failed.append(row_id)
             thought = last_thought(row)
@@ -106,6 +116,8 @@ def check_export(path: Path, failed: Dict[str, Dict[str, Any]], with_rollouts: b
     report: Dict[str, Any] = {"rows": rows}
     if with_rollouts:
         report["rows_from_failed_examples"] = from_failed
+    if duplicate_ids:
+        report["duplicate_source_example_ids"] = sorted(duplicate_ids)
     report["last_thought_stops_mid_sentence"] = mid_sentence
     report["rows_with_half_a_character"] = half_character
     return report
@@ -131,6 +143,8 @@ def main() -> int:
     if exports:
         report["exports"] = exports
     print(json.dumps(report, indent=2))
+    if any(found.get("duplicate_source_example_ids") for found in exports.values()):
+        return 2
     hit = any(found.get("rows_from_failed_examples") or found["rows_with_half_a_character"] for found in exports.values())
     return 1 if hit or (failed and not exports) else 0
 

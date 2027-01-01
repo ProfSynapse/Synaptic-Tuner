@@ -579,3 +579,42 @@ def test_two_files_with_one_name_are_refused(tmp_path, monkeypatch, capsys, good
     with pytest.raises(SystemExit) as stopped:
         find_failed_example_rows.main()
     assert stopped.value.code == 2 and "two --rollouts files are called run.jsonl: check them one at a time" in capsys.readouterr().err
+
+
+def test_duplicate_export_ids_make_a_canonical_audit_inconclusive(tmp_path, monkeypatch, capsys, good):
+    # Two inputs with the same basename lose their distinct source paths in a
+    # canonical output. On the earlier exporter the last KTO row was wrongly
+    # included, but the finder reconstructs its ID as run.jsonl:4.
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    one = _rollouts(tmp_path / "a" / "run.jsonl", good, None, None, None)
+    two = _rollouts(tmp_path / "b" / "run.jsonl", good, None, CUT_OFF)
+    with monkeypatch.context() as earlier:
+        earlier.setattr(
+            project_rollout_datasets, "_is_quality_positive",
+            lambda metadata: bool((metadata.get("environment") or {}).get("passed")) and not project_rollout_datasets._stage_failures(metadata),
+        )
+        _, rows = _export_all([one, two], monkeypatch, capsys, *FLAGS)
+    assert _ids(rows)["kto"] == ["run.jsonl:0", "run.jsonl:1", "run.jsonl:2", "run.jsonl:0", "run.jsonl:1"]
+    canonical = str(one.parent / "canonical.jsonl")
+    kto = str(one.parent / "kto.jsonl")
+    code, report = _find(monkeypatch, capsys, "--rollouts", canonical, "--export", kto)
+    assert code == 2
+    assert report["exports"][kto]["duplicate_source_example_ids"] == ["run.jsonl:0", "run.jsonl:1"]
+    assert report["exports"][kto]["rows_from_failed_examples"] == []
+
+
+def test_distinct_turn_and_try_ids_are_not_duplicate_rows(tmp_path, monkeypatch, capsys):
+    one = tmp_path / "one.jsonl"
+    two = tmp_path / "two.jsonl"
+    ids = ["run.jsonl:0:turn1", "run.jsonl:0:turn2", "run.jsonl:0:try1", "run.jsonl:0:try2"]
+    for path in (one, two):
+        path.write_text("".join(json.dumps({"source_example_id": item}) + "\n" for item in ids), encoding="utf-8")
+    code, report = _find(monkeypatch, capsys, "--export", str(one), "--export", str(two))
+    assert code == 0
+    assert all("duplicate_source_example_ids" not in found for found in report["exports"].values())
+    # An actual repeated turn ID is ambiguous even without the rollouts.
+    with one.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"source_example_id": ids[0]}) + "\n")
+    code, report = _find(monkeypatch, capsys, "--export", str(one))
+    assert code == 2 and report["exports"][str(one)]["duplicate_source_example_ids"] == [ids[0]]
